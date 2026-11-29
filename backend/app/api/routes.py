@@ -123,7 +123,7 @@ async def get_health(request: Request) -> dict[str, Any]:
     return {
         **base,
         "app": "alice-sorting-factory",
-        "version": "1.3.0",
+        "version": "1.3.1",
         "worker_state": mgr.worker_state,
         "config_status": store.get_config_status(),
         "policies": list_manifest_policies(),
@@ -715,7 +715,7 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
         },
         "canonical_tasks": canonical_tasks,
         "safety_contracts": {
-            "version": "1.3.0",
+            "version": "1.3.1",
             "architecture": "Minimalist 3-Primitive Harness + Native LeRobot 0.6.1 Passthrough",
             "actor_model": "single_owner_thread (so101-control-actor · 4 states: IDLE / VLA_RUN / GO_REST / ESTOP_HOLD)",
             "vla_passthrough": "Native SOFollower.send_action (zero software slew clipping; hardware gripper torque protection via SOFollower.configure)",

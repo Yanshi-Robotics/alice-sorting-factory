@@ -33,7 +33,7 @@ def test_health_zero_mock_defaults_and_opening_greeting(client: TestClient) -> N
     assert r.status_code == 200
     body = r.json()
     assert body["app"] == "alice-sorting-factory"
-    assert body["version"] == "1.3.0"
+    assert body["version"] == "1.3.1"
     assert body["worker_state"] == "disconnected"
     assert any(p["id"] == "smolvla-sort-en3-72ep-v1" and p["weights_present"] for p in body["policies"])
 
@@ -446,7 +446,7 @@ def test_harness_inspect_cot_trace_and_secret_redaction(
         insp = tc.get("/api/harness/inspect").json()
         assert insp["ok"] is True
         assert insp["active_api"]["model"] == "gpt-6.2-sol"
-        assert insp["safety_contracts"]["version"] == "1.3.0"
+        assert insp["safety_contracts"]["version"] == "1.3.1"
         assert insp["safety_contracts"]["max_duration_s"] == 20.0
         assert insp["safety_contracts"]["stop_on_rest"] is True
         assert "exit_conditions" not in insp["safety_contracts"]["react_engine"]

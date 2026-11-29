@@ -350,13 +350,227 @@ const FLOW_NODE_SPECS: FlowNodeSpec[] = [
   },
 ]
 
+const FLOW_NODE_EN_OVERRIDES: Record<
+  string,
+  Pick<FlowNodeSpec, 'title' | 'layerLabel' | 'summary' | 'inputs' | 'mechanics' | 'outputs'>
+> = {
+  api_entry: {
+    title: 'Console & Zero-LLM Direct Hardware Shell (S0_ENTRY)',
+    layerLabel: 'External Entry · Dual-Path Shell & Startup Gate',
+    summary:
+      'Dual-path control surface offering a Zero-LLM direct bar (Pick Macadamia/Pumpkin/Twist, Return-to-Rest, Pause Hold, Dual-Cam Scan, E-Stop) alongside natural-language chat and a Startup Gate VLM switcher synced to config.yaml.',
+    inputs: [
+      'Startup Gate: POST /api/config/check + PUT /api/settings + POST /api/vla/connect',
+      'Zero-LLM Direct REST: /api/vla/sort · /api/vla/return-to-rest · /api/vla/cancel · /api/vlm/inspect',
+      'Natural-language chat: POST /api/chat/stream (preempts busy turn) · Privileged E-Stop: POST /api/estop (<1 ms)',
+    ],
+    mechanics: [
+      'Deterministic controls never wait for an LLM: Return-to-Rest, Pause Hold, and Direct SKU buttons hot-switch the hardware actor in <35 ms.',
+      'All 3 cameras stream over one multiplexed binary WebSocket (/ws/cameras) and release every V4L2 handle immediately on disconnect (zero EBUSY leaks).',
+    ],
+    outputs: ['E-Stop / Direct REST → Zero-LLM Fast Bus (<35 ms)', 'Natural language → Minimalist ReAct S1_REASON'],
+  },
+  intent_gate: {
+    title: 'E-Stop Bypass & Busy-Session Preemption',
+    layerLabel: 'External Entry · Minimal Routing Boundary',
+    summary:
+      'Deleted the 170-line offline regex router and redundant intent parsers: pure E-Stop bypasses all locks straight to SIGUSR1 (<1 ms); busy turns preempt before entering standard Tool-Calling.',
+    inputs: ['User chat message', 'Active turn state & E-Stop latch status'],
+    mechanics: [
+      'is_estop_intent / is_reset_estop_intent bypass session locks and LLM calls directly into SIGUSR1 hold-position lock.',
+      'Preempt Before Entry: if a previous VLA rollout or LLM stream is active, sets cancel_event and issues cancel_task to hold pose in <35 ms.',
+      'When no API key is configured, honestly returns unavailable and guides the operator to the Zero-LLM direct buttons.',
+    ],
+    outputs: ['E-Stop / Direct → Zero-LLM Fast Bus', 'Normal chat → System 2 standard Tool-Calling loop'],
+  },
+  safety_fastpath: {
+    title: 'Zero-LLM Direct & SIGUSR1 Privileged Fast Bus (<35 ms)',
+    layerLabel: 'External Entry · Deterministic Hardware Fast Bus',
+    summary:
+      'Clicking E-Stop or pressing Esc sends OS SIGUSR1 to freeze joints in place; Return-to-Rest, Pause Hold, and Direct SKU buttons cancel active turns and preempt the single-thread actor with 0 ms torque drop.',
+    inputs: ['E-Stop button / Esc key / "stop"', 'Return-to-Rest / Pause Hold / Direct SKU pick buttons'],
+    mechanics: [
+      'E-Stop wakes so101-control-actor via an async-signal-safe os.pipe and writes Goal_Position = Present_Position (never drops torque mid-air).',
+      'VlaSupervisorManager uses an _active_op_id generation guard so stale responses from preempted tasks never corrupt active worker_state.',
+    ],
+    outputs: ['E-Stop → ESTOP_HOLD locked in place', 'Direct buttons → instant IDLE / VLA_RUN / GO_REST switch'],
+  },
+  world_snapshot: {
+    title: 'WorldSnapshot Live Hardware Sampler',
+    layerLabel: 'System 2 · Per-Round Live Telemetry Snapshot',
+    summary:
+      'Samples real 6-DOF joint angles, arm_in_rest_envelope, worker_state, and dual-cam inventory before every S1_REASON round.',
+    inputs: ['supervisor.get_arm_pose_status() live 6-DOF joints & Rest delta', 'supervisor.inventory latest dual-cam counts'],
+    mechanics: [
+      'Hardware backend is locked to lerobot-rollout; unscanned inventory stays honestly marked stale (zero fake simulation counts).',
+      'Computes arm_in_rest_envelope live (LIFT <= -95°, ELBOW >= 85°, W_FLEX >= 65°) so System 2 knows if the arm may occlude TOP.',
+    ],
+    outputs: ['Injected fresh into 3C System Prompt every round'],
+  },
+  tools_schema: {
+    title: '4 Single-Purpose Atomic Tool Contracts',
+    layerLabel: 'System 2 · Single-Responsibility Tool Registry',
+    summary:
+      'Removed hidden checkpoint_vlm callbacks inside VLA calls; every tool performs one atomic responsibility and returns verbatim physical or vision observations.',
+    inputs: ['build_localized_tool_definitions()', 'so101-sort-en3.json single-source SKU enum (guoren / nangua / mahua)'],
+    mechanics: [
+      'T1 get_arm_pose_status(): <2 ms read-only 6-DOF joint & Rest-envelope check.',
+      'T2 inspect_sorting_station(reason?): TOP + WRIST dual-cam VLM inventory (MAIN strictly excluded).',
+      'T3 execute_vla_pick_and_place(sku_id, max_duration_s=20.0): runs one native 30Hz zero-clip LeRobot VLA rollout and returns duration, Hz, stop_reason, and final joints.',
+      'T4 return_arm_to_rest(reason?): preempts current motion and parks safely via 3-waypoint anti-scrape retract + shoulder barrier.',
+    ],
+    outputs: ['Registered in S1_REASON for open-ended multi-round Tool-Calling'],
+  },
+  system_prompt: {
+    title: 'Minimal Compiled System Prompt (Core Artifact)',
+    layerLabel: 'System 2 · Core-Harness Prompt Compiler',
+    summary:
+      'Stripped bureaucratic state rules down to a high-signal core covering Alice persona, 3-bin mapping, TOP+WRIST visibility boundary, real-tool honesty, and live station snapshot.',
+    inputs: ['3A WorldSnapshot (refreshed every round)', '3B 4 single-purpose tool schemas', 'Synced EN / ZH language lock'],
+    mechanics: [
+      'Never fakes hardware actions: must invoke real tools and report strictly from tool return payloads.',
+      'Calls inspect_sorting_station explicitly when verification is needed, and calls return_arm_to_rest first if arm_in_rest_envelope=False may occlude TOP.',
+      'Zero 10s slicing, zero X1-X7 exit codes, zero hidden checkpoint_vlm coupling.',
+    ],
+    outputs: ['CompiledPromptBundle (full instructions + tools + SHA-256 fingerprint)'],
+  },
+  llm_round1: {
+    title: 'ReAct S1 · REASON (Standard Multi-Round Tool-Calling Hub)',
+    layerLabel: 'ReAct Core · System 2 VLM / LLM Agent',
+    summary:
+      'Textbook standard Tool-Calling loop (<=8 rounds): reasons over verbatim role="tool" physical/vision observations and converges naturally with zero forced retry caps.',
+    inputs: ['Refreshed minimal System Prompt', 'Conversation history + cumulative assistant(tool_calls) and role=tool observations'],
+    mechanics: [
+      'Supports OpenAI /v1/responses, DeepSeek Chat Completions, Gemini, and local Ollama with live switching in Startup Gate & Cockpit.',
+      'Deleted MAX_PICKS_PER_SKU_TURN=2 lockouts, X1-X7 bureaucracy, and forged posture_guardrail user injections.',
+      'Stops emitting tool_calls once verified and streams a concise operator summary.',
+    ],
+    outputs: ['tool_calls emitted → S2 ToolExecutor', 'No tool_calls → clean natural convergence'],
+  },
+  tool_executor: {
+    title: 'ReAct S2 · ToolExecutor Non-Blocking Safety Gate',
+    layerLabel: 'ReAct Dispatch · Single Safety Execution Gate',
+    summary:
+      'Enforces Pydantic strict schema validation, E-Stop interlock, and exact call_id deduplication/coalescing; removed the 3-second semantic dedup window so consecutive picks of the same SKU are never swallowed.',
+    inputs: ['function_call emitted by S1_REASON (T1 / T2 / T3 / T4)'],
+    mechanics: [
+      'Pydantic extra="forbid" validation; blocks T3/T4 motion unconditionally while estop_latched=True.',
+      'Leaf-only lock guards nanosecond in-memory state so slow VLM/VLA calls never block read-only or safety operations.',
+      'Exact call_id dedup preserves idempotency while allowing repeated picks with distinct call_ids.',
+    ],
+    outputs: ['Dispatches verified calls to S3 single-purpose tool handlers'],
+  },
+  vlm_planner: {
+    title: 'Tool T2 · inspect_sorting_station (Dual-Cam VLM)',
+    layerLabel: 'ReAct S3 Tool · Dual Robot-View Perception',
+    summary:
+      'Captures strictly TOP + WRIST robot views (human-only MAIN is never sent to AI) to count 3 SKUs on the green mat, 3 bins, and any foreign objects.',
+    inputs: ['TOP (/dev/shm atomic frame or V4L2) + WRIST (/dev/shm atomic frame, already_oriented=True)'],
+    mechanics: [
+      'Triggered explicitly by System 2 Tool-Calling or the Direct Scan button — never nested invisibly inside VLA execution.',
+      'Includes arm_in_rest_envelope and occlusion metadata so System 2 knows if it should park to Rest before re-scanning.',
+    ],
+    outputs: ['Structured inventory JSON fed back into S4_OBSERVE or cockpit strip'],
+  },
+  llm_round2: {
+    title: 'ReAct S4 · OBSERVE Verbatim Loopback',
+    layerLabel: 'ReAct Observation & Clean Exit Convergence',
+    summary:
+      'Appends verbatim T1-T4 observations (real joint angles, duration, stop_reason, VLM counts) as role="tool" back into S1_REASON with zero hidden mutation.',
+    inputs: ['Real structured tool return dicts (UI mood tuple stripped cleanly)'],
+    mechanics: [
+      'Clean exits: natural completion (no tool_call), Rest parked, 20s/8-round cap, <35 ms hot-preemption, or SIGUSR1 E-Stop.',
+      'Streams step latencies, tool cards, and full CoT to the chat UI and DebugTraceLedger.',
+    ],
+    outputs: ['Loops to next S1_REASON round or streams final operator summary'],
+  },
+  vla_system1: {
+    title: 'System 1 · Native 30Hz Zero-Clip SmolVLA Actor',
+    layerLabel: 'System 1 · Tool T3 & Direct Pick Executor',
+    summary:
+      'Matches native LeRobot 0.6.1 SOFollower.send_action (max_relative_target=None): deleted anti_whip software clipping so the gripper retains full STS3215 PD pinch preload.',
+    inputs: ['Whitelisted canonical English prompt ("Put the ... snack into the ... box.")', 'max_duration_s=20.0 (covers 72-demo max 14.07s)'],
+    mechanics: [
+      'Single so101-control-actor thread exclusively owns SOFollower serial & TOP/WRIST cameras (0 cross-thread violations, 0 ms torque drop).',
+      'Relies on native STS3215 gripper protection registers written by SOFollower.configure() (Max_Torque_Limit=500, Protection_Current=250, Overload_Torque=25) instead of software clipping.',
+      '4-state bidirectional <35 ms hot-switching (IDLE ↔ VLA_RUN ↔ GO_REST ↔ ESTOP_HOLD).',
+    ],
+    outputs: ['task_result (duration_s, avg_hz, stop_reason, in_rest_envelope, final_joints_deg)'],
+  },
+  early_stop_guard: {
+    title: 'PassiveRestWatcher Optional Auto-Finish (stop_on_rest)',
+    layerLabel: 'System 1 · Zero Mid-Air False-Abort Watcher',
+    summary:
+      'Deleted the grasp-attempt counter and 4s non-Rest stall abort. Optionally finishes cleanly only after excursion >=20° and 0.6s stillness inside the Rest envelope.',
+    inputs: ['30Hz measured 6-DOF joints', 'config.yaml: max_duration_s=20.0 · stop_on_rest=true/false'],
+    mechanics: [
+      'Never interrupts mid-air regardless of gripper micro-adjustments or pauses over the mat.',
+      'Natural finish: excursion >=20°, elapsed >=4.5s, inside Rest envelope with joint speed <=2.5°/s for >=0.6s → early_stop_rest.',
+      'Set stop_on_rest: false in config.yaml for pure fixed-duration native LeRobot rollout.',
+    ],
+    outputs: ['early_stop_rest on clean return or timeout at max_duration_s'],
+  },
+  system0_retract: {
+    title: 'System 0 · 3-Waypoint Anti-Scrape + Shoulder-Settle Barrier',
+    layerLabel: 'System 0 · return_arm_to_rest & Direct Retract',
+    summary:
+      'Replaced the 518-line URDF 4x4 FK engine with 3 geometrically verified waypoints + a 10-line closed-loop shoulder convergence barrier keeping z >= +98 mm with 0 ms torque drop.',
+    inputs: ['Direct Return-to-Rest button or System 2 T4 IPC', 'Live measured 6-DOF pose q0'],
+    mechanics: [
+      'Waypoint 0 (opt. release): if extended with closed gripper (<25°), gently opens to 38° then closes to 1° (skipped when already folded near base).',
+      'Waypoint 1 (pan-locked lift & tuck): lifts clear of bins (z=207 mm) when extended, or tucks wrist safely (z>=98 mm) when folded.',
+      'Waypoint 2→3 (shoulder barrier + soft wrist park): holds wrist_flex=25° until measured shoulder_lift converges within 6° (else hovers safely as shoulder_lag_hold), then lowers wrist gently to Rest.',
+    ],
+    outputs: ['reached_rest=True / shoulder_lag_hold · <35 ms preemption every tick'],
+  },
+  estop_hold: {
+    title: 'SIGUSR1 Lock-Free Hold-Position E-Stop (<1 ms) & Torque Release',
+    layerLabel: 'System 0 · Hardware-Level Safety Interlock',
+    summary:
+      'Async-signal-safe os.pipe wakeup locks live Goal_Position = Present_Position in <1 ms without dropping torque mid-air; explicit Disconnect broadcasts Torque_Enable=0 and releases all V4L2 handles.',
+    inputs: ['E-Stop button / Esc key / SIGUSR1 signal', 'Disconnect / SIGTERM / Ctrl+C'],
+    mechanics: [
+      'Signal handler acquires zero mutexes and writes 1 byte to a non-blocking os.pipe to wake the actor thread immediately.',
+      'Freezes chat and offers explicit Resume (keep torque) or Disconnect (broadcast Torque_Enable=0 and return to Startup Gate).',
+      'Closing all browser tabs triggers grace auto-park + torque release + V4L2 teardown.',
+    ],
+    outputs: ['ESTOP_HOLD (locked mid-air) or DISCONNECTED (torque off + devices freed)'],
+  },
+  trace_ledger: {
+    title: 'DebugTraceLedger Redacted Audit Trail',
+    layerLabel: 'External Observability Layer',
+    summary:
+      'Captures every turn, tool payload, E-Stop fastpath, VLA IPC event, and model CoT with automatic secret and host-path redaction; tests isolate logs from production JSONL.',
+    inputs: ['ConversationHub / ToolExecutor / VlmInventoryService / VlaSupervisorManager'],
+    mechanics: [
+      '200-entry ring buffer + JSONL persistence reloading the latest 50 entries across restarts.',
+      'Automatically redacts sk- keys, Bearer tokens, secret fields, and /home/<user> host paths.',
+    ],
+    outputs: ['Tab 3 "Traces" live timeline & sanitized JSON export'],
+  },
+  api_key_vault: {
+    title: 'Shared Risk-Isolated API Key Vault',
+    layerLabel: 'External Security Infrastructure (Phase 1 / 2 Shared)',
+    summary:
+      'Loads credentials into memory only from env vars or gitignored .api.key/*.key (0600), caches working proxy routes per provider, and never returns plaintext keys over HTTP.',
+    inputs: ['Process env vars / gitignored .api.key/*.key (0600) / read-only ALICE_KEY_DIR'],
+    mechanics: [
+      'Credentials are read only at outbound request time; GET /api/keys returns readiness booleans only.',
+      'Caches working proxy vs direct paths per provider to eliminate connection timeouts.',
+    ],
+    outputs: ['Zero-leak authentication for Startup Gate probes & System 2 LLM / VLM'],
+  },
+}
+
 interface HarnessFlowViewProps {
   activeLayer: string
   isStreaming: boolean
   refreshKey?: string
+  uiLang?: 'zh' | 'en'
 }
 
-export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: HarnessFlowViewProps) {
+export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang = 'zh' }: HarnessFlowViewProps) {
+  const isEn = uiLang === 'en'
   const [inspect, setInspect] = useState<HarnessInspectPayload | null>(null)
   const [loading, setLoading] = useState<boolean>(false)
   const [loadError, setLoadError] = useState<string>('')
@@ -399,7 +613,12 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [modalNodeId])
 
-  const modalNode = modalNodeId ? FLOW_NODE_SPECS.find((n) => n.id === modalNodeId) ?? null : null
+  const modalNodeRaw = modalNodeId ? FLOW_NODE_SPECS.find((n) => n.id === modalNodeId) ?? null : null
+  const modalNode: FlowNodeSpec | null = modalNodeRaw
+    ? isEn && FLOW_NODE_EN_OVERRIDES[modalNodeRaw.id]
+      ? { ...modalNodeRaw, ...FLOW_NODE_EN_OVERRIDES[modalNodeRaw.id] }
+      : modalNodeRaw
+    : null
   const modalNodeIdx = modalNode ? FLOW_NODE_SPECS.findIndex((n) => n.id === modalNode.id) : -1
 
   const isNodeLive = (id: string): boolean => {
@@ -423,16 +642,28 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
 
   const activeModelShort = inspect ? `${inspect.active_api.provider} · ${inspect.active_api.model}` : 'openai · gpt-6.2-sol'
   const activeVlmShort = inspect ? inspect.vlm_api.model : 'gpt-6.2-sol'
-  const promptCharsLine = inspect ? `${inspect.system_prompt_chars} 字符 · 指纹 ${inspect.fingerprint}` : '实时编译加载中…'
+  const promptCharsLine = inspect
+    ? isEn
+      ? `${inspect.system_prompt_chars} chars · SHA ${inspect.fingerprint}`
+      : `${inspect.system_prompt_chars} 字符 · 指纹 ${inspect.fingerprint}`
+    : isEn
+      ? 'Compiling live snapshot…'
+      : '实时编译加载中…'
   const maxDurS = inspect?.safety_contracts.max_duration_s ?? 20
   const stopOnRestOn = inspect?.safety_contracts.stop_on_rest ?? true
   const maxRounds = inspect?.safety_contracts.react_engine?.max_rounds ?? 8
   const snapLine1 = inspect
     ? `${inspect.world_snapshot.robot_backend} · ${inspect.world_snapshot.worker_state}`
-    : 'lerobot-rollout · 真机状态'
+    : isEn
+      ? 'lerobot-rollout · live worker'
+      : 'lerobot-rollout · 真机状态'
   const snapLine2 = inspect
-    ? `Rest:${inspect.world_snapshot.arm_in_rest_envelope !== false ? '在位' : '偏离'} · 急停:${inspect.world_snapshot.estop_latched ? 'LOCK' : 'OK'}`
-    : '6 关节 + Rest 包络 + 双摄库存'
+    ? isEn
+      ? `Rest:${inspect.world_snapshot.arm_in_rest_envelope !== false ? 'OK' : 'OUT'} · E-Stop:${inspect.world_snapshot.estop_latched ? 'LOCK' : 'OK'}`
+      : `Rest:${inspect.world_snapshot.arm_in_rest_envelope !== false ? '在位' : '偏离'} · 急停:${inspect.world_snapshot.estop_latched ? 'LOCK' : 'OK'}`
+    : isEn
+      ? '6-DOF + Rest env + inventory'
+      : '6 关节 + Rest 包络 + 双摄库存'
 
   const renderEdgePill = (
     cx: number,
@@ -558,7 +789,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
           {isHero ? '★ 3C · LIVE SYSTEM PROMPT' : spec.badge}
         </text>
         <text x={x + w - 11} y={y + 22} textAnchor="end" className="flow-node-hint">
-          {isHero ? '点击弹窗全文 ↗' : '详情 ↗'}
+          {isHero ? (isEn ? 'Inspect ↗' : '点击弹窗全文 ↗') : isEn ? 'Details ↗' : '详情 ↗'}
         </text>
         <text x={x + 12} y={titleY} className={`flow-node-title ${isHero ? 'hero' : ''}`}>
           {title}
@@ -572,7 +803,9 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
           <g>
             <rect x={x + 12} y={y + h - 36} width={w - 24} height={25} rx={12.5} className="flow-prompt-cta-bg" />
             <text x={x + w / 2} y={y + h - 19.5} textAnchor="middle" className="flow-prompt-cta-text">
-              查看实时极简 System Prompt（{inspect?.system_prompt_chars ?? '—'} 字符 · 支持复制）
+              {isEn
+                ? `Inspect Live System Prompt (${inspect?.system_prompt_chars ?? '—'} chars · Copy)`
+                : `查看实时极简 System Prompt（${inspect?.system_prompt_chars ?? '—'} 字符 · 支持复制）`}
             </text>
           </g>
         )}
@@ -584,45 +817,72 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
     <div className="eng-subpage eng-flow-page">
       <div className="eng-flow-container">
         <header className="eng-flow-hero">
-          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.3.0 · MINIMALIST 3-PRIMITIVE HARNESS × NATIVE LEROBOT 0.6.1</div>
-          <h2>极简三层具身架构 + 独立 ReAct 闭环状态机全景图（原生零限幅版）</h2>
+          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.3.1 · MINIMALIST 3-PRIMITIVE HARNESS × NATIVE LEROBOT 0.6.1</div>
+          <h2>
+            {isEn
+              ? 'Minimalist 3-Layer Embodied Architecture & Standalone ReAct Loop (Native Zero-Clip)'
+              : '极简三层具身架构 + 独立 ReAct 闭环状态机全景图（原生零限幅版）'}
+          </h2>
           <p className="eng-flow-hero-desc">
-            按从简到深分三张图完整呈现重构后的极简体系：<strong>① 三层总览图</strong>（Chatbot/直控外壳 → System 2 极简 ReAct → System 1 原生零限幅 VLA → System 0 3 路点防刮板） →{' '}
-            <strong>② 独立《ReAct 具身闭环状态机 &amp; 4 大单职责工具调用图》</strong>（去官僚化 ≤{maxRounds} 轮闭环 + 零隐式嵌套） →{' '}
-            <strong>③ 完整 16 节点 Harness 工程与并发安全图</strong>。点击任意节点均可查看实时编译快照与源码契约。
+            {isEn ? (
+              <>
+                Three progressive diagrams detailing the minimalist architecture:{' '}
+                <strong>① Three-Layer Overview</strong> (Console &amp; Direct Shell → System 2 ReAct → System 1 Native Zero-Clip VLA → System 0 3-WP Safety Spine) →{' '}
+                <strong>② Standalone ReAct Loop &amp; 4 Single-Purpose Tools</strong> (≤{maxRounds} rounds, zero hidden callbacks) →{' '}
+                <strong>③ Full 16-Node Engineering &amp; Concurrency Safety Graph</strong>. Click any node to inspect live contracts and compiled prompts.
+              </>
+            ) : (
+              <>
+                按从简到深分三张图完整呈现重构后的极简体系：<strong>① 三层总览图</strong>（Chatbot/直控外壳 → System 2 极简 ReAct → System 1 原生零限幅 VLA → System 0 3 路点防刮板） →{' '}
+                <strong>② 独立《ReAct 具身闭环状态机 &amp; 4 大单职责工具调用图》</strong>（去官僚化 ≤{maxRounds} 轮闭环 + 零隐式嵌套） →{' '}
+                <strong>③ 完整 16 节点 Harness 工程与并发安全图</strong>。点击任意节点均可查看实时编译快照与源码契约。
+              </>
+            )}
           </p>
           <div className="eng-flow-hero-pills">
-            {inspect && <span className="eng-pill neutral">Prompt 指纹: {inspect.fingerprint}</span>}
+            {inspect && (
+              <span className="eng-pill neutral">
+                {isEn ? `Prompt SHA: ${inspect.fingerprint}` : `Prompt 指纹: ${inspect.fingerprint}`}
+              </span>
+            )}
             {inspect && (
               <span className="eng-pill ok">
-                System 2 大脑 &amp; VLM: {inspect.active_api.provider.toUpperCase()} · {inspect.active_api.model}
+                {isEn ? 'System 2 Brain & VLM' : 'System 2 大脑 & VLM'}: {inspect.active_api.provider.toUpperCase()} · {inspect.active_api.model}
               </span>
             )}
             <span className="eng-pill ok">
-              VLA 透传: 原生零限幅 · 上限 {maxDurS}s · 回位早停 {stopOnRestOn ? 'ON' : 'OFF'}
+              {isEn
+                ? `VLA Passthrough: Zero-Clip · Cap ${maxDurS}s · Stop-on-Rest ${stopOnRestOn ? 'ON' : 'OFF'}`
+                : `VLA 透传: 原生零限幅 · 上限 ${maxDurS}s · 回位早停 ${stopOnRestOn ? 'ON' : 'OFF'}`}
             </span>
             <span className="eng-pill neutral">
-              当前活动层: {activeLayer}
+              {isEn ? 'Active Layer' : '当前活动层'}: {activeLayer}
               {isStreaming ? ' · REACT RUNNING' : ''}
             </span>
             <button type="button" className="eng-btn primary" disabled={loading} onClick={() => void refresh()}>
-              {loading ? '刷新中…' : '刷新实时编译快照'}
+              {loading ? (isEn ? 'Refreshing…' : '刷新中…') : isEn ? 'Refresh Live Snapshot' : '刷新实时编译快照'}
             </button>
           </div>
         </header>
 
         {loadError && <div className="eng-modal-feedback err">{loadError}</div>}
 
-        {/* ── DIAGRAM 1: 3-Tier Conceptual Overview (Updated for v1.3.0 Minimalist Native Passthrough) ── */}
+        {/* ── DIAGRAM 1: 3-Tier Conceptual Overview (Updated for v1.3.1 Minimalist Native Passthrough) ── */}
         <section className="eng-card eng-flow-graph-card">
           <div className="eng-card-hd">
-            <span>① 三层具身总览图（Chatbot &amp; 直控外壳 → System 2 极简 ReAct → System 1 原生 VLA → System 0 防刮板脊髓）</span>
+            <span>
+              {isEn
+                ? '① Three-Layer Embodied Overview (Console & Direct Shell → System 2 ReAct → System 1 Native VLA → System 0 Safety Spine)'
+                : '① 三层具身总览图（Chatbot & 直控外壳 → System 2 极简 ReAct → System 1 原生 VLA → System 0 防刮板脊髓）'}
+            </span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <a href="#react-fsm-graph" className="eng-mini-btn" style={{ textDecoration: 'none' }}>
-                ↓ 跳至图 ② ReAct 状态机专图
+                {isEn ? '↓ Jump to ② ReAct Loop' : '↓ 跳至图 ② ReAct 状态机专图'}
               </a>
               <button type="button" className="eng-mini-btn active" onClick={() => setModalNodeId('system_prompt')}>
-                ★ 查看实时 System Prompt ({inspect?.system_prompt_chars ?? '—'} 字符)
+                {isEn
+                  ? `★ Live System Prompt (${inspect?.system_prompt_chars ?? '—'} chars)`
+                  : `★ 查看实时 System Prompt (${inspect?.system_prompt_chars ?? '—'} 字符)`}
               </button>
             </div>
           </div>
@@ -632,7 +892,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
               viewBox="0 0 1120 336"
               className="eng-flow-svg simplified"
               role="img"
-              aria-label="Chatbot 与 System 2 / System 1 / System 0 极简三层具身架构总览图"
+              aria-label={
+                isEn
+                  ? 'Three-Layer Embodied Architecture Overview'
+                  : 'Chatbot 与 System 2 / System 1 / System 0 极简三层具身架构总览图'
+              }
             >
               <defs>
                 <marker id="simArrowMain" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
@@ -662,18 +926,34 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                   markerEnd="url(#simArrowS0)"
                 />
                 <path
-                  d="M 712 300 L 712 240"
+                  d="M 760 300 L 760 240"
                   className="flow-edge edge-s0"
                   markerEnd="url(#simArrowS0)"
                 />
               </g>
 
               <g className="flow-edge-labels">
-                {renderEdgePill(700, 18, '闭环观测：真实关节角 / 结束原因 / 双摄 VLM → System 2 决策下一轮或回 Rest', 406, 'cycle')}
-                {renderEdgePill(255, 118, '自然语言', 62, 'main')}
-                {renderEdgePill(559, 118, '原生透传', 64, 'prompt')}
-                {renderEdgePill(861, 118, '3 路点回位', 68, 's0')}
-                {renderEdgePill(455, 300, '🛑/⚡ 零 LLM 直通总线：急停 <1ms SIGUSR1 · 直抓 / ↩回Rest / ⏸暂停 <35ms 直达 Actor', 494, 's0')}
+                {renderEdgePill(
+                  698,
+                  18,
+                  isEn
+                    ? 'Closed-Loop Obs: Real 6-DOF Joints / stop_reason / Dual-Cam VLM → System 2'
+                    : '闭环观测：真实关节角 / 结束原因 / 双摄 VLM → System 2 决策下一轮或回 Rest',
+                  isEn ? 530 : 480,
+                  'cycle',
+                )}
+                {renderEdgePill(254, 118, isEn ? 'Prompt' : '自然语言', 60, 'main')}
+                {renderEdgePill(559, 118, isEn ? '30Hz VLA' : '原生透传', 66, 'prompt')}
+                {renderEdgePill(861, 118, isEn ? '3-WP' : '3 路点', 56, 's0')}
+                {renderEdgePill(
+                  442,
+                  300,
+                  isEn
+                    ? 'Zero-LLM Fast Bus: Esc/E-Stop <1ms SIGUSR1 · Direct Pick / Return-Rest / Pause <35ms'
+                    : '零 LLM 直通总线：急停 <1ms SIGUSR1 · 直抓 / ↩回Rest / ⏸暂停 <35ms 直达 Actor',
+                  isEn ? 576 : 512,
+                  's0',
+                )}
               </g>
 
               {renderCustomCard(
@@ -682,11 +962,13 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 48,
                 200,
                 190,
-                'CHATBOT · 直控',
-                108,
-                '详情 ↗',
-                '对话 & 零 LLM 直控壳',
-                ['· 自由对话 + ⚡语义动作模板', '· 直抓单品 / ↩回Rest / ⏸暂停', '· 🛑 持位急停物理按钮 (Esc)', '门禁切 VLM 模型 + 9/9 体检'],
+                isEn ? 'CONSOLE · ENTRY' : 'CHATBOT · 直控',
+                112,
+                isEn ? 'Details ↗' : '详情 ↗',
+                isEn ? 'Chat & Direct Shell' : '对话 & 零 LLM 直控壳',
+                isEn
+                  ? ['· Natural-language chat', '· Zero-LLM direct pick/rest', '· Hold-position E-Stop (Esc)', '· Startup Gate + VLM picker']
+                  : ['· 自由对话 + ⚡语义动作模板', '· 直抓单品 / ↩回Rest / ⏸暂停', '· 🛑 持位急停物理按钮 (Esc)', '门禁切 VLM 模型 + 9/9 体检'],
                 'layer-entry',
               )}
 
@@ -706,26 +988,28 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 <rect x="286" y="48" width="236" height="190" rx="14" className="flow-node-box" />
                 <rect x="300" y="62" width="142" height="20" rx="10" className="flow-node-badge-bg" />
                 <text x="371" y="76" textAnchor="middle" className="flow-node-badge-text">
-                  SYSTEM 2 · 极简ReAct
+                  {isEn ? 'SYSTEM 2 · REACT' : 'SYSTEM 2 · 极简ReAct'}
                 </text>
                 <text x="508" y="76" textAnchor="end" className="flow-node-hint">
                   Prompt ↗
                 </text>
                 <text x="300" y="106" className="flow-node-title hero">
-                  Harness &amp; 视觉大脑
+                  {isEn ? 'Harness & Vision Brain' : 'Harness & 视觉大脑'}
                 </text>
                 <text x="300" y="131" className="flow-node-sub">
-                  · 标准 Tool-Calling（≤{maxRounds} 轮）
+                  {isEn ? `· Standard Tool-Calling (≤${maxRounds})` : `· 标准 Tool-Calling（≤${maxRounds} 轮）`}
                 </text>
                 <text x="300" y="152" className="flow-node-sub">
-                  · 4 原子单职责工具（无嵌套）
+                  {isEn ? '· 4 single-purpose atomic tools' : '· 4 原子单职责工具（无嵌套）'}
                 </text>
                 <text x="300" y="173" className="flow-node-sub">
-                  · 仅 TOP+WRIST 视觉闭环
+                  {isEn ? '· TOP + WRIST only (no MAIN)' : '· 仅 TOP+WRIST 视觉闭环'}
                 </text>
                 <rect x="300" y="198" width="208" height="26" rx="13" className="flow-prompt-cta-bg" />
                 <text x="404" y="215" textAnchor="middle" className="flow-prompt-cta-text">
-                  ★ 点击查看实时 Prompt ({inspect?.system_prompt_chars ?? '—'} 字)
+                  {isEn
+                    ? `★ Live Prompt (${inspect?.system_prompt_chars ?? '—'} chars)`
+                    : `★ 点击查看实时 Prompt (${inspect?.system_prompt_chars ?? '—'} 字)`}
                 </text>
               </g>
 
@@ -737,9 +1021,21 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 190,
                 'SYSTEM 1 · 30 Hz',
                 128,
-                '详情 ↗',
-                'SmolVLA 原生小脑',
-                ['· 原生 LeRobot 0.6.1 零限幅透传', '· 完整夹爪 PD 预载 + 硬件保护', `· 上限 ${maxDurS}s · 被动回位早停 ${stopOnRestOn ? 'ON' : 'OFF'}`, '4 态单线程 Actor · 零半空误杀'],
+                isEn ? 'Details ↗' : '详情 ↗',
+                isEn ? 'Native SmolVLA Cerebellum' : 'SmolVLA 原生小脑',
+                isEn
+                  ? [
+                      '· LeRobot 0.6.1 zero-clip pass',
+                      '· Full PD pinch + HW torque reg',
+                      `· ${maxDurS}s cap · stop_on_rest ${stopOnRestOn ? 'ON' : 'OFF'}`,
+                      '· 4-state single-owner Actor',
+                    ]
+                  : [
+                      '· 原生 LeRobot 0.6.1 零限幅透传',
+                      '· 完整夹爪 PD 预载 + 硬件保护',
+                      `· 上限 ${maxDurS}s · 被动回位早停 ${stopOnRestOn ? 'ON' : 'OFF'}`,
+                      '4 态单线程 Actor · 零半空误杀',
+                    ],
                 `layer-s1 ${activeLayer === 'system1_vla' ? 'live' : ''}`,
               )}
 
@@ -751,25 +1047,31 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 190,
                 'SYSTEM 0 · <35 ms',
                 134,
-                '详情 ↗',
-                '物理安全兜底脊髓',
-                ['· 零 AI / 零 URDF 矩阵依赖', '· 3 路点防刮板 + 肩轴收敛栅栏', '· SIGUSR1 原地持位急停锁', '全向热切换 · 0 ms 掉力矩'],
+                isEn ? 'Details ↗' : '详情 ↗',
+                isEn ? 'Physical Safety Spine' : '物理安全兜底脊髓',
+                isEn
+                  ? ['· Zero AI / zero FK engine', '· 3-WP retract + lag barrier', '· SIGUSR1 hold-position lock', '· 0 ms torque-drop switching']
+                  : ['· 零 AI / 零 URDF 矩阵依赖', '· 3 路点防刮板 + 肩轴收敛栅栏', '· SIGUSR1 原地持位急停锁', '全向热切换 · 0 ms 掉力矩'],
                 `layer-s0 ${activeLayer === 'system0_retract' || activeLayer === 'estop_lock' ? 'live' : ''}`,
               )}
             </svg>
           </div>
         </section>
 
-        {/* ── DIAGRAM 2 (RESTORED & OPTIMIZED): ReAct State Machine & 4 Single-Purpose Tools Invocation Graph ── */}
+        {/* ── DIAGRAM 2: ReAct State Machine & 4 Single-Purpose Tools Invocation Graph ── */}
         <section id="react-fsm-graph" className="eng-card eng-flow-graph-card">
           <div className="eng-card-hd">
-            <span>② 独立专图：《极简 ReAct 具身闭环状态机 &amp; 4 大单职责注册工具调用全景图》（v1.3.0 去官僚化版）</span>
+            <span>
+              {isEn
+                ? '② Standalone Graph: Minimalist ReAct Loop & 4 Single-Purpose Registered Tools (v1.3.1)'
+                : '② 独立专图：《极简 ReAct 具身闭环状态机 & 4 大单职责注册工具调用全景图》（v1.3.1 去官僚化版）'}
+            </span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button type="button" className="eng-mini-btn" onClick={() => setModalNodeId('tools_schema')}>
-                查看 4 工具 JSON Schema ↗
+                {isEn ? 'Inspect 4 Tool Schemas ↗' : '查看 4 工具 JSON Schema ↗'}
               </button>
               <a href="#detailed-engineering-graph" className="eng-mini-btn" style={{ textDecoration: 'none' }}>
-                ↓ 跳至图 ③ 16 节点完整工程图
+                {isEn ? '↓ Jump to ③ 16-Node Graph' : '↓ 跳至图 ③ 16 节点完整工程图'}
               </a>
             </div>
           </div>
@@ -849,19 +1151,55 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
 
               {/* Band Header Pills */}
               <g className="flow-lane-headers">
-                {renderLaneHeaderPill(66, 24, 438, 'ENTRY GATES · S0 双通道分流（自然语言入环 · 直控/急停旁路）', 'ext')}
-                {renderLaneHeaderPill(66, 174, 496, `REACT CORE LOOP · 极简标准 Tool-Calling（上限 ${maxRounds} 轮 · 零隐藏拦截）`, 's2')}
-                {renderLaneHeaderPill(66, 754, 468, 'EXIT STATES · 清晰终态收敛与 <35ms 热抢占 / 急停出口', 'ext')}
+                {renderLaneHeaderPill(
+                  66,
+                  24,
+                  isEn ? 536 : 454,
+                  isEn
+                    ? 'ENTRY GATES · Dual-Path Routing (Chat → ReAct · Direct/E-Stop → Fast Bus)'
+                    : 'ENTRY GATES · S0 双通道分流（自然语言入环 · 直控/急停旁路）',
+                  'ext',
+                )}
+                {renderLaneHeaderPill(
+                  66,
+                  174,
+                  isEn ? 598 : 516,
+                  isEn
+                    ? `REACT CORE LOOP · Minimalist Standard Tool-Calling (≤${maxRounds} Rounds · Zero Hidden Traps)`
+                    : `REACT CORE LOOP · 极简标准 Tool-Calling（上限 ${maxRounds} 轮 · 零隐藏拦截）`,
+                  's2',
+                )}
+                {renderLaneHeaderPill(
+                  66,
+                  754,
+                  isEn ? 554 : 476,
+                  isEn
+                    ? 'EXIT STATES · Clean Convergence, <35ms Preemption & SIGUSR1 Hard Interrupt'
+                    : 'EXIT STATES · 清晰终态收敛与 <35ms 热抢占 / 急停出口',
+                  'ext',
+                )}
               </g>
 
               {/* Transition Condition Pills */}
               <g className="flow-edge-labels">
-                {renderEdgePill(748, 150, '自然语言进入循环（无 Key 直接诚实提示用直控）', 284, 'prompt')}
-                {renderEdgePill(1038, 150, '🛑 急停旁路 <1ms', 124, 's0')}
-                {renderEdgePill(580, 342, '发出 function_call', 132, 'prompt')}
-                {renderEdgePill(1036, 242, '收敛退出', 78, 'main')}
-                {renderEdgePill(108, 244, 'round + 1 继续推理', 138, 'cycle')}
-                {renderEdgePill(968, 734, '无 tool_call / 满轮 / 抢占 → 退出', 214, 'main')}
+                {renderEdgePill(
+                  762,
+                  150,
+                  isEn ? 'Natural Language → Loop (No Key → Direct)' : '自然语言进入循环（无 Key 直接诚实提示用直控）',
+                  isEn ? 312 : 296,
+                  'prompt',
+                )}
+                {renderEdgePill(1042, 150, isEn ? 'E-Stop <1ms' : '急停旁路 <1ms', 110, 's0')}
+                {renderEdgePill(580, 342, isEn ? 'Emit function_call' : '发出 function_call', 136, 'prompt')}
+                {renderEdgePill(1036, 242, isEn ? 'Converge' : '收敛退出', 78, 'main')}
+                {renderEdgePill(108, 244, isEn ? 'round + 1 Reason' : 'round + 1 继续推理', 138, 'cycle')}
+                {renderEdgePill(
+                  956,
+                  734,
+                  isEn ? 'No tool_call / Cap / Preempt → Exit' : '无 tool_call / 满轮 / 抢占 → 退出',
+                  isEn ? 234 : 214,
+                  'main',
+                )}
               </g>
 
               {/* Band 1: S0 Entry Nodes */}
@@ -871,11 +1209,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 56,
                 316,
                 66,
-                'ENTRY · 双通道',
+                isEn ? 'ENTRY · DUAL' : 'ENTRY · 双通道',
                 96,
-                '详情 ↗',
-                '对话输入 vs 零 LLM 直控条',
-                ['对话/模板入 ReAct · 按钮直控/回Rest走 REST'],
+                isEn ? 'Details ↗' : '详情 ↗',
+                isEn ? 'Chat Input vs Zero-LLM Direct Bar' : '对话输入 vs 零 LLM 直控条',
+                [isEn ? 'Chat/Templates → ReAct · Direct buttons → REST' : '对话/模板入 ReAct · 按钮直控/回Rest走 REST'],
                 'layer-entry',
                 { compact: true },
               )}
@@ -887,9 +1225,9 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 66,
                 'S0 · PREEMPT',
                 104,
-                '详情 ↗',
-                '忙碌会话抢占前置 (<35 ms)',
-                ['会话忙碌先 cancel_turn + cancel_task 原地持位'],
+                isEn ? 'Details ↗' : '详情 ↗',
+                isEn ? 'Busy-Session Preemption (<35 ms)' : '忙碌会话抢占前置 (<35 ms)',
+                [isEn ? 'cancel_turn + cancel_task hold immediately' : '会话忙碌先 cancel_turn + cancel_task 原地持位'],
                 'layer-s0',
                 { compact: true },
               )}
@@ -901,9 +1239,9 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 66,
                 'S0 · INIT',
                 84,
-                '详情 ↗',
-                '编译极简 Prompt & 实时快照',
-                ['采样 6 关节+Rest包络 · round=1 · 零隐式预算锁'],
+                isEn ? 'Details ↗' : '详情 ↗',
+                isEn ? 'Compile Prompt & Live Snapshot' : '编译极简 Prompt & 实时快照',
+                [isEn ? 'Sample 6-DOF + Rest envelope · round=1' : '采样 6 关节+Rest包络 · round=1 · 零隐式预算锁'],
                 'layer-s2',
                 { compact: true },
               )}
@@ -915,15 +1253,23 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 208,
                 780,
                 118,
-                '★ S1 · REASON (System 2 VLM / LLM 决策中枢)',
-                286,
-                '点击看详情 ↗',
-                `态势推理与单职责工具编排（${activeModelShort} · 每轮头部刷新 WorldSnapshot）`,
-                [
-                  '① 视觉先判遮挡：若 arm_in_rest_envelope=False 可能挡 TOP → 先调 T4 回 Rest，再显式调 T2 双摄盘点',
-                  `② 原生 VLA 抓放：调 T3 跑原生 30Hz 零限幅 LeRobot（默认 ${maxDurS}s）；结束后按需显式调 T2 复检或 T4 归位`,
-                  '③ 简洁收敛退出：移除 X1–X7 官僚状态机与重试硬封顶，确认结果后不再发 tool_call 直接口语汇报',
-                ],
+                isEn ? '★ S1 · REASON (System-2 VLM / LLM Decision Hub)' : '★ S1 · REASON (System 2 VLM / LLM 决策中枢)',
+                isEn ? 316 : 286,
+                isEn ? 'Inspect ↗' : '点击看详情 ↗',
+                isEn
+                  ? `Situational Reasoning & Single-Purpose Tool Orchestration (${activeModelShort} · Live WorldSnapshot)`
+                  : `态势推理与单职责工具编排（${activeModelShort} · 每轮头部刷新 WorldSnapshot）`,
+                isEn
+                  ? [
+                      '1. Occlusion check: if arm_in_rest_envelope=False may block TOP → call T4 return_arm_to_rest before T2 scan',
+                      `2. Native VLA pick: call T3 (30 Hz zero-clip LeRobot, ${maxDurS}s cap); explicitly call T2 verify or T4 retract if needed`,
+                      '3. Clean convergence: zero X1-X7 bureaucracy or retry locks; stop emitting tool_calls and report concise facts',
+                    ]
+                  : [
+                      '① 视觉先判遮挡：若 arm_in_rest_envelope=False 可能挡 TOP → 先调 T4 回 Rest，再显式调 T2 双摄盘点',
+                      `② 原生 VLA 抓放：调 T3 跑原生 30Hz 零限幅 LeRobot（默认 ${maxDurS}s）；结束后按需显式调 T2 复检或 T4 归位`,
+                      '③ 简洁收敛退出：移除 X1–X7 官僚状态机与重试硬封顶，确认结果后不再发 tool_call 直接口语汇报',
+                    ],
                 `layer-prompt is-hero-prompt ${isStreaming ? 'live' : ''}`,
                 { hero: true },
               )}
@@ -937,9 +1283,15 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 72,
                 'S2 · DISPATCH GATE',
                 142,
-                '详情 ↗',
-                'ToolExecutor 非阻塞安全闸门（Schema 校验 + E-Stop 互锁 + 精确 call_id 去重）',
-                ['已移除 3s 语义去重窗（连续抓同 SKU 不吞单） · 急停锁死拦截运动 · 非阻塞叶锁'],
+                isEn ? 'Details ↗' : '详情 ↗',
+                isEn
+                  ? 'ToolExecutor Non-Blocking Safety Gate (Schema + E-Stop Interlock + Exact call_id Dedup)'
+                  : 'ToolExecutor 非阻塞安全闸门（Schema 校验 + E-Stop 互锁 + 精确 call_id 去重）',
+                [
+                  isEn
+                    ? 'Removed 3s semantic dedup (repeated picks never swallowed) · Leaf-only lock · E-Stop blocks motion'
+                    : '已移除 3s 语义去重窗（连续抓同 SKU 不吞单） · 急停锁死拦截运动 · 非阻塞叶锁',
+                ],
                 'layer-tool',
                 { compact: true },
               )}
@@ -951,16 +1303,13 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 464,
                 238,
                 148,
-                'TOOL 1 · 姿态感知',
+                isEn ? 'TOOL 1 · POSE' : 'TOOL 1 · 姿态感知',
                 122,
                 'Schema ↗',
                 'get_arm_pose_status',
-                [
-                  '职责：只读自检当前姿态',
-                  '参数：{ }（无参 · <2 ms）',
-                  '执行：读取 6 关节与包络',
-                  '观测：in_rest_envelope, 误差°',
-                ],
+                isEn
+                  ? ['Role: Read-only pose check', 'Args: {} (<2 ms)', 'Exec: Read 6-DOF & Rest', 'Obs: in_rest, delta deg']
+                  : ['职责：只读自检当前姿态', '参数：{ }（无参 · <2 ms）', '执行：读取 6 关节与包络', '观测：in_rest_envelope, 误差°'],
                 'layer-s2',
               )}
               {renderCustomCard(
@@ -969,16 +1318,13 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 464,
                 238,
                 148,
-                'TOOL 2 · 双摄视觉',
+                isEn ? 'TOOL 2 · VISION' : 'TOOL 2 · 双摄视觉',
                 122,
                 'Schema ↗',
                 'inspect_sorting_station',
-                [
-                  '职责：显式扫台 / 抓后复检',
-                  '参数：{ reason? }',
-                  '执行：TOP+WRIST 双摄盘点',
-                  '观测：绿垫3料 + 三仓 + 异物',
-                ],
+                isEn
+                  ? ['Role: Explicit scan/verify', 'Args: { reason? }', 'Exec: TOP+WRIST VLM only', 'Obs: 3 SKUs + 3 bins + unk']
+                  : ['职责：显式扫台 / 抓后复检', '参数：{ reason? }', '执行：TOP+WRIST 双摄盘点', '观测：绿垫3料 + 三仓 + 异物'],
                 'layer-s2',
               )}
               {renderCustomCard(
@@ -987,16 +1333,13 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 464,
                 238,
                 148,
-                'TOOL 3 · 原生 VLA',
+                isEn ? 'TOOL 3 · VLA' : 'TOOL 3 · 原生 VLA',
                 122,
                 'Schema ↗',
                 'execute_vla_pick_and_place',
-                [
-                  '职责：只跑一次原生 30Hz VLA',
-                  `参数：{ sku_id, ${maxDurS}s }`,
-                  '执行：零限幅透传（无隐藏VLM）',
-                  '观测：耗时/Hz/stop_reason/关节',
-                ],
+                isEn
+                  ? ['Role: One native 30Hz run', `Args: { sku_id, ${maxDurS}s }`, 'Exec: Zero-clip passthrough', 'Obs: dur/Hz/stop_reason']
+                  : ['职责：只跑一次原生 30Hz VLA', `参数：{ sku_id, ${maxDurS}s }`, '执行：零限幅透传（无隐藏VLM）', '观测：耗时/Hz/stop_reason/关节'],
                 `layer-s1 ${activeLayer === 'system1_vla' ? 'live' : ''}`,
               )}
               {renderCustomCard(
@@ -1005,16 +1348,13 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 464,
                 238,
                 148,
-                'TOOL 4 · 3 路点归位',
+                isEn ? 'TOOL 4 · RETRACT' : 'TOOL 4 · 3 路点归位',
                 126,
                 'Schema ↗',
                 'return_arm_to_rest',
-                [
-                  '职责：抢占并安全归位 Rest',
-                  '参数：{ reason? }',
-                  '执行：3 路点防刮板+肩轴栅栏',
-                  '观测：reached_rest / lag_hold',
-                ],
+                isEn
+                  ? ['Role: Preempt & park Rest', 'Args: { reason? }', 'Exec: 3-WP + shoulder gate', 'Obs: reached_rest/lag_hold']
+                  : ['职责：抢占并安全归位 Rest', '参数：{ reason? }', '执行：3 路点防刮板+肩轴栅栏', '观测：reached_rest / lag_hold'],
                 `layer-s0 ${activeLayer === 'system0_retract' ? 'live' : ''}`,
               )}
 
@@ -1027,9 +1367,15 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 70,
                 'S4 · OBSERVE',
                 110,
-                '详情 ↗',
-                '单职责真实观测封装回流（追加 role="tool" / function_call_output · 无隐式 VLM 嵌套）',
-                ['严禁空口猜测：将实测关节角、stop_reason 与显式双摄盘点 JSON 送回左侧闭环总线进入下一轮 S1_REASON'],
+                isEn ? 'Details ↗' : '详情 ↗',
+                isEn
+                  ? 'Verbatim Single-Purpose Observation Loopback (role="tool" · Zero Hidden VLM Nesting)'
+                  : '单职责真实观测封装回流（追加 role="tool" / function_call_output · 无隐式 VLM 嵌套）',
+                [
+                  isEn
+                    ? 'No guessing: real joints, stop_reason, and explicit VLM JSON flow back into the next S1_REASON round'
+                    : '严禁空口猜测：将实测关节角、stop_reason 与显式双摄盘点 JSON 送回左侧闭环总线进入下一轮 S1_REASON',
+                ],
                 'layer-tool',
                 { compact: true },
               )}
@@ -1041,11 +1387,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 800,
                 195,
                 76,
-                'DONE · 自然完成',
-                104,
+                isEn ? 'DONE · COMPLETE' : 'DONE · 自然完成',
+                112,
                 '',
-                '目标达成正常收敛',
-                ['无 tool_call 结束循环', '输出简洁口语结果汇报'],
+                isEn ? 'Goal Complete Exit' : '目标达成正常收敛',
+                isEn ? ['No tool_call emitted', 'Concise operator summary'] : ['无 tool_call 结束循环', '输出简洁口语结果汇报'],
                 'layer-exit-ok',
                 { compact: true },
               )}
@@ -1055,11 +1401,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 800,
                 195,
                 76,
-                'REST · 安全归位',
+                isEn ? 'REST · PARKED' : 'REST · 安全归位',
                 104,
                 '',
-                '3 路点回 Rest 完成',
-                ['T4 或直控 ↩回Rest 达成', '停泊 Rest 或肩滞后悬停'],
+                isEn ? '3-WP Retract Done' : '3 路点回 Rest 完成',
+                isEn ? ['T4 or Direct Return-Rest', 'Parked or lag-safe hover'] : ['T4 或直控 ↩回Rest 达成', '停泊 Rest 或肩滞后悬停'],
                 'layer-exit-warn',
                 { compact: true },
               )}
@@ -1069,11 +1415,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 800,
                 195,
                 76,
-                'CAP · 超时 / 满轮',
+                isEn ? 'CAP · TIMEOUT' : 'CAP · 超时 / 满轮',
                 112,
                 '',
-                `满 ${maxDurS}s 或满 ${maxRounds} 轮`,
-                ['原生持位返回真实关节角', '不强行半空截停或注入'],
+                isEn ? `${maxDurS}s Cap / ${maxRounds} Rounds` : `满 ${maxDurS}s 或满 ${maxRounds} 轮`,
+                isEn ? ['Holds real pose cleanly', 'Zero mid-air heuristics'] : ['原生持位返回真实关节角', '不强行半空截停或注入'],
                 'layer-entry',
                 { compact: true },
               )}
@@ -1083,11 +1429,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 800,
                 195,
                 76,
-                'HOT · 热切 / 暂停',
+                isEn ? 'HOT · PREEMPT' : 'HOT · 热切 / 暂停',
                 110,
                 '',
-                '<35ms 抢占切任务',
-                ['直控换 SKU / ⏸ 暂停持位', '世代守卫杜绝状态污染'],
+                isEn ? '<35ms Hot-Switch' : '<35ms 抢占切任务',
+                isEn ? ['New SKU / Pause to IDLE', 'Generation-guarded state'] : ['直控换 SKU / ⏸ 暂停持位', '世代守卫杜绝状态污染'],
                 'layer-exit-warn',
                 { compact: true },
               )}
@@ -1097,11 +1443,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 800,
                 195,
                 76,
-                'E-STOP · 硬中断',
+                isEn ? 'E-STOP · LOCK' : 'E-STOP · 硬中断',
                 104,
                 '',
-                'SIGUSR1 持位急停',
-                ['Esc / 🛑急停 (<1 ms)', '原地锁死 · 冻结对话'],
+                isEn ? 'SIGUSR1 Hold Lock' : 'SIGUSR1 持位急停',
+                isEn ? ['Esc / Red Button (<1ms)', 'Holds pose · Freezes chat'] : ['Esc / 急停按钮 (<1 ms)', '原地锁死 · 冻结对话'],
                 'layer-exit-err',
                 { compact: true },
               )}
@@ -1109,16 +1455,22 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
           </div>
         </section>
 
-        {/* ── DIAGRAM 3: Restored & v1.3.0-Aligned Full 16-Node Engineering Orchestration Graph ── */}
+        {/* ── DIAGRAM 3: Restored & v1.3.1-Aligned Full 16-Node Engineering Orchestration Graph ── */}
         <section id="detailed-engineering-graph" className="eng-card eng-flow-graph-card">
           <div className="eng-card-hd">
-            <span>③ 完整 16 节点 Harness 工程编排与并发安全架构图（v1.3.0 原生透传实态 · 点击任意节点弹窗查看契约）</span>
+            <span>
+              {isEn
+                ? '③ Full 16-Node Harness Engineering & Concurrency Safety Graph (v1.3.1 · Click any node to inspect contracts)'
+                : '③ 完整 16 节点 Harness 工程编排与并发安全架构图（v1.3.1 原生透传实态 · 点击任意节点弹窗查看契约）'}
+            </span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button type="button" className="eng-mini-btn" onClick={() => setShowDetailedGraph((v) => !v)}>
-                {showDetailedGraph ? '收起完整工程图' : '展开完整工程图'}
+                {showDetailedGraph ? (isEn ? 'Collapse Graph' : '收起完整工程图') : isEn ? 'Expand Graph' : '展开完整工程图'}
               </button>
               <button type="button" className="eng-mini-btn active" onClick={() => setModalNodeId('system_prompt')}>
-                直接弹窗查看 System Prompt ({inspect?.system_prompt_chars ?? '—'} 字符)
+                {isEn
+                  ? `Inspect System Prompt (${inspect?.system_prompt_chars ?? '—'} chars)`
+                  : `直接弹窗查看 System Prompt (${inspect?.system_prompt_chars ?? '—'} 字符)`}
               </button>
             </div>
           </div>
@@ -1126,7 +1478,14 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
           {showDetailedGraph && (
             <>
               <div className="eng-flow-svg-wrap">
-                <svg viewBox="0 0 1160 1196" className="eng-flow-svg detailed" role="img" aria-label="System 2/1/0 三层核心编排架构图">
+                <svg
+                  viewBox="0 0 1160 1196"
+                  className="eng-flow-svg detailed"
+                  role="img"
+                  aria-label={
+                    isEn ? 'Full 16-Node Engineering Orchestration Graph' : 'System 2/1/0 三层核心编排架构图'
+                  }
+                >
                   <defs>
                     <marker id="arrowMain" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
                       <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head" />
@@ -1177,103 +1536,300 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                   </g>
 
                   <g className="flow-lane-headers">
-                    {renderLaneHeaderPill(58, 18, 436, '外部接入与直控/抢占路由 · Outside Core Layers（Chatbot & REST）', 'ext')}
-                    {renderLaneHeaderPill(58, 195, 488, `SYSTEM 2 · 极简认知规划与标准 Tool-Calling（≤${maxRounds} 轮 · VLM）`, 's2')}
-                    {renderLaneHeaderPill(58, 663, 476, `SYSTEM 1 · 30Hz 原生零限幅透传小脑（LeRobot 0.6.1 · 上限 ${maxDurS}s）`, 's1')}
-                    {renderLaneHeaderPill(58, 871, 476, 'SYSTEM 0 · 物理安全零掉臂兜底层（3 路点防刮板 · SIGUSR1 急停）', 's0')}
-                    {renderLaneHeaderPill(58, 1072, 376, '外部可观测性与安全基建 · Outside Core Layers', 'ext')}
+                    {renderLaneHeaderPill(
+                      58,
+                      18,
+                      isEn ? 496 : 448,
+                      isEn
+                        ? 'EXTERNAL ENTRY & DIRECT ROUTING · Outside Core Layers (UI & REST)'
+                        : '外部接入与直控/抢占路由 · Outside Core Layers（Chatbot & REST）',
+                      'ext',
+                    )}
+                    {renderLaneHeaderPill(
+                      58,
+                      195,
+                      isEn ? 538 : 498,
+                      isEn
+                        ? `SYSTEM 2 · Minimalist Cognitive Planning & Tool-Calling (≤${maxRounds} Rounds · VLM)`
+                        : `SYSTEM 2 · 极简认知规划与标准 Tool-Calling（≤${maxRounds} 轮 · VLM）`,
+                      's2',
+                    )}
+                    {renderLaneHeaderPill(
+                      58,
+                      663,
+                      isEn ? 528 : 488,
+                      isEn
+                        ? `SYSTEM 1 · 30Hz Native Zero-Clip Cerebellum (LeRobot 0.6.1 · ${maxDurS}s Cap)`
+                        : `SYSTEM 1 · 30Hz 原生零限幅透传小脑（LeRobot 0.6.1 · 上限 ${maxDurS}s）`,
+                      's1',
+                    )}
+                    {renderLaneHeaderPill(
+                      58,
+                      871,
+                      isEn ? 538 : 488,
+                      isEn
+                        ? 'SYSTEM 0 · Zero-Drop Physical Safety Spine (3-WP Retract · SIGUSR1 E-Stop)'
+                        : 'SYSTEM 0 · 物理安全零掉臂兜底层（3 路点防刮板 · SIGUSR1 急停）',
+                      's0',
+                    )}
+                    {renderLaneHeaderPill(
+                      58,
+                      1072,
+                      isEn ? 428 : 386,
+                      isEn
+                        ? 'OBSERVABILITY & KEY ISOLATION · Outside Core Layers'
+                        : '外部可观测性与安全基建 · Outside Core Layers',
+                      'ext',
+                    )}
                   </g>
 
                   <g className="flow-edge-labels">
-                    {renderEdgePill(740, 72, '直控/急停', 70, 's0')}
-                    {renderEdgePill(560, 170, '自然语言入 ReAct', 124, 'prompt')}
-                    {renderEdgePill(1022, 170, '零 LLM 直达总线 <35ms → S1/S0', 206, 's0')}
+                    {renderEdgePill(740, 72, isEn ? 'Direct' : '直控/急停', 70, 's0')}
+                    {renderEdgePill(560, 170, isEn ? 'Chat → ReAct' : '自然语言入 ReAct', 124, 'prompt')}
+                    {renderEdgePill(
+                      1018,
+                      170,
+                      isEn ? 'Zero-LLM Bus <35ms → S1/S0' : '零 LLM 直达总线 <35ms → S1/S0',
+                      214,
+                      's0',
+                    )}
                     {renderEdgePill(930, 463, 'tool_calls', 78, 'main')}
-                    {renderEdgePill(495, 463, 'role=tool 真实观测回流下一轮 REASON', 240, 'prompt')}
-                    {renderEdgePill(560, 634, '原生 30Hz 规范英文指令', 162, 'main')}
-                    {renderEdgePill(246, 634, '显式双摄 VLM 复检回路', 176, 'cycle')}
-                    {renderEdgePill(841, 844, '双向 <35ms 热切 ↔ System 0 回 Rest', 236, 's0')}
-                    {renderEdgePill(445, 1045, '闭环 Cycle：System 1/0 真实关节与结束原因 → System 2 显式复检或下一轮决策', 476, 'cycle')}
+                    {renderEdgePill(
+                      495,
+                      463,
+                      isEn ? 'role=tool Verbatim Obs → Next REASON' : 'role=tool 真实观测回流下一轮 REASON',
+                      252,
+                      'prompt',
+                    )}
+                    {renderEdgePill(560, 634, isEn ? 'Canonical English Task' : '原生 30Hz 规范英文指令', 166, 'main')}
+                    {renderEdgePill(246, 634, isEn ? 'Explicit Dual-Cam VLM' : '显式双摄 VLM 复检回路', 176, 'cycle')}
+                    {renderEdgePill(
+                      841,
+                      844,
+                      isEn ? '<35ms Bidirectional Hot-Switch' : '双向 <35ms 热切 ↔ System 0 回 Rest',
+                      236,
+                      's0',
+                    )}
+                    {renderEdgePill(
+                      445,
+                      1045,
+                      isEn
+                        ? 'Feedback Loop: System 1/0 Real Joints & Stop Reason → System 2 Next Decision'
+                        : '闭环 Cycle：System 1/0 真实关节与结束原因 → System 2 显式复检或下一轮决策',
+                      isEn ? 548 : 526,
+                      'cycle',
+                    )}
                   </g>
 
-                  {renderSvgNode('api_entry', 60, 50, 298, 90, 'Chatbot & 零 LLM 直控外壳', [
-                    '直抓单品 / ↩回Rest / ⏸暂停 / 🔍扫描',
-                    '门禁切换 VLM 模型 + 9/9 真机启动检查',
-                  ])}
-                  {renderSvgNode('intent_gate', 402, 50, 300, 90, '急停旁路 & 忙碌抢占分流', [
-                    '纯急停 <1ms 穿透 · 忙碌先 cancel_task',
-                    '已删除离线正则路由器（缺 Key 诚实提示）',
-                  ])}
-                  {renderSvgNode('safety_fastpath', 778, 50, 312, 90, '零 LLM 直控 & SIGUSR1 快车道', [
-                    '🛑 急停 <1ms SIGUSR1 锁死原地',
-                    '↩回Rest / ⏸暂停 / 换SKU <35ms 热切',
-                  ])}
+                  {renderSvgNode(
+                    'api_entry',
+                    60,
+                    50,
+                    298,
+                    90,
+                    isEn ? 'Console & Zero-LLM Direct Shell' : 'Chatbot & 零 LLM 直控外壳',
+                    isEn
+                      ? ['Direct SKU / Return-Rest / Pause / Scan', 'Gate VLM switcher + EN/ZH toggle']
+                      : ['直抓单品 / ↩回Rest / ⏸暂停 / 扫描', '门禁切换 VLM 模型 + 中英双语切换'],
+                  )}
+                  {renderSvgNode(
+                    'intent_gate',
+                    402,
+                    50,
+                    300,
+                    90,
+                    isEn ? 'E-Stop Bypass & Busy Preempt' : '急停旁路 & 忙碌抢占分流',
+                    isEn
+                      ? ['E-Stop <1ms · Busy → cancel_task hold', 'No offline regex router (honest missing key)']
+                      : ['纯急停 <1ms 穿透 · 忙碌先 cancel_task', '已删除离线正则路由器（缺 Key 诚实提示）'],
+                  )}
+                  {renderSvgNode(
+                    'safety_fastpath',
+                    778,
+                    50,
+                    312,
+                    90,
+                    isEn ? 'Direct REST & SIGUSR1 Fast Bus' : '零 LLM 直控 & SIGUSR1 快车道',
+                    isEn
+                      ? ['E-Stop <1ms SIGUSR1 holds live joints', 'SKU switch / Retract / Pause <35ms']
+                      : ['急停 <1ms SIGUSR1 锁死原地', '↩回Rest / ⏸暂停 / 换SKU <35ms 热切'],
+                  )}
 
-                  {renderSvgNode('world_snapshot', 60, 244, 272, 92, 'WorldSnapshot 实时真机采样', [snapLine1, snapLine2])}
-                  {renderSvgNode('tools_schema', 60, 348, 272, 92, '4 大单职责原子工具 Schema', [
-                    'get_pose / inspect_station',
-                    `vla_pick(${maxDurS}s) / return_rest`,
-                  ])}
+                  {renderSvgNode(
+                    'world_snapshot',
+                    60,
+                    244,
+                    272,
+                    92,
+                    isEn ? 'WorldSnapshot Live Sampler' : 'WorldSnapshot 实时真机采样',
+                    [snapLine1, snapLine2],
+                  )}
+                  {renderSvgNode(
+                    'tools_schema',
+                    60,
+                    348,
+                    272,
+                    92,
+                    isEn ? '4 Single-Purpose Tool Schemas' : '4 大单职责原子工具 Schema',
+                    ['get_pose / inspect_station', `vla_pick(${maxDurS}s) / return_rest`],
+                  )}
                   {renderSvgNode(
                     'system_prompt',
                     374,
                     244,
                     360,
                     196,
-                    '极简实时 System Prompt',
-                    [
-                      promptCharsLine,
-                      '每轮重采样 6 关节与 Rest 包络实况',
-                      '单职责工具调用 · 零 X1–X7 官僚条款',
-                      '仅 TOP+WRIST 可见（MAIN 严格隔离）',
-                    ],
+                    isEn ? 'Minimal Compiled System Prompt' : '极简实时 System Prompt',
+                    isEn
+                      ? [
+                          promptCharsLine,
+                          'Refreshes 6-DOF & Rest envelope every round',
+                          'Single-purpose tools · Zero X1-X7 bloat',
+                          'TOP + WRIST only (MAIN strictly excluded)',
+                        ]
+                      : [
+                          promptCharsLine,
+                          '每轮重采样 6 关节与 Rest 包络实况',
+                          '单职责工具调用 · 零 X1–X7 官僚条款',
+                          '仅 TOP+WRIST 可见（MAIN 严格隔离）',
+                        ],
                     { heroPrompt: true },
                   )}
-                  {renderSvgNode('llm_round1', 772, 244, 318, 196, 'ReAct S1 · REASON 多轮中枢', [
-                    activeModelShort,
-                    `协议: ${inspect?.active_api.api_mode ?? 'responses'} · 思考: ${inspect?.active_api.reasoning_effort ?? 'low'}`,
-                    `标准 Tool-Calling · 上限 ${maxRounds} 轮`,
-                    '拍照前自检 Rest 包络防遮挡镜头',
-                    '无隐藏重试锁 / 无伪造用户护栏注入',
-                  ])}
+                  {renderSvgNode(
+                    'llm_round1',
+                    772,
+                    244,
+                    318,
+                    196,
+                    isEn ? 'ReAct S1 · REASON Hub' : 'ReAct S1 · REASON 多轮中枢',
+                    isEn
+                      ? [
+                          activeModelShort,
+                          `API: ${inspect?.active_api.api_mode ?? 'responses'} · effort: ${inspect?.active_api.reasoning_effort ?? 'low'}`,
+                          `Standard Tool-Calling · ≤${maxRounds} rounds`,
+                          'Checks Rest occlusion before TOP scan',
+                          'Zero retry ceiling / zero fake guardrails',
+                        ]
+                      : [
+                          activeModelShort,
+                          `协议: ${inspect?.active_api.api_mode ?? 'responses'} · 思考: ${inspect?.active_api.reasoning_effort ?? 'low'}`,
+                          `标准 Tool-Calling · 上限 ${maxRounds} 轮`,
+                          '拍照前自检 Rest 包络防遮挡镜头',
+                          '无隐藏重试锁 / 无伪造用户护栏注入',
+                        ],
+                  )}
 
-                  {renderSvgNode('llm_round2', 60, 486, 294, 114, 'S4 观测回流 & 自然收敛', [
-                    '原样封装 role=tool 真实物理/视觉结果',
-                    '支持自由多轮组合，无 tool_call 即结束',
-                    '完整步骤与 CoT 写入 DebugTraceLedger',
-                  ])}
-                  {renderSvgNode('vlm_planner', 384, 486, 350, 114, 'T2 双摄 VLM 盘点（显式单职责）', [
-                    `VLM: ${activeVlmShort} · 仅 TOP+WRIST`,
-                    '由 S2 显式调用或直控按钮触发（无隐式嵌套）',
-                    '自排除机械臂本体 · 返回绿垫/三仓/异物',
-                  ])}
-                  {renderSvgNode('tool_executor', 772, 486, 318, 114, 'S2 ToolExecutor 非阻塞闸门', [
-                    'Pydantic 强校验 · E-Stop 互锁门禁',
-                    '精确 call_id 去重与并发合并',
-                    '已删除 3s 语义去重窗（连抓同料不吞单）',
-                  ])}
+                  {renderSvgNode(
+                    'llm_round2',
+                    60,
+                    486,
+                    294,
+                    114,
+                    isEn ? 'S4 Observation & Clean Exit' : 'S4 观测回流 & 自然收敛',
+                    isEn
+                      ? ['Appends verbatim role=tool JSON', 'Natural exit when no tool_call', 'Writes full CoT to DebugTraceLedger']
+                      : ['原样封装 role=tool 真实物理/视觉结果', '支持自由多轮组合，无 tool_call 即结束', '完整步骤与 CoT 写入 DebugTraceLedger'],
+                  )}
+                  {renderSvgNode(
+                    'vlm_planner',
+                    384,
+                    486,
+                    350,
+                    114,
+                    isEn ? 'T2 Dual-Cam VLM (Explicit Only)' : 'T2 双摄 VLM 盘点（显式单职责）',
+                    isEn
+                      ? [`VLM: ${activeVlmShort} · TOP+WRIST only`, 'Called explicitly by S2 or Direct button', 'Counts 3 SKUs, 3 bins, foreign objects']
+                      : [`VLM: ${activeVlmShort} · 仅 TOP+WRIST`, '由 S2 显式调用或直控按钮触发（无隐式嵌套）', '自排除机械臂本体 · 返回绿垫/三仓/异物'],
+                  )}
+                  {renderSvgNode(
+                    'tool_executor',
+                    772,
+                    486,
+                    318,
+                    114,
+                    isEn ? 'S2 ToolExecutor Safety Gate' : 'S2 ToolExecutor 非阻塞闸门',
+                    isEn
+                      ? ['Pydantic strict schema · E-Stop gate', 'Exact call_id dedup & coalescing', 'No 3s semantic dedup swallow']
+                      : ['Pydantic 强校验 · E-Stop 互锁门禁', '精确 call_id 去重与并发合并', '已删除 3s 语义去重窗（连抓同料不吞单）'],
+                  )}
 
-                  {renderSvgNode('vla_system1', 60, 700, 482, 110, 'System 1 · 原生 30Hz 零限幅单主控 Actor', [
-                    '直通 SOFollower.send_action（零 anti_whip 限幅，完整夹紧预载）',
-                    '依赖原生夹爪硬件保护寄存器 · 4 态单线程 Actor（0 跨线程违例）',
-                    '_active_op_id 世代守卫防热切竞态 · 持续排空 stderr 防死锁',
-                  ])}
-                  {renderSvgNode('early_stop_guard', 592, 700, 498, 110, 'PassiveRestWatcher 被动回位早停（零误杀）', [
-                    '彻底删除抓空计数器与 4s 非 Rest 停滞拦截，永不半空误停',
-                    `stop_on_rest=${stopOnRestOn ? 'true' : 'false'}：离位 ≥20° 后回 Rest 静止 0.6s 才收尾`,
-                    `默认超时上限 ${maxDurS}s（覆盖 72 轨最大 14.07s），可一键纯固定时长裸跑`,
-                  ])}
+                  {renderSvgNode(
+                    'vla_system1',
+                    60,
+                    700,
+                    482,
+                    110,
+                    isEn ? 'System 1 · Native 30Hz Zero-Clip Single-Owner Actor' : 'System 1 · 原生 30Hz 零限幅单主控 Actor',
+                    isEn
+                      ? [
+                          'Direct SOFollower.send_action (zero anti_whip clip, full PD pinch)',
+                          'Native STS3215 gripper HW protection · 4-state single thread (0 races)',
+                          '_active_op_id generation guard · 256KiB stderr drain · /dev/shm relay',
+                        ]
+                      : [
+                          '直通 SOFollower.send_action（零 anti_whip 限幅，完整夹紧预载）',
+                          '依赖原生夹爪硬件保护寄存器 · 4 态单线程 Actor（0 跨线程违例）',
+                          '_active_op_id 世代守卫防热切竞态 · 持续排空 stderr 防死锁',
+                        ],
+                  )}
+                  {renderSvgNode(
+                    'early_stop_guard',
+                    592,
+                    700,
+                    498,
+                    110,
+                    isEn ? 'PassiveRestWatcher Optional Auto-Finish (Zero False Stops)' : 'PassiveRestWatcher 被动回位早停（零误杀）',
+                    isEn
+                      ? [
+                          'Deleted grasp-attempt counter & 4s stall abort — never interrupts mid-air',
+                          `stop_on_rest=${stopOnRestOn ? 'true' : 'false'}: finishes only after excursion ≥20° & Rest settle 0.6s`,
+                          `${maxDurS}s cap (72-demo max 14.07s); set false for fixed-duration rollout`,
+                        ]
+                      : [
+                          '彻底删除抓空计数器与 4s 非 Rest 停滞拦截，永不半空误停',
+                          `stop_on_rest=${stopOnRestOn ? 'true' : 'false'}：离位 ≥20° 后回 Rest 静止 0.6s 才收尾`,
+                          `默认超时上限 ${maxDurS}s（覆盖 72 轨最大 14.07s），可一键纯固定时长裸跑`,
+                        ],
+                  )}
 
-                  {renderSvgNode('estop_hold', 60, 906, 482, 106, 'SIGUSR1 无锁自管道持位急停 & 断连卸力', [
-                    '异步信号安全 pipe 唤醒（<1 ms）· 写入 Goal=Present 原地锁死',
-                    '急停冻结对话提供「恢复 / 断开卸力」；断连广播 Torque_Enable=0',
-                    '所有网页标签关闭超宽限期后自动归位/卸力并释放全部 V4L2 句柄',
-                  ])}
-                  {renderSvgNode('system0_retract', 592, 906, 498, 106, 'System 0 · 3 路点防刮板 + 肩轴收敛栅栏', [
-                    '删除 518 行 URDF 矩阵引擎：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕',
-                    '路点 2 (z=+98mm) 闭环等肩轴物理收敛，滞后 >6° 安全悬停 shoulder_lag_hold',
-                    '每 tick 1.2° @ 30Hz · <35 ms 随时响应急停/新任务/暂停热切换',
-                  ])}
+                  {renderSvgNode(
+                    'estop_hold',
+                    60,
+                    906,
+                    482,
+                    106,
+                    isEn ? 'SIGUSR1 Hold-Position E-Stop & Broadcast Torque Release' : 'SIGUSR1 无锁自管道持位急停 & 断连卸力',
+                    isEn
+                      ? [
+                          'Async-signal-safe os.pipe wakeup (<1 ms) → Goal = Present mid-air lock',
+                          'Freezes chat (Resume / Disconnect); disconnect broadcasts Torque=0',
+                          'All-UI-tabs-closed grace auto-parks & releases serial + all V4L2 handles',
+                        ]
+                      : [
+                          '异步信号安全 pipe 唤醒（<1 ms）· 写入 Goal=Present 原地锁死',
+                          '急停冻结对话提供「恢复 / 断开卸力」；断连广播 Torque_Enable=0',
+                          '所有网页标签关闭超宽限期后自动归位/卸力并释放全部 V4L2 句柄',
+                        ],
+                  )}
+                  {renderSvgNode(
+                    'system0_retract',
+                    592,
+                    906,
+                    498,
+                    106,
+                    isEn ? 'System 0 · 3-Waypoint Anti-Scrape + Shoulder-Settle Barrier' : 'System 0 · 3 路点防刮板 + 肩轴收敛栅栏',
+                    isEn
+                      ? [
+                          'Zero URDF FK: opt. release → pan-locked lift → hover → park',
+                          'Closed-loop shoulder barrier at z=+98mm (lag >6° holds shoulder_lag_hold)',
+                          '1.2°/tick @ 30Hz · <35ms preemption by E-Stop / new VLA task / Pause',
+                        ]
+                      : [
+                          '删除 518 行 URDF 矩阵引擎：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕',
+                          '路点 2 (z=+98mm) 闭环等肩轴物理收敛，滞后 >6° 安全悬停 shoulder_lag_hold',
+                          '每 tick 1.2° @ 30Hz · <35 ms 随时响应急停/新任务/暂停热切换',
+                        ],
+                  )}
 
                   {renderSvgNode(
                     'trace_ledger',
@@ -1281,8 +1837,12 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                     1102,
                     498,
                     68,
-                    'DebugTraceLedger 脱敏追踪账本（测试日志隔离）',
-                    ['记录工具链、急停快车道与 CoT · JSONL 回载 · 自动脱敏路径与密钥'],
+                    isEn ? 'DebugTraceLedger Redacted Audit Trail (Isolated Test Logs)' : 'DebugTraceLedger 脱敏追踪账本（测试日志隔离）',
+                    [
+                      isEn
+                        ? 'Records tools, E-Stop & CoT · JSONL reload · Auto-redacts keys/paths'
+                        : '记录工具链、急停快车道与 CoT · JSONL 回载 · 自动脱敏路径与密钥',
+                    ],
                     { compact: true },
                   )}
                   {renderSvgNode(
@@ -1291,8 +1851,12 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                     1102,
                     498,
                     68,
-                    '共享风险隔离 API Key 管理系统（Phase 1 / 2 共用）',
-                    ['只读内存加载 (.api.key 0600) · 代理链路缓存 · 门禁实时探活'],
+                    isEn ? 'Isolated API Key Vault (.api.key 0600 + Env)' : '共享风险隔离 API Key 管理系统（Phase 1 / 2 共用）',
+                    [
+                      isEn
+                        ? 'Memory-only load · Per-provider proxy cache · Never returned in plaintext'
+                        : '只读内存加载 (.api.key 0600) · 代理链路缓存 · 门禁实时探活',
+                    ],
                     { compact: true },
                   )}
                 </svg>
@@ -1300,19 +1864,24 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
 
               <div className="eng-flow-legend">
                 <span className="eng-legend-item">
-                  <i className="eng-legend-swatch sw-prompt" /> System 2 · 极简 ReAct &amp; ★ System Prompt
+                  <i className="eng-legend-swatch sw-prompt" />{' '}
+                  {isEn ? 'System 2 · Minimalist ReAct & ★ System Prompt' : 'System 2 · 极简 ReAct & ★ System Prompt'}
                 </span>
                 <span className="eng-legend-item">
-                  <i className="eng-legend-swatch sw-s1" /> System 1 · 原生 30Hz 零限幅 VLA
+                  <i className="eng-legend-swatch sw-s1" />{' '}
+                  {isEn ? 'System 1 · Native 30Hz Zero-Clip VLA' : 'System 1 · 原生 30Hz 零限幅 VLA'}
                 </span>
                 <span className="eng-legend-item">
-                  <i className="eng-legend-swatch sw-s0" /> System 0 · 3 路点防刮板 &amp; SIGUSR1 急停
+                  <i className="eng-legend-swatch sw-s0" />{' '}
+                  {isEn ? 'System 0 · 3-WP Retract & SIGUSR1 E-Stop' : 'System 0 · 3 路点防刮板 & SIGUSR1 急停'}
                 </span>
                 <span className="eng-legend-item">
-                  <i className="eng-legend-swatch sw-ext" /> 外围层 · 零 LLM 直控 / 追踪 / 密钥库
+                  <i className="eng-legend-swatch sw-ext" />{' '}
+                  {isEn ? 'External · Zero-LLM Direct / Traces / Key Vault' : '外围层 · 零 LLM 直控 / 追踪 / 密钥库'}
                 </span>
                 <span className="eng-legend-item">
-                  <i className="eng-legend-swatch sw-cycle" /> 虚线多轮观测回路
+                  <i className="eng-legend-swatch sw-cycle" />{' '}
+                  {isEn ? 'Dashed Multi-Round Observation Loop' : '虚线多轮观测回路'}
                 </span>
               </div>
             </>
@@ -1322,8 +1891,14 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
         {/* Registered Tools Accordion */}
         <section className="eng-card">
           <div className="eng-card-hd">
-            <span>注册工具列表（{inspect?.tools.length ?? 5} 个 · 4 个单职责物理/视觉核心工具 + 1 个静默舞台工具）</span>
-            <span className="eng-mono-muted">System 2 · ToolExecutor 非阻塞执行闸门</span>
+            <span>
+              {isEn
+                ? `Registered Tools (${inspect?.tools.length ?? 5} total · 4 single-purpose physical/vision tools + 1 silent stage tool)`
+                : `注册工具列表（${inspect?.tools.length ?? 5} 个 · 4 个单职责物理/视觉核心工具 + 1 个静默舞台工具）`}
+            </span>
+            <span className="eng-mono-muted">
+              {isEn ? 'System 2 · ToolExecutor Non-Blocking Gate' : 'System 2 · ToolExecutor 非阻塞执行闸门'}
+            </span>
           </div>
           <div className="eng-tools-accordion">
             {(inspect?.tools ?? []).map((t) => {
@@ -1344,7 +1919,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                     </div>
                     <div className="eng-tool-spec-badges">
                       {t.mutating && <span className="eng-pill warn">mutating</span>}
-                      {t.requires_estop_clear && <span className="eng-pill err">E-Stop 门禁</span>}
+                      {t.requires_estop_clear && <span className="eng-pill err">{isEn ? 'E-Stop Gate' : 'E-Stop 门禁'}</span>}
                       {t.silent && <span className="eng-pill neutral">silent</span>}
                     </div>
                   </button>
@@ -1358,39 +1933,49 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
         {/* Canonical Contracts & Minimalist Physical Invariants */}
         <section className="eng-card">
           <div className="eng-card-hd">
-            <span>极简 3 原语契约 · VLA 规范英文指令 · System 0 防刮板参数</span>
+            <span>
+              {isEn
+                ? 'Minimalist 3-Primitive Contracts · Canonical English VLA Prompts · System 0 Retract Parameters'
+                : '极简 3 原语契约 · VLA 规范英文指令 · System 0 防刮板参数'}
+            </span>
             <span className="eng-mono-muted">{inspect?.world_snapshot.task_protocol ?? 'dual-snack-sorting-sort-v1'}</span>
           </div>
           {inspect && (
             <div className="eng-contract-body">
               <div className="eng-kv-group">
-                <h4>System 2 大脑与双机器人视角 VLM</h4>
+                <h4>{isEn ? 'System 2 Brain & Dual Robot-View VLM' : 'System 2 大脑与双机器人视角 VLM'}</h4>
                 <div className="eng-kv-row">
-                  <span>对话与推理 LLM</span>
+                  <span>{isEn ? 'Chat & Reasoning LLM' : '对话与推理 LLM'}</span>
                   <code>
                     {inspect.active_api.provider} / {inspect.active_api.model} ({inspect.active_api.api_mode} · effort={inspect.active_api.reasoning_effort})
                   </code>
                 </div>
                 <div className="eng-kv-row">
-                  <span>双机器人视角 VLM</span>
+                  <span>{isEn ? 'Dual Robot-View VLM' : '双机器人视角 VLM'}</span>
                   <code>
-                    {inspect.vlm_api.backend} / {inspect.vlm_api.model}（仅 TOP + WRIST · 不含 MAIN）
+                    {inspect.vlm_api.backend} / {inspect.vlm_api.model}
+                    {isEn ? ' (TOP + WRIST only · no MAIN)' : '（仅 TOP + WRIST · 不含 MAIN）'}
                   </code>
                 </div>
                 <div className="eng-kv-row">
-                  <span>ReAct 与原生透传</span>
+                  <span>{isEn ? 'ReAct & Passthrough' : 'ReAct 与原生透传'}</span>
                   <code>
-                    ≤{maxRounds} 轮 · {inspect.safety_contracts.react_engine?.single_purpose_tools ?? 4} 个单职责工具 · 上限 {maxDurS}s · stop_on_rest={String(stopOnRestOn)}
+                    ≤{maxRounds} {isEn ? 'rounds' : '轮'} · {inspect.safety_contracts.react_engine?.single_purpose_tools ?? 4}{' '}
+                    {isEn ? 'atomic tools' : '个单职责工具'} · {isEn ? 'cap' : '上限'} {maxDurS}s · stop_on_rest={String(stopOnRestOn)}
                   </code>
                 </div>
               </div>
 
               <div className="eng-kv-group">
-                <h4>3 条白名单规范英文指令（System 2 → System 1）</h4>
+                <h4>
+                  {isEn
+                    ? '3 Whitelisted Canonical English Prompts (System 2 → System 1)'
+                    : '3 条白名单规范英文指令（System 2 → System 1）'}
+                </h4>
                 {inspect.canonical_tasks.map((task) => (
                   <div key={task.sku_id} className="eng-canonical-row">
                     <strong>
-                      {task.name_zh} ({task.bin_label_zh})
+                      {isEn ? `${task.sku_id} (${task.bin})` : `${task.name_zh} (${task.bin_label_zh})`}
                     </strong>
                     <code>{task.canonical_instruction}</code>
                   </div>
@@ -1398,28 +1983,28 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
               </div>
 
               <div className="eng-kv-group">
-                <h4>System 0 零掉臂防刮板契约</h4>
+                <h4>{isEn ? 'System 0 Zero-Drop Anti-Scrape Contract' : 'System 0 零掉臂防刮板契约'}</h4>
                 <div className="eng-kv-row">
-                  <span>实测 Rest Pose</span>
+                  <span>{isEn ? 'Measured Rest Pose' : '实测 Rest Pose'}</span>
                   <code>[{inspect.safety_contracts.rest_pose_deg.join(', ')}]</code>
                 </div>
                 <div className="eng-kv-row">
-                  <span>3 路点轨迹</span>
+                  <span>{isEn ? '3-Waypoint Path' : '3 路点轨迹'}</span>
                   <code>{(inspect.safety_contracts.retract_waypoints ?? []).join(' → ')}</code>
                 </div>
                 <div className="eng-kv-row">
-                  <span>限速 / 控频</span>
+                  <span>{isEn ? 'Slew / Control Rate' : '限速 / 控频'}</span>
                   <code>
                     ≤ {inspect.safety_contracts.max_step_deg_per_tick}°/tick @ {inspect.safety_contracts.control_hz} Hz
                   </code>
                 </div>
                 <div className="eng-kv-row">
-                  <span>持位急停</span>
+                  <span>{isEn ? 'Hold-Position E-Stop' : '持位急停'}</span>
                   <code>{inspect.safety_contracts.estop_mode}</code>
                 </div>
                 {inspect.safety_contracts.hot_switch && (
                   <div className="eng-kv-row">
-                    <span>双向热切换</span>
+                    <span>{isEn ? 'Bidirectional Hot-Switch' : '双向热切换'}</span>
                     <code>{inspect.safety_contracts.hot_switch}</code>
                   </div>
                 )}
@@ -1442,7 +2027,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
             className="eng-modal eng-node-modal"
             role="dialog"
             aria-modal="true"
-            aria-label={`${modalNode.title} 详情`}
+            aria-label={`${modalNode.title}`}
           >
             <div className="eng-modal-hd">
               <div className="eng-node-modal-title-wrap">
@@ -1454,7 +2039,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
               <button
                 type="button"
                 className="eng-icon-btn"
-                aria-label="关闭节点详情弹窗"
+                aria-label={isEn ? 'Close node details' : '关闭节点详情弹窗'}
                 onClick={() => setModalNodeId(null)}
               >
                 ✕
@@ -1464,9 +2049,9 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
             <div className="eng-modal-body eng-node-modal-body">
               <div className="eng-node-meta-bar">
                 <span>
-                  代码入口：<code className="eng-code-chip">{modalNode.file}</code>
+                  {isEn ? 'Source:' : '代码入口：'} <code className="eng-code-chip">{modalNode.file}</code>
                 </span>
-                {isNodeLive(modalNode.id) && <span className="eng-pill ok">● 当前运行活跃</span>}
+                {isNodeLive(modalNode.id) && <span className="eng-pill ok">{isEn ? '● ACTIVE NOW' : '● 当前运行活跃'}</span>}
               </div>
 
               <p className="eng-node-modal-summary">{modalNode.summary}</p>
@@ -1475,17 +2060,25 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                 <div className="eng-prompt-modal-panel">
                   <div className="eng-prompt-toolbar">
                     <div className="eng-prompt-badges">
-                      <span className="eng-pill ok">{inspect.system_prompt_chars} 字符</span>
-                      <span className="eng-pill neutral">语言锁: {inspect.language}</span>
-                      <span className="eng-pill neutral">指纹: {inspect.fingerprint}</span>
-                      <span className="eng-pill neutral">目标: {inspect.target}</span>
+                      <span className="eng-pill ok">
+                        {inspect.system_prompt_chars} {isEn ? 'chars' : '字符'}
+                      </span>
+                      <span className="eng-pill neutral">
+                        {isEn ? 'Language' : '语言锁'}: {inspect.language}
+                      </span>
+                      <span className="eng-pill neutral">
+                        {isEn ? 'SHA' : '指纹'}: {inspect.fingerprint}
+                      </span>
+                      <span className="eng-pill neutral">
+                        {isEn ? 'Target' : '目标'}: {inspect.target}
+                      </span>
                     </div>
                     <div className="eng-prompt-actions">
                       <button type="button" className="eng-btn" disabled={loading} onClick={() => void refresh()}>
-                        {loading ? '刷新中…' : '重新采样'}
+                        {loading ? (isEn ? 'Refreshing…' : '刷新中…') : isEn ? 'Resample' : '重新采样'}
                       </button>
                       <button type="button" className="eng-btn primary" onClick={() => void copyPrompt()}>
-                        {copiedPrompt ? '已复制 ✓' : '复制完整 System Prompt'}
+                        {copiedPrompt ? (isEn ? 'Copied ✓' : '已复制 ✓') : isEn ? 'Copy Full System Prompt' : '复制完整 System Prompt'}
                       </button>
                     </div>
                   </div>
@@ -1495,7 +2088,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
 
               {modalNode.id === 'tools_schema' && inspect && (
                 <div className="eng-modal-tools-list">
-                  <h4>已注入模型的 {inspect.tools.length} 个工具 Schema（点击展开）</h4>
+                  <h4>
+                    {isEn
+                      ? `${inspect.tools.length} Tool Schemas Injected into System 2 (Click to expand)`
+                      : `已注入模型的 ${inspect.tools.length} 个工具 Schema（点击展开）`}
+                  </h4>
                   {inspect.tools.map((t) => {
                     const open = Boolean(modalExpandedTools[t.name])
                     return (
@@ -1514,7 +2111,9 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                           </div>
                           <div className="eng-tool-spec-badges">
                             {t.mutating && <span className="eng-pill warn">mutating</span>}
-                            {t.requires_estop_clear && <span className="eng-pill err">E-Stop 门禁</span>}
+                            {t.requires_estop_clear && (
+                              <span className="eng-pill err">{isEn ? 'E-Stop Gate' : 'E-Stop 门禁'}</span>
+                            )}
                           </div>
                         </button>
                         {open && <pre className="eng-code-block compact">{JSON.stringify(t.parameters, null, 2)}</pre>}
@@ -1526,14 +2125,14 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
 
               {inspect && modalNode.id === 'world_snapshot' && (
                 <div className="eng-node-runtime-box">
-                  <h4>实时 WorldSnapshot JSON（当前注入值）</h4>
+                  <h4>{isEn ? 'Live WorldSnapshot JSON (Injected)' : '实时 WorldSnapshot JSON（当前注入值）'}</h4>
                   <pre className="eng-code-block compact">{JSON.stringify(inspect.world_snapshot, null, 2)}</pre>
                 </div>
               )}
 
               <div className="eng-node-spec-sections">
                 <div className="eng-node-spec-block">
-                  <h4>输入来源</h4>
+                  <h4>{isEn ? 'Inputs' : '输入来源'}</h4>
                   <ul>
                     {modalNode.inputs.map((item, i) => (
                       <li key={i}>{item}</li>
@@ -1541,7 +2140,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                   </ul>
                 </div>
                 <div className="eng-node-spec-block">
-                  <h4>核心编排逻辑与安全契约</h4>
+                  <h4>{isEn ? 'Core Orchestration & Safety Contracts' : '核心编排逻辑与安全契约'}</h4>
                   <ul>
                     {modalNode.mechanics.map((item, i) => (
                       <li key={i}>{item}</li>
@@ -1549,7 +2148,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                   </ul>
                 </div>
                 <div className="eng-node-spec-block">
-                  <h4>输出与下游流向</h4>
+                  <h4>{isEn ? 'Outputs & Downstream Routing' : '输出与下游流向'}</h4>
                   <ul>
                     {modalNode.outputs.map((item, i) => (
                       <li key={i}>{item}</li>
@@ -1569,7 +2168,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                     if (modalNodeIdx > 0) setModalNodeId(FLOW_NODE_SPECS[modalNodeIdx - 1].id)
                   }}
                 >
-                  ← 上一节点
+                  {isEn ? '← Previous' : '← 上一节点'}
                 </button>
                 <button
                   type="button"
@@ -1581,16 +2180,16 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey }: Harnes
                     }
                   }}
                 >
-                  下一节点 →
+                  {isEn ? 'Next →' : '下一节点 →'}
                 </button>
                 {modalNode.id !== 'system_prompt' && (
                   <button type="button" className="eng-btn" onClick={() => setModalNodeId('system_prompt')}>
-                    ★ 跳转 System Prompt
+                    {isEn ? '★ Jump to System Prompt' : '★ 跳转 System Prompt'}
                   </button>
                 )}
               </div>
               <button type="button" className="eng-btn primary" onClick={() => setModalNodeId(null)}>
-                关闭 (Esc)
+                {isEn ? 'Close (Esc)' : '关闭 (Esc)'}
               </button>
             </div>
           </div>

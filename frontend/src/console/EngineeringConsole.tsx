@@ -97,7 +97,10 @@ const DEFAULT_ARM_POSE: ArmPoseState = {
 const DEFAULT_GREETING_ZH =
   '欢迎来到我的赛博分拣工厂！我是 Alice，我可以帮你用视觉识别工作台上的物品，并指挥机械臂把它们精准分拣归位——把东西放到绿垫上，随时对我说“开始分拣”就行啦！'
 
-const PROMPT_ACTION_TEMPLATES: Array<{
+const DEFAULT_GREETING_EN =
+  "Welcome to my Cyber Sorting Factory! I'm Alice—I can recognize the items on the bench and dispatch our robot arm to sort them neatly into the right bins. Place anything on the mat and just tell me when to start sorting!"
+
+const PROMPT_ACTION_TEMPLATES_ZH: Array<{
   id: string
   title: string
   subtitle: string
@@ -132,6 +135,44 @@ const PROMPT_ACTION_TEMPLATES: Array<{
     title: '🥨 语义指令：抓取小麻花',
     subtitle: '通过对话驱动 Agent 调用原生 VLA 放入 3 号右仓',
     prompt: '请把绿垫上的小麻花分拣到 3 号右仓。',
+  },
+]
+
+const PROMPT_ACTION_TEMPLATES_EN: Array<{
+  id: string
+  title: string
+  subtitle: string
+  prompt: string
+}> = [
+  {
+    id: 'scan_bench',
+    title: '🔍 Ask Alice to Scan the Station',
+    subtitle: 'System-2 Agent uses TOP + WRIST dual-cam VLM to count the mat & 3 bins',
+    prompt: 'Please check that the arm is not blocking the view, then scan the green mat and all 3 sorting bins using TOP and WRIST cameras.',
+  },
+  {
+    id: 'auto_sort_all',
+    title: '🚀 Auto-Sort All Items on the Mat',
+    subtitle: 'Scan → Native 30Hz VLA pick-and-place → Post-pick visual verification',
+    prompt: 'Start sorting: scan the snacks on the green mat first, then pick and place each item into its matching bin and verify.',
+  },
+  {
+    id: 'pick_guoren',
+    title: '🥜 Chat Command: Pick Macadamia Crisp',
+    subtitle: 'System-2 Agent dispatches native VLA to Bin 1 (Left)',
+    prompt: 'Please sort the macadamia crisp on the green mat into the left bin.',
+  },
+  {
+    id: 'pick_nangua',
+    title: '🎃 Chat Command: Pick Pumpkin Seed Crisp',
+    subtitle: 'System-2 Agent dispatches native VLA to Bin 2 (Middle)',
+    prompt: 'Please sort the pumpkin seed crisp on the green mat into the middle bin.',
+  },
+  {
+    id: 'pick_mahua',
+    title: '🥨 Chat Command: Pick Fried Dough Twist',
+    subtitle: 'System-2 Agent dispatches native VLA to Bin 3 (Right)',
+    prompt: 'Please sort the fried dough twist on the green mat into the right bin.',
   },
 ]
 
@@ -240,7 +281,14 @@ const SKU_SHORT_2: Record<'guoren' | 'nangua' | 'mahua', string> = {
   mahua: '麻花',
 }
 
+const SKU_SHORT_EN: Record<'guoren' | 'nangua' | 'mahua', string> = {
+  guoren: 'Macad.',
+  nangua: 'Pumpk.',
+  mahua: 'Twist',
+}
+
 type ThemeMode = 'light' | 'dark'
+type UiLang = 'zh' | 'en'
 
 interface EventLogEntry {
   id: string
@@ -306,6 +354,14 @@ function readInitialTheme(): ThemeMode {
     return window.localStorage.getItem('alice_debug_theme') === 'dark' ? 'dark' : 'light'
   } catch {
     return 'light'
+  }
+}
+
+function readInitialUiLang(): UiLang {
+  try {
+    return window.localStorage.getItem('alice_console_lang') === 'en' ? 'en' : 'zh'
+  } catch {
+    return 'zh'
   }
 }
 
@@ -379,6 +435,9 @@ function formatProviderLabel(meta?: ChatTurnMeta): string {
 
 export function EngineeringConsole() {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme)
+  const [uiLang, setUiLang] = useState<UiLang>(readInitialUiLang)
+  const [langSyncRev, setLangSyncRev] = useState<number>(0)
+  const isEn = uiLang === 'en'
   const [activeTab, setActiveTab] = useState<DashboardTab>('cockpit')
   const [keyModalOpen, setKeyModalOpen] = useState<boolean>(false)
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
@@ -430,7 +489,7 @@ export function EngineeringConsole() {
     {
       id: 'welcome-init',
       role: 'assistant',
-      text: DEFAULT_GREETING_ZH,
+      text: readInitialUiLang() === 'en' ? DEFAULT_GREETING_EN : DEFAULT_GREETING_ZH,
       ts: nowTimeStr(),
       meta: { provider: 'core-harness', model: 'opening' },
     },
@@ -465,6 +524,48 @@ export function EngineeringConsole() {
       return next
     })
   }
+
+  const toggleUiLang = useCallback(async () => {
+    const next: UiLang = uiLang === 'zh' ? 'en' : 'zh'
+    setUiLang(next)
+    try {
+      window.localStorage.setItem('alice_console_lang', next)
+    } catch {
+      /* ignore */
+    }
+    const langCode = next === 'en' ? 'en-US' : 'zh-CN'
+    const nextGreeting =
+      health?.opening_greetings?.[langCode] ?? (next === 'en' ? DEFAULT_GREETING_EN : DEFAULT_GREETING_ZH)
+    setMessages((prev) =>
+      prev.length === 1 && prev[0].id.startsWith('welcome-') ? [{ ...prev[0], text: nextGreeting }] : prev,
+    )
+    try {
+      await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ language: langCode }),
+      })
+      setLangSyncRev((v) => v + 1)
+    } catch {
+      /* ignore */
+    }
+  }, [health?.opening_greetings, uiLang])
+
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem('alice_console_lang')) return
+    } catch {
+      return
+    }
+    void fetch('/api/settings')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const lang = data?.settings?.language
+        if (lang === 'en-US') setUiLang('en')
+        else if (lang === 'zh-CN') setUiLang('zh')
+      })
+      .catch(() => undefined)
+  }, [])
 
   const pushLog = useCallback((sev: EventLogEntry['sev'], text: string) => {
     setLogs((prev) => [{ id: `${Date.now()}-${Math.random()}`, ts: nowTimeStr(), sev, text }, ...prev].slice(0, 100))
@@ -528,7 +629,8 @@ export function EngineeringConsole() {
       if (healthRes.ok) {
         const hData = (await healthRes.json()) as HealthSummary
         setHealth(hData)
-        const greeting = hData.opening_greetings?.['zh-CN']
+        const langKey = uiLang === 'en' ? 'en-US' : 'zh-CN'
+        const greeting = hData.opening_greetings?.[langKey]
         if (greeting) {
           setMessages((prev) =>
             prev.length === 1 && prev[0].id === 'welcome-init' ? [{ ...prev[0], text: greeting }] : prev,
@@ -538,7 +640,7 @@ export function EngineeringConsole() {
     } catch {
       /* offline */
     }
-  }, [])
+  }, [uiLang])
 
   useEffect(() => {
     void refreshMeta()
@@ -1099,7 +1201,8 @@ export function EngineeringConsole() {
     await fetch(`/api/conversation/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => undefined)
     const nextSid = `debug-dashboard-${Date.now().toString(36)}`
     setSessionId(nextSid)
-    const greeting = health?.opening_greetings?.['zh-CN'] ?? DEFAULT_GREETING_ZH
+    const langKey = isEn ? 'en-US' : 'zh-CN'
+    const greeting = health?.opening_greetings?.[langKey] ?? (isEn ? DEFAULT_GREETING_EN : DEFAULT_GREETING_ZH)
     setMessages([
       {
         id: `welcome-${nextSid}`,
@@ -1413,7 +1516,8 @@ export function EngineeringConsole() {
       }))
   const pfPassed = preflightItems.filter((i) => i.ok).length
   const pfTotal = preflightItems.length
-  const flowRefreshKey = `${activeProvider}:${activeChatModel}|${snapshot.worker_state}|${snapshot.estop_latched}`
+  const flowRefreshKey = `${activeProvider}:${activeChatModel}|${snapshot.worker_state}|${snapshot.estop_latched}|${uiLang}|${langSyncRev}`
+  const promptActionTemplates = isEn ? PROMPT_ACTION_TEMPLATES_EN : PROMPT_ACTION_TEMPLATES_ZH
 
   const inRestEnvelope = snapshot.arm_pose.in_rest_envelope !== false
   const restDeltaDeg = snapshot.arm_pose.max_rest_delta_deg ?? 0
@@ -1427,23 +1531,43 @@ export function EngineeringConsole() {
         : 'warn'
 
   const topStatusPillLabel = (() => {
-    if (snapshot.estop_latched) return '🛑 持位急停已锁死'
+    if (snapshot.estop_latched) return isEn ? '🛑 E-Stop Latched (Torque Held)' : '🛑 持位急停已锁死'
     if (isWarming) {
       return warmupStage
         ? `⏳ [${warmupStage.step}/${warmupStage.total}] ${warmupStage.label}`
-        : '⏳ 正在接管串口并加载 SmolVLA…'
+        : isEn
+          ? '⏳ Connecting SO-101 & loading SmolVLA…'
+          : '⏳ 正在接管串口并加载 SmolVLA…'
     }
-    if (snapshot.worker_state === 'returning_rest') return '↩ System 0 零掉臂回位中'
-    if (isArmMoving) return `⚡ 30Hz 分拣执行中 (${snapshot.arm_pose.control_hz.toFixed(0)} Hz)`
-    if (isRealConnected) return `✅ 真机在线 · ${activeProvider}:${activeChatModel}`
-    return `🦾 待连接 · ${configFileLabel} (${pfTotal ? `${pfPassed}/${pfTotal}` : '…'})`
+    if (snapshot.worker_state === 'returning_rest') {
+      return isEn ? '↩ System 0 Returning to Rest' : '↩ System 0 零掉臂回位中'
+    }
+    if (isArmMoving) {
+      return isEn
+        ? `⚡ 30Hz Sorting (${snapshot.arm_pose.control_hz.toFixed(0)} Hz)`
+        : `⚡ 30Hz 分拣执行中 (${snapshot.arm_pose.control_hz.toFixed(0)} Hz)`
+    }
+    if (isRealConnected) {
+      return isEn
+        ? `✅ Hardware Online · ${activeProvider}:${activeChatModel}`
+        : `✅ 真机在线 · ${activeProvider}:${activeChatModel}`
+    }
+    return isEn
+      ? `🦾 Standby · ${configFileLabel} (${pfTotal ? `${pfPassed}/${pfTotal}` : '…'})`
+      : `🦾 待连接 · ${configFileLabel} (${pfTotal ? `${pfPassed}/${pfTotal}` : '…'})`
   })()
 
   const composerPlaceholder = snapshot.estop_latched
-    ? '急停已锁死 · 右侧对话框已冻结：请选择「恢复」或「断开连接」…'
+    ? isEn
+      ? 'E-Stop latched · Chat frozen: choose Resume or Disconnect…'
+      : '急停已锁死 · 右侧对话框已冻结：请选择「恢复」或「断开连接」…'
     : isArmMoving
-      ? '真机运行中：随时可点左侧直控按钮热切换、点「↩ 回 Rest」或按 Esc 急停…'
-      : '输入自然语言指挥 Alice（标准 Tool-Calling · 原生 LeRobot 透传）… Enter 发送'
+      ? isEn
+        ? 'Robot running: click Direct buttons to hot-switch, Return Rest, or press Esc for E-Stop…'
+        : '真机运行中：随时可点左侧直控按钮热切换、点「↩ 回 Rest」或按 Esc 急停…'
+      : isEn
+        ? 'Command Alice in natural language (Standard Tool-Calling · Native LeRobot)… Enter to send'
+        : '输入自然语言指挥 Alice（标准 Tool-Calling · 原生 LeRobot 透传）… Enter 发送'
 
   const runtimeConnectErr = connectError ?? (snapshot.worker_state === 'fault' ? snapshot.worker_error : null)
   const displayedFailedItems: VlaPreflightCheckItem[] = [
@@ -1473,14 +1597,18 @@ export function EngineeringConsole() {
             type="button"
             className="eng-brand-home"
             onClick={() => setActiveTab('cockpit')}
-            title="返回真机主控台 (Alice Sorting Factory Harness v1.3.0)"
+            title={
+              isEn
+                ? 'Back to Hardware Cockpit (Alice Sorting Factory Harness v1.3.1)'
+                : '返回真机主控台 (Alice Sorting Factory Harness v1.3.1)'
+            }
           >
             <span className="eng-brand-dot" />
             <span>Alice Sorting Factory Harness</span>
-            <span className="eng-version-chip">v1.3.0</span>
+            <span className="eng-version-chip">v1.3.1</span>
           </button>
 
-          <nav className="eng-tabs" role="tablist" aria-label="调试台主导航">
+          <nav className="eng-tabs" role="tablist" aria-label={isEn ? 'Console navigation' : '调试台主导航'}>
             <button
               type="button"
               role="tab"
@@ -1488,7 +1616,7 @@ export function EngineeringConsole() {
               className={`eng-tab-btn ${activeTab === 'cockpit' ? 'active' : ''}`}
               onClick={() => setActiveTab('cockpit')}
             >
-              🏠 主控台
+              {isEn ? '🏠 Cockpit' : '🏠 主控台'}
             </button>
             <button
               type="button"
@@ -1497,7 +1625,7 @@ export function EngineeringConsole() {
               className={`eng-tab-btn ${activeTab === 'flow' ? 'active' : ''}`}
               onClick={() => setActiveTab('flow')}
             >
-              🗺 Harness 架构
+              {isEn ? '🗺 Architecture' : '🗺 Harness 架构'}
             </button>
             <button
               type="button"
@@ -1506,7 +1634,7 @@ export function EngineeringConsole() {
               className={`eng-tab-btn ${activeTab === 'traces' ? 'active' : ''}`}
               onClick={() => setActiveTab('traces')}
             >
-              📜 交互与追踪 ({traces.length})
+              {isEn ? `📜 Traces (${traces.length})` : `📜 交互与追踪 (${traces.length})`}
             </button>
           </nav>
         </div>
@@ -1519,14 +1647,16 @@ export function EngineeringConsole() {
             onClick={() => setPreflightOpen((v) => !v)}
           >
             <span>{topStatusPillLabel}</span>
-            <span className={`eng-ws-chip ${wsConnected ? 'ok' : 'off'}`}>{wsConnected ? '● WS' : '○ 重连'}</span>
+            <span className={`eng-ws-chip ${wsConnected ? 'ok' : 'off'}`}>
+              {wsConnected ? '● WS' : isEn ? '○ Retry' : '○ 重连'}
+            </span>
             <span className="eng-caret-icon">▾</span>
           </button>
 
           {preflightOpen && (
-            <div className="eng-popover eng-popover-center" role="dialog" aria-label="config.yaml 硬件状态概览">
+            <div className="eng-popover eng-popover-center" role="dialog" aria-label="config.yaml preflight overview">
               <div className="eng-popover-title">
-                📄 {configFileLabel} 实时体检（{pfTotal ? `${pfPassed}/${pfTotal}` : '…'}）
+                📄 {configFileLabel} {isEn ? 'Live Preflight' : '实时体检'}（{pfTotal ? `${pfPassed}/${pfTotal}` : '…'}）
               </div>
               <div className="eng-gate-hw-grid">
                 {preflightItems.map((item) => (
@@ -1534,18 +1664,19 @@ export function EngineeringConsole() {
                     <span>
                       {item.ok ? '✓' : '✗'} {item.label_zh}
                     </span>
-                    <span>{item.ok ? 'PASS' : item.required ? '未通过' : '可选'}</span>
+                    <span>{item.ok ? 'PASS' : item.required ? (isEn ? 'FAIL' : '未通过') : isEn ? 'OPT' : '可选'}</span>
                   </div>
                 ))}
               </div>
               <div className="eng-popover-meta">
                 <span>
-                  生效大脑 LLM + 双摄 VLM：{activeProvider} · {activeChatModel}（仅 TOP+WRIST 视角）
+                  {isEn ? 'Active Brain LLM + Dual-Cam VLM' : '生效大脑 LLM + 双摄 VLM'}：{activeProvider} · {activeChatModel}
+                  {isEn ? ' (TOP + WRIST only)' : '（仅 TOP+WRIST 视角）'}
                 </span>
               </div>
               <div className="eng-popover-actions">
                 <button type="button" className="eng-btn" onClick={() => void runStartupConfigCheck()}>
-                  🔄 重新检查 config.yaml
+                  {isEn ? '🔄 Re-check config.yaml' : '🔄 重新检查 config.yaml'}
                 </button>
                 <button
                   type="button"
@@ -1555,7 +1686,7 @@ export function EngineeringConsole() {
                     setPreflightOpen(false)
                   }}
                 >
-                  📷 刷新三路实拍流
+                  {isEn ? '📷 Refresh Cameras' : '📷 刷新三路实拍流'}
                 </button>
                 {isRealConnected && (
                   <button
@@ -1570,7 +1701,7 @@ export function EngineeringConsole() {
                       )
                     }}
                   >
-                    ⏏ 断开连接（卸力回门禁）
+                    {isEn ? '⏏ Disconnect (Release Torque)' : '⏏ 断开连接（卸力回门禁）'}
                   </button>
                 )}
               </div>
@@ -1578,26 +1709,50 @@ export function EngineeringConsole() {
           )}
         </div>
 
-        {/* Right Zone: Minimal 3 Utility Controls */}
+        {/* Right Zone: Minimal Utility Controls (Keys, EN/ZH, Theme, 3D Stage) */}
         <div className="eng-topbar-right">
           <button
             type="button"
             className="eng-btn"
             onClick={() => setKeyModalOpen(true)}
-            title="独立 API Key 管理（写入系统环境变量 & .api.key/）"
+            title={isEn ? 'Isolated API Key Manager (Env & .api.key/)' : '独立 API Key 管理（写入系统环境变量 & .api.key/）'}
           >
-            🔑 密钥
+            {isEn ? '🔑 Keys' : '🔑 密钥'}
+          </button>
+          <button
+            type="button"
+            className="eng-btn"
+            onClick={() => void toggleUiLang()}
+            title={
+              isEn
+                ? 'Switch UI & System-2 Prompt to Simplified Chinese (简体中文)'
+                : 'Switch UI & System-2 Prompt to English (EN)'
+            }
+          >
+            {isEn ? '🌐 中文' : '🌐 EN'}
           </button>
           <button
             type="button"
             className="eng-btn"
             onClick={toggleTheme}
-            title={theme === 'light' ? '切换至深色主题 (Dark)' : '切换至浅色主题 (Light)'}
+            title={
+              theme === 'light'
+                ? isEn
+                  ? 'Switch to Dark Theme'
+                  : '切换至深色主题 (Dark)'
+                : isEn
+                  ? 'Switch to Light Theme'
+                  : '切换至浅色主题 (Light)'
+            }
           >
-            {theme === 'light' ? '☾ 深色' : '☀ 浅色'}
+            {theme === 'light' ? (isEn ? '☾ Dark' : '☾ 深色') : isEn ? '☀ Light' : '☀ 浅色'}
           </button>
-          <a href="?mode=3d" className="eng-btn eng-link-btn" title="进入 Phase 2 3D 赛博工厂舞台（独立保留）">
-            3D 舞台 ↗
+          <a
+            href="?mode=3d"
+            className="eng-btn eng-link-btn"
+            title={isEn ? 'Open Phase 2 3D Cyber Factory Stage' : '进入 Phase 2 3D 赛博工厂舞台（独立保留）'}
+          >
+            {isEn ? '3D Stage ↗' : '3D 舞台 ↗'}
           </a>
         </div>
       </header>
@@ -1605,21 +1760,26 @@ export function EngineeringConsole() {
       {/* Tab 1: Pure Real-Hardware Cockpit */}
       <main className="eng-main-grid" hidden={activeTab !== 'cockpit'}>
         {/* Left Column: Stacked TOP + WRIST (Robot AI-Visible Views) + Verified Inventory Strip */}
-        <section className="eng-cam-stack" aria-label="机器人视角摄像头（AI 可见）">
+        <section className="eng-cam-stack" aria-label={isEn ? 'Robot AI-visible cameras' : '机器人视角摄像头（AI 可见）'}>
           <div className="eng-panel eng-cam-card">
             <div className="eng-panel-hd">
               <div className="eng-cam-hd-left">
-                <span>TOP · 俯视</span>
-                <span className="eng-vis-badge ai" title="机器人俯视镜头：供 VLM 扫描盘点与 SmolVLA 闭环使用">
-                  🤖 AI 可见 · 视角 1
+                <span>{isEn ? 'TOP · Overhead' : 'TOP · 俯视'}</span>
+                <span
+                  className="eng-vis-badge ai"
+                  title={isEn ? 'Overhead camera visible to VLM & SmolVLA' : '机器人俯视镜头：供 VLM 扫描盘点与 SmolVLA 闭环使用'}
+                >
+                  {isEn ? '🤖 AI Visible · View 1' : '🤖 AI 可见 · 视角 1'}
                 </span>
               </div>
               <span className="eng-panel-hd-meta">
                 {topRole?.mode === 'bypass_readonly'
-                  ? `${topRole.resolved_device ?? '/dev/shm'} · 零争用旁路`
+                  ? `${topRole.resolved_device ?? '/dev/shm'} · ${isEn ? 'zero-lock relay' : '零争用旁路'}`
                   : topRole?.online
                     ? `${topRole.resolved_device ?? 'V4L2'} · ${topRole.width ?? 640}×${topRole.height ?? 480}`
-                    : '待接管'}
+                    : isEn
+                      ? 'standby'
+                      : '待接管'}
               </span>
             </div>
             <div className="eng-cam-viewport">
@@ -1631,7 +1791,11 @@ export function EngineeringConsole() {
                   className="eng-cam-img"
                 />
               ) : (
-                <div className="eng-cam-placeholder">TOP 俯视相机待接管（{activeSummary?.top_camera || '见 config.yaml'}）</div>
+                <div className="eng-cam-placeholder">
+                  {isEn
+                    ? `TOP camera standby (${activeSummary?.top_camera || 'see config.yaml'})`
+                    : `TOP 俯视相机待接管（${activeSummary?.top_camera || '见 config.yaml'}）`}
+                </div>
               )}
             </div>
           </div>
@@ -1639,17 +1803,26 @@ export function EngineeringConsole() {
           <div className="eng-panel eng-cam-card">
             <div className="eng-panel-hd">
               <div className="eng-cam-hd-left">
-                <span>WRIST · 腕部</span>
-                <span className="eng-vis-badge ai" title="机器人腕部镜头（已 rot180 正立）：供 VLM 辅助确认与 SmolVLA 闭环使用">
-                  🤖 AI 可见 · 视角 2
+                <span>{isEn ? 'WRIST · Gripper' : 'WRIST · 腕部'}</span>
+                <span
+                  className="eng-vis-badge ai"
+                  title={
+                    isEn
+                      ? 'Wrist camera (rot180 upright) visible to VLM & SmolVLA'
+                      : '机器人腕部镜头（已 rot180 正立）：供 VLM 辅助确认与 SmolVLA 闭环使用'
+                  }
+                >
+                  {isEn ? '🤖 AI Visible · View 2' : '🤖 AI 可见 · 视角 2'}
                 </span>
               </div>
               <span className="eng-panel-hd-meta">
                 {wristRole?.mode === 'bypass_readonly'
-                  ? `${wristRole.resolved_device ?? '/dev/shm'} · 正立旁路`
+                  ? `${wristRole.resolved_device ?? '/dev/shm'} · ${isEn ? 'upright relay' : '正立旁路'}`
                   : wristRole?.online
                     ? `rot180=${String(wristRole.rotate_180 ?? true)}`
-                    : '待接管'}
+                    : isEn
+                      ? 'standby'
+                      : '待接管'}
               </span>
             </div>
             <div className="eng-cam-viewport">
@@ -1662,13 +1835,15 @@ export function EngineeringConsole() {
                 />
               ) : (
                 <div className="eng-cam-placeholder">
-                  WRIST 腕部相机待接管（{activeSummary?.wrist_camera || '见 config.yaml'}）
+                  {isEn
+                    ? `WRIST camera standby (${activeSummary?.wrist_camera || 'see config.yaml'})`
+                    : `WRIST 腕部相机待接管（${activeSummary?.wrist_camera || '见 config.yaml'}）`}
                 </div>
               )}
             </div>
           </div>
 
-          <div className="eng-panel eng-inv-strip" aria-label="双摄实测绿垫与仓位计数">
+          <div className="eng-panel eng-inv-strip" aria-label={isEn ? 'Dual-cam measured mat and bin counts' : '双摄实测绿垫与仓位计数'}>
             {(['guoren', 'nangua', 'mahua'] as const).map((sku) => {
               const binCount =
                 sku === 'guoren'
@@ -1682,12 +1857,16 @@ export function EngineeringConsole() {
                   className="eng-inv-cell"
                   title={
                     snapshot.inventory.source === 'unscanned'
-                      ? '尚未执行双摄 VLM 盘点'
-                      : `最近双摄实测：绿垫 ${snapshot.inventory[sku]} 包 / 归仓 ${binCount} 包`
+                      ? isEn
+                        ? 'Not yet scanned by dual-cam VLM'
+                        : '尚未执行双摄 VLM 盘点'
+                      : isEn
+                        ? `Last scan: mat ${snapshot.inventory[sku]} / bin ${binCount}`
+                        : `最近双摄实测：绿垫 ${snapshot.inventory[sku]} 包 / 归仓 ${binCount} 包`
                   }
                 >
                   <span className="eng-inv-dot" style={{ background: SKU_META[sku].color }} />
-                  <span className="eng-inv-name">{SKU_SHORT_2[sku]}</span>
+                  <span className="eng-inv-name">{isEn ? SKU_SHORT_EN[sku] : SKU_SHORT_2[sku]}</span>
                   <strong>
                     {snapshot.inventory.source === 'unscanned' ? '—' : `${snapshot.inventory[sku]}/${binCount}`}
                   </strong>
@@ -1698,22 +1877,28 @@ export function EngineeringConsole() {
         </section>
 
         {/* Center Column: MAIN 4:3 Camera (Human-Only) + Read-Only 6-DoF & Rest Envelope Telemetry */}
-        <section className="eng-center-col" aria-label="主视角监控与实测关节遥测">
+        <section className="eng-center-col" aria-label={isEn ? 'Main camera & live joint telemetry' : '主视角监控与实测关节遥测'}>
           <div className="eng-panel eng-main-cam-card">
             <div className="eng-panel-hd">
               <div className="eng-cam-hd-left">
-                <span>MAIN · 第三视角主摄</span>
+                <span>{isEn ? 'MAIN · 3rd-Person View' : 'MAIN · 第三视角主摄'}</span>
                 <span
                   className="eng-vis-badge human"
-                  title="仅用于人类操作者第三视角观察与录屏，代码层严禁传入 VLM / LLM / VLA"
+                  title={
+                    isEn
+                      ? 'Human operator view only — strictly excluded from VLM / LLM / VLA'
+                      : '仅用于人类操作者第三视角观察与录屏，代码层严禁传入 VLM / LLM / VLA'
+                  }
                 >
-                  👁 仅人类观察 · AI 不可见
+                  {isEn ? '👁 Human-Only · Hidden from AI' : '👁 仅人类观察 · AI 不可见'}
                 </span>
               </div>
               <span className="eng-panel-hd-meta">
                 {mainRole?.online
                   ? `${mainRole.resolved_device ?? 'V4L2'} · ${mainRole.width ?? 1280}×${mainRole.height ?? 960}`
-                  : '待连接'}
+                  : isEn
+                    ? 'standby'
+                    : '待连接'}
               </span>
             </div>
             <div className="eng-cam-viewport">
@@ -1726,7 +1911,9 @@ export function EngineeringConsole() {
                 />
               ) : (
                 <div className="eng-cam-placeholder">
-                  MAIN 第三视角相机（{activeSummary?.main_camera || '见 config.yaml cameras.main'}）
+                  {isEn
+                    ? `MAIN 3rd-person camera (${activeSummary?.main_camera || 'see config.yaml cameras.main'})`
+                    : `MAIN 第三视角相机（${activeSummary?.main_camera || '见 config.yaml cameras.main'}）`}
                 </div>
               )}
             </div>
@@ -1742,19 +1929,25 @@ export function EngineeringConsole() {
                     : snapshot.worker_state === 'returning_rest' || activeLayer === 'system0_retract'
                       ? 'GO_REST'
                       : snapshot.worker_state === 'running_sort' || activeLayer === 'system1_vla'
-                        ? 'VLA_RUN · 原生透传'
+                        ? isEn
+                          ? 'VLA_RUN · Native'
+                          : 'VLA_RUN · 原生透传'
                         : 'IDLE'}
                 </span>
                 <span className={`eng-rest-badge ${inRestEnvelope ? 'in-rest' : 'out-rest'}`}>
                   {inRestEnvelope
-                    ? `✓ Rest 在位 (${restDeltaDeg.toFixed(1)}°)`
-                    : `⚠ 偏离 Rest (${restDeltaDeg.toFixed(1)}°)`}
+                    ? isEn
+                      ? `✓ Rest OK (${restDeltaDeg.toFixed(1)}°)`
+                      : `✓ Rest 在位 (${restDeltaDeg.toFixed(1)}°)`
+                    : isEn
+                      ? `⚠ Off Rest (${restDeltaDeg.toFixed(1)}°)`
+                      : `⚠ 偏离 Rest (${restDeltaDeg.toFixed(1)}°)`}
                 </span>
                 <span>
-                  控频: <b>{snapshot.arm_pose.control_hz.toFixed(1)} Hz</b>
+                  {isEn ? 'Rate' : '控频'}: <b>{snapshot.arm_pose.control_hz.toFixed(1)} Hz</b>
                 </span>
                 <span>
-                  时长:{' '}
+                  {isEn ? 'Cap' : '时长'}:{' '}
                   <b>
                     {isArmMoving && typeof snapshot.arm_pose.elapsed_s === 'number'
                       ? `${snapshot.arm_pose.elapsed_s.toFixed(1)}s / `
@@ -1763,7 +1956,7 @@ export function EngineeringConsole() {
                   </b>
                 </span>
                 <span>
-                  回位早停:{' '}
+                  {isEn ? 'Stop-on-Rest' : '回位早停'}:{' '}
                   <b>
                     {(activeSummary?.stop_on_rest ?? snapshot.arm_pose.stop_on_rest ?? true) ? 'ON' : 'OFF'}
                   </b>
@@ -1781,57 +1974,77 @@ export function EngineeringConsole() {
                     )
                   }
                 >
-                  ⏏ 断开并卸力
+                  {isEn ? '⏏ Disconnect' : '⏏ 断开并卸力'}
                 </button>
               )}
             </div>
 
-            <div className="eng-direct-bar" aria-label="直连硬件热切换调试按钮（零 LLM）">
-              <span className="eng-direct-label">直控 (零LLM):</span>
+            <div className="eng-direct-bar" aria-label={isEn ? 'Zero-LLM direct hardware hot-switch buttons' : '直连硬件热切换调试按钮（零 LLM）'}>
+              <span className="eng-direct-label">{isEn ? 'Direct (0-LLM):' : '直控 (零LLM):'}</span>
               <button
                 type="button"
                 className="eng-mini-btn"
                 disabled={!isRealConnected || isChatFrozen || isWarming}
                 onClick={() => void directPickSku('guoren')}
-                title="直连 /api/vla/sort 抓取夏威夷果仁酥（左仓），支持运行中热切换"
+                title={
+                  isEn
+                    ? 'Direct /api/vla/sort for Macadamia Crisp (Left bin) with live preemption'
+                    : '直连 /api/vla/sort 抓取夏威夷果仁酥（左仓），支持运行中热切换'
+                }
               >
-                🥜 直抓果仁
+                {isEn ? '🥜 Macad.' : '🥜 直抓果仁'}
               </button>
               <button
                 type="button"
                 className="eng-mini-btn"
                 disabled={!isRealConnected || isChatFrozen || isWarming}
                 onClick={() => void directPickSku('nangua')}
-                title="直连 /api/vla/sort 抓取南瓜仁酥（中仓），支持运行中热切换"
+                title={
+                  isEn
+                    ? 'Direct /api/vla/sort for Pumpkin Seed Crisp (Middle bin) with live preemption'
+                    : '直连 /api/vla/sort 抓取南瓜仁酥（中仓），支持运行中热切换'
+                }
               >
-                🎃 直抓南瓜
+                {isEn ? '🎃 Pumpk.' : '🎃 直抓南瓜'}
               </button>
               <button
                 type="button"
                 className="eng-mini-btn"
                 disabled={!isRealConnected || isChatFrozen || isWarming}
                 onClick={() => void directPickSku('mahua')}
-                title="直连 /api/vla/sort 抓取小麻花（右仓），支持运行中热切换"
+                title={
+                  isEn
+                    ? 'Direct /api/vla/sort for Fried Dough Twist (Right bin) with live preemption'
+                    : '直连 /api/vla/sort 抓取小麻花（右仓），支持运行中热切换'
+                }
               >
-                🥨 直抓麻花
+                {isEn ? '🥨 Twist' : '🥨 直抓麻花'}
               </button>
               <button
                 type="button"
                 className="eng-mini-btn"
                 disabled={!isRealConnected || isChatFrozen || isWarming}
                 onClick={() => void directInspectStation()}
-                title="直连 /api/vlm/inspect（仅 TOP+WRIST）刷新台面计数"
+                title={
+                  isEn
+                    ? 'Direct /api/vlm/inspect (TOP + WRIST only) to refresh station counts'
+                    : '直连 /api/vlm/inspect（仅 TOP+WRIST）刷新台面计数'
+                }
               >
-                🔍 扫描
+                {isEn ? '🔍 Scan' : '🔍 扫描'}
               </button>
               <button
                 type="button"
                 className="eng-mini-btn"
                 disabled={!isRealConnected || isChatFrozen || isWarming}
                 onClick={() => void directCancelHold()}
-                title="立即中断当前 VLA 或回 Rest 并在原地持位（IDLE，不卸力）"
+                title={
+                  isEn
+                    ? 'Preempt active VLA or Return-to-Rest and hold current position (IDLE, torque kept)'
+                    : '立即中断当前 VLA 或回 Rest 并在原地持位（IDLE，不卸力）'
+                }
               >
-                ⏸ 暂停持位
+                {isEn ? '⏸ Pause Hold' : '⏸ 暂停持位'}
               </button>
             </div>
 
@@ -1860,14 +2073,14 @@ export function EngineeringConsole() {
         {/* Right Column: Chatbot Shell -> Harness Exoskeleton -> Multi-Round ReAct Loop */}
         <aside
           className={`eng-panel eng-chat-panel ${isChatFrozen ? 'is-estop-frozen' : ''}`}
-          aria-label="Alice Chatbot · Harness ReAct 对话框"
+          aria-label={isEn ? 'Alice Chatbot · Harness ReAct Dialog' : 'Alice Chatbot · Harness ReAct 对话框'}
         >
           <div className="eng-chat-body-shell" ref={chatFrozenBodyRef} aria-hidden={isChatFrozen}>
           <div className="eng-chat-header">
             <div className="eng-chat-title-row">
               <div className="eng-chat-title">
                 <span className={`eng-status-dot ${isChatFrozen ? 'estop' : 'ready'}`} />
-                <strong>Alice Chatbot · ReAct 闭环</strong>
+                <strong>{isEn ? 'Alice Chatbot · ReAct Loop' : 'Alice Chatbot · ReAct 闭环'}</strong>
               </div>
               <div className="eng-chat-header-actions">
                 <button
@@ -1876,7 +2089,7 @@ export function EngineeringConsole() {
                   disabled={isChatFrozen}
                   onClick={() => setLogsOpen((v) => !v)}
                 >
-                  IPC 日志 ({logs.length})
+                  {isEn ? `IPC Logs (${logs.length})` : `IPC 日志 (${logs.length})`}
                 </button>
                 <button
                   type="button"
@@ -1884,15 +2097,22 @@ export function EngineeringConsole() {
                   disabled={isChatFrozen}
                   onClick={() => void handleClearChat()}
                 >
-                  新对话
+                  {isEn ? 'New Chat' : '新对话'}
                 </button>
               </div>
             </div>
 
             {/* Interactive System 2 & Dual-Camera VLM Model Switcher (Synced to config/config.yaml) */}
             <div className="eng-api-bar">
-              <label className="eng-api-select-wrap" title="实时切换 System 2 ReAct & 双摄 VLM 模型（自动写入 config/config.yaml）">
-                <span className="eng-api-tag">模型</span>
+              <label
+                className="eng-api-select-wrap"
+                title={
+                  isEn
+                    ? 'Switch System 2 ReAct & Dual-Cam VLM model live (saved to config/config.yaml)'
+                    : '实时切换 System 2 ReAct & 双摄 VLM 模型（自动写入 config/config.yaml）'
+                }
+              >
+                <span className="eng-api-tag">{isEn ? 'Model' : '模型'}</span>
                 <select
                   className="eng-api-select"
                   value={activeModelKey}
@@ -1912,8 +2132,15 @@ export function EngineeringConsole() {
                 </select>
               </label>
               {activeProvider === 'openai' && (
-                <label className="eng-cot-select-wrap" title="OpenAI 思考档位（gpt-6.2 最低 low；gpt-5.4 支持 none）">
-                  <span className="eng-api-tag">思考</span>
+                <label
+                  className="eng-cot-select-wrap"
+                  title={
+                    isEn
+                      ? 'OpenAI reasoning effort (gpt-6.2 min low; gpt-5.4 supports none)'
+                      : 'OpenAI 思考档位（gpt-6.2 最低 low；gpt-5.4 支持 none）'
+                  }
+                >
+                  <span className="eng-api-tag">{isEn ? 'Think' : '思考'}</span>
                   <select
                     className="eng-api-select"
                     value={activeEffort}
@@ -1927,7 +2154,10 @@ export function EngineeringConsole() {
                   </select>
                 </label>
               )}
-              <span className="eng-vlm-chip" title="仅使用 TOP+WRIST 双机器人视角（不含 MAIN）">
+              <span
+                className="eng-vlm-chip"
+                title={isEn ? 'TOP + WRIST robot views only (MAIN excluded)' : '仅使用 TOP+WRIST 双机器人视角（不含 MAIN）'}
+              >
                 👁 TOP+WRIST
               </span>
             </div>
@@ -1962,7 +2192,8 @@ export function EngineeringConsole() {
                           onClick={() => setExpandedSteps((prev) => ({ ...prev, [msg.id]: !stepsOpen }))}
                         >
                           <span>
-                            {stepsOpen ? '▾' : '▸'} ⛓ ReAct 闭环链（{steps.length} 步）
+                            {stepsOpen ? '▾' : '▸'}{' '}
+                            {isEn ? `⛓ ReAct Chain (${steps.length} steps)` : `⛓ ReAct 闭环链（${steps.length} 步）`}
                           </span>
                           <span className="eng-steps-last">{steps[steps.length - 1]?.label}</span>
                         </button>
@@ -1994,8 +2225,12 @@ export function EngineeringConsole() {
                           onClick={() => setExpandedCot((prev) => ({ ...prev, [msg.id]: !cotOpen }))}
                         >
                           <span>
-                            {cotOpen ? '▾' : '▸'} 🧠 System 2 推理链（{msg.reasoning!.length} 字
-                            {msg.meta?.usage?.reasoning_tokens ? ` · ${msg.meta.usage.reasoning_tokens} tok` : ''}）
+                            {cotOpen ? '▾' : '▸'}{' '}
+                            {isEn
+                              ? `🧠 System 2 Reasoning (${msg.reasoning!.length} chars`
+                              : `🧠 System 2 推理链（${msg.reasoning!.length} 字`}
+                            {msg.meta?.usage?.reasoning_tokens ? ` · ${msg.meta.usage.reasoning_tokens} tok` : ''}
+                            {isEn ? ')' : '）'}
                           </span>
                         </button>
                         {cotOpen && <pre className="eng-cot-inline-pre">{msg.reasoning}</pre>}
@@ -2018,7 +2253,15 @@ export function EngineeringConsole() {
                                   {tOpen ? '▾' : '▸'} ⚙ {t.name}
                                 </span>
                                 <span className="eng-tool-st">
-                                  {t.status === 'running' ? '执行中…' : t.status === 'ok' ? 'OK' : '中止/待裁决'}
+                                  {t.status === 'running'
+                                    ? isEn
+                                      ? 'Running…'
+                                      : '执行中…'
+                                    : t.status === 'ok'
+                                      ? 'OK'
+                                      : isEn
+                                        ? 'Stopped'
+                                        : '中止/待裁决'}
                                 </span>
                               </button>
                               <div className="eng-tool-summary">{t.summary}</div>
@@ -2034,7 +2277,12 @@ export function EngineeringConsole() {
                     )}
 
                     <div className="eng-bubble-text">
-                      {msg.text || (msg.streaming ? 'ReAct 闭环推理与真机观测同步中…' : '')}
+                      {msg.text ||
+                        (msg.streaming
+                          ? isEn
+                            ? 'Running ReAct loop & syncing hardware observations…'
+                            : 'ReAct 闭环推理与真机观测同步中…'
+                          : '')}
                       {msg.streaming && <span className="eng-caret" />}
                     </div>
 
@@ -2055,14 +2303,14 @@ export function EngineeringConsole() {
           {logsOpen && (
             <div className="eng-logs-drawer">
               <div className="eng-logs-drawer-hd">
-                <span>实时 IPC / WS 诊断流（vla-ipc-v2）</span>
+                <span>{isEn ? 'Live IPC / WS Diagnostic Stream (vla-ipc-v2)' : '实时 IPC / WS 诊断流（vla-ipc-v2）'}</span>
                 <button type="button" className="eng-mini-btn" onClick={() => setLogsOpen(false)}>
-                  收起
+                  {isEn ? 'Hide' : '收起'}
                 </button>
               </div>
               <ul className="eng-log-list">
                 {logs.length === 0 ? (
-                  <li className="eng-log-row">等待事件流…</li>
+                  <li className="eng-log-row">{isEn ? 'Waiting for events…' : '等待事件流…'}</li>
                 ) : (
                   logs.map((entry) => (
                     <li key={entry.id} className={`eng-log-row sev-${entry.sev}`}>
@@ -2075,15 +2323,25 @@ export function EngineeringConsole() {
           )}
 
           {/* Streamlined 3-Control Chatbot Action Bar: ① E-Stop · ② Return Rest · ③ Action Prompts */}
-          <div className="eng-chat-ctrl-bar" aria-label="机械臂安全与快捷动作栏">
+          <div className="eng-chat-ctrl-bar" aria-label={isEn ? 'Robot safety and quick action bar' : '机械臂安全与快捷动作栏'}>
             <button
               type="button"
               className={`eng-ctrl-estop ${isChatFrozen ? 'latched' : ''}`}
               disabled={isChatFrozen}
               onClick={() => void triggerEstop('chatbot_estop_button')}
-              title="硬件特权旁路 (<1 ms SIGUSR1)：原地锁死当前关节角不掉臂，冻结右侧对话框并弹出恢复/断开连接"
+              title={
+                isEn
+                  ? 'Hardware privileged bypass (<1 ms SIGUSR1): locks current pose with torque held and freezes chat'
+                  : '硬件特权旁路 (<1 ms SIGUSR1)：原地锁死当前关节角不掉臂，冻结右侧对话框并弹出恢复/断开连接'
+              }
             >
-              {isChatFrozen ? '🛑 急停已触发（已冻结）' : '🛑 急停（持位不卸力）'}
+              {isChatFrozen
+                ? isEn
+                  ? '🛑 E-Stop Latched (Frozen)'
+                  : '🛑 急停已触发（已冻结）'
+                : isEn
+                  ? '🛑 E-Stop (Hold Torque)'
+                  : '🛑 急停（持位不卸力）'}
             </button>
 
             <button
@@ -2091,9 +2349,13 @@ export function EngineeringConsole() {
               className="eng-ctrl-rest"
               disabled={isChatFrozen || isWarming || !isRealConnected}
               onClick={() => void directReturnToRest()}
-              title="直连 POST /api/vla/return-to-rest（<35 ms 立即抢占并安全归位，不经 LLM）"
+              title={
+                isEn
+                  ? 'Direct POST /api/vla/return-to-rest (<35 ms preemption, zero LLM)'
+                  : '直连 POST /api/vla/return-to-rest（<35 ms 立即抢占并安全归位，不经 LLM）'
+              }
             >
-              ↩ 回 Rest
+              {isEn ? '↩ Return Rest' : '↩ 回 Rest'}
             </button>
 
             <div className="eng-ctrl-menu-wrap" ref={actionsMenuRef}>
@@ -2104,13 +2366,17 @@ export function EngineeringConsole() {
                 aria-expanded={actionsMenuOpen}
                 onClick={() => setActionsMenuOpen((v) => !v)}
               >
-                ⚡ 动作 ▾
+                {isEn ? '⚡ Actions ▾' : '⚡ 动作 ▾'}
               </button>
 
               {actionsMenuOpen && !isChatFrozen && (
-                <div className="eng-action-popover" role="menu" aria-label="标准自然语言动作模板">
-                  <div className="eng-action-popover-hd">点击发送真实自然语言指令进入 Harness ReAct 循环：</div>
-                  {PROMPT_ACTION_TEMPLATES.map((tpl) => (
+                <div className="eng-action-popover" role="menu" aria-label={isEn ? 'Natural-language action prompts' : '标准自然语言动作模板'}>
+                  <div className="eng-action-popover-hd">
+                    {isEn
+                      ? 'Send a natural-language command into the Harness ReAct loop:'
+                      : '点击发送真实自然语言指令进入 Harness ReAct 循环：'}
+                  </div>
+                  {promptActionTemplates.map((tpl) => (
                     <button
                       key={tpl.id}
                       type="button"
@@ -2151,39 +2417,55 @@ export function EngineeringConsole() {
                 disabled={isChatFrozen}
                 onClick={() => void cancelActiveTurn('ui_stop_button')}
               >
-                停止
+                {isEn ? 'Stop' : '停止'}
               </button>
             ) : (
               <button type="submit" className="eng-send-btn" disabled={isChatFrozen || !chatInput.trim()}>
-                发送
+                {isEn ? 'Send' : '发送'}
               </button>
             )}
           </form>
           </div>
 
-          {/* Frozen Right-Side Dialog Overlay on E-Stop: Two Explicit Choices (恢复 / 断开连接) */}
+          {/* Frozen Right-Side Dialog Overlay on E-Stop: Two Explicit Choices (Resume / Disconnect) */}
           {isChatFrozen && (
             <div
               className="eng-chat-estop-overlay"
               role="alertdialog"
               aria-modal="false"
-              aria-label="急停已触发 · 对话框已冻结"
+              aria-label={isEn ? 'E-Stop Latched · Chat Frozen' : '急停已触发 · 对话框已冻结'}
             >
               <div className="eng-chat-estop-card" ref={estopOverlayCardRef} tabIndex={-1}>
-                <div className="eng-chat-estop-badge">🛑 E-STOP LATCHED · 对话框已冻结</div>
-                <h4>机械臂已原地持位锁死</h4>
+                <div className="eng-chat-estop-badge">
+                  {isEn ? '🛑 E-STOP LATCHED · CHAT FROZEN' : '🛑 E-STOP LATCHED · 对话框已冻结'}
+                </div>
+                <h4>{isEn ? 'Robot Arm Locked in Place (Torque Held)' : '机械臂已原地持位锁死'}</h4>
                 <p className="eng-chat-estop-reason">
-                  触发来源：<code>{snapshot.estop_reason ?? 'operator_estop'}</code>
+                  {isEn ? 'Source:' : '触发来源：'} <code>{snapshot.estop_reason ?? 'operator_estop'}</code>
                 </p>
                 <div className="eng-chat-estop-notes">
                   <div>
-                    <strong>恢复</strong>：保持当前持位力矩，解除急停锁并解冻右侧对话框继续操作。
+                    <strong>{isEn ? 'Resume' : '恢复'}</strong>
+                    {isEn
+                      ? ': Keep holding torque, clear E-Stop latch, and unlock the chat panel.'
+                      : '：保持当前持位力矩，解除急停锁并解冻右侧对话框继续操作。'}
                   </div>
                   <div>
-                    <strong>断开连接（等价 Ctrl+C）</strong>：终止真机控制进程、<strong>释放全部电机力矩（卸力）</strong>并回到进入前的启动门禁（Gate）。
+                    <strong>{isEn ? 'Disconnect (Ctrl+C equiv.)' : '断开连接（等价 Ctrl+C）'}</strong>
+                    {isEn ? (
+                      <>
+                        : Stop the hardware worker, <strong>release all motor torque</strong>, and return to the Startup Gate.
+                      </>
+                    ) : (
+                      <>
+                        ：终止真机控制进程、<strong>释放全部电机力矩（卸力）</strong>并回到进入前的启动门禁（Gate）。
+                      </>
+                    )}
                   </div>
                   <div className="eng-chat-estop-warn">
-                    ⚠️ 若机械臂当前处于悬空姿态，点击「断开连接」前请先用手托住臂身，防止卸力下坠。
+                    {isEn
+                      ? '⚠️ If the arm is suspended mid-air, support it by hand before clicking Disconnect.'
+                      : '⚠️ 若机械臂当前处于悬空姿态，点击「断开连接」前请先用手托住臂身，防止卸力下坠。'}
                   </div>
                 </div>
                 {estopActionError && <div className="eng-chat-estop-err">{estopActionError}</div>}
@@ -2194,7 +2476,7 @@ export function EngineeringConsole() {
                     disabled={busy !== null}
                     onClick={() => void resumeFromEstop()}
                   >
-                    {busy === 'resume_estop' ? '⏳ 恢复中…' : '▶ 恢复'}
+                    {busy === 'resume_estop' ? (isEn ? '⏳ Resuming…' : '⏳ 恢复中…') : isEn ? '▶ Resume' : '▶ 恢复'}
                   </button>
                   <button
                     type="button"
@@ -2202,7 +2484,13 @@ export function EngineeringConsole() {
                     disabled={busy !== null}
                     onClick={() => void disconnectWorker('estop_disconnect_release_torque', { fromEstop: true })}
                   >
-                    {busy === 'disconnect' ? '⏳ 断开并卸力中…' : '⏏ 断开连接'}
+                    {busy === 'disconnect'
+                      ? isEn
+                        ? '⏳ Disconnecting…'
+                        : '⏳ 断开并卸力中…'
+                      : isEn
+                        ? '⏏ Disconnect'
+                        : '⏏ 断开连接'}
                   </button>
                 </div>
               </div>
@@ -2213,12 +2501,17 @@ export function EngineeringConsole() {
 
       {/* Tab 2: 3-Diagram Harness & Standalone ReAct State Machine View */}
       {activeTab === 'flow' && (
-        <HarnessFlowView activeLayer={activeLayer} isStreaming={isStreaming} refreshKey={flowRefreshKey} />
+        <HarnessFlowView activeLayer={activeLayer} isStreaming={isStreaming} refreshKey={flowRefreshKey} uiLang={uiLang} />
       )}
 
       {/* Tab 3: Live Message Exchange & Full Preserved CoT Debugger */}
       {activeTab === 'traces' && (
-        <InteractionTraceView traces={traces} onRefresh={() => void refreshTraces()} onClear={() => void clearTraces()} />
+        <InteractionTraceView
+          traces={traces}
+          onRefresh={() => void refreshTraces()}
+          onClear={() => void clearTraces()}
+          uiLang={uiLang}
+        />
       )}
 
       {/* Minimalist Config-Driven Startup Gate (`PASS` vs `SHALL NOT PASS`) */}
@@ -2233,25 +2526,51 @@ export function EngineeringConsole() {
             <div className="eng-modal-hd">
               <div className="eng-node-modal-title-wrap">
                 <span className="eng-node-layer-pill layer-tool">
-                  CONFIG GATE · 参数配置连通性门禁 (v1.3.0 · {configFileLabel})
+                  {isEn
+                    ? `CONFIG GATE · Startup Connectivity Check (v1.3.1 · ${configFileLabel})`
+                    : `CONFIG GATE · 参数配置连通性门禁 (v1.3.1 · ${configFileLabel})`}
                 </span>
-                <h3>启动前校验 {configFileLabel} 与真机/AI 连通性</h3>
+                <h3>
+                  {isEn
+                    ? `Verify ${configFileLabel}, Hardware & AI Connectivity`
+                    : `启动前校验 ${configFileLabel} 与真机/AI 连通性`}
+                </h3>
               </div>
+              <button
+                type="button"
+                className="eng-btn"
+                onClick={() => void toggleUiLang()}
+                title={isEn ? 'Switch to Simplified Chinese' : 'Switch to English'}
+              >
+                {isEn ? '🌐 中文' : '🌐 EN'}
+              </button>
             </div>
 
             <div className="eng-modal-body eng-gate-body">
               {disconnectNotice && (
                 <div className="eng-gate-disconnect-notice" role="status">
                   <strong>⏏ {disconnectNotice}</strong>
-                  <span>排查完毕或重新上电后，可点击下方「重新检查 config.yaml」或「✅ PASS · 进入主控台」。</span>
+                  <span>
+                    {isEn
+                      ? 'After inspection or power-cycling, click "Re-check config.yaml" or "✅ PASS · Enter Cockpit" below.'
+                      : '排查完毕或重新上电后，可点击下方「重新检查 config.yaml」或「✅ PASS · 进入主控台」。'}
+                  </span>
                 </div>
               )}
               {gateState === 'checking' ? (
                 <div className="eng-gate-probing-box">
                   <span className="eng-gate-spinner" aria-hidden="true" />
                   <div>
-                    <strong>正在读取 {configFileLabel} 并探测 AI 与 SO-101 硬件连通性…</strong>
-                    <p className="eng-modal-sub">校验 YAML 配置、.api.key 密钥、模型实时响应及串口/双摄设备节点</p>
+                    <strong>
+                      {isEn
+                        ? `Reading ${configFileLabel} and probing AI + SO-101 hardware connectivity…`
+                        : `正在读取 ${configFileLabel} 并探测 AI 与 SO-101 硬件连通性…`}
+                    </strong>
+                    <p className="eng-modal-sub">
+                      {isEn
+                        ? 'Checking YAML config, .api.key secrets, live LLM response, serial bus, and V4L2 camera nodes'
+                        : '校验 YAML 配置、.api.key 密钥、模型实时响应及串口/双摄设备节点'}
+                    </p>
                   </div>
                 </div>
               ) : (
@@ -2259,10 +2578,14 @@ export function EngineeringConsole() {
                   {/* Direct VLM / System-2 AI Model Switcher right on the Startup Gate */}
                   <div className="eng-gate-model-switcher">
                     <div className="eng-gate-list-hd">
-                      <span>🧠 选择 / 切换 VLM &amp; 对话大脑模型（自动写入 {configFileLabel} 并立即重新探活）：</span>
+                      <span>
+                        {isEn
+                          ? `🧠 Select / Switch VLM & System-2 Model (saved to ${configFileLabel} & probed live):`
+                          : `🧠 选择 / 切换 VLM & 对话大脑模型（自动写入 ${configFileLabel} 并立即重新探活）：`}
+                      </span>
                       {activeProvider === 'openai' && (
                         <label className="eng-cot-select-wrap">
-                          <span className="eng-api-tag">思考</span>
+                          <span className="eng-api-tag">{isEn ? 'Think' : '思考'}</span>
                           <select
                             className="eng-api-select"
                             value={activeEffort}
@@ -2298,16 +2621,19 @@ export function EngineeringConsole() {
                             <div className="eng-gate-card-status">
                               {isCurrent ? (
                                 switchingModel ? (
-                                  <span>⏳ 切换探测中…</span>
+                                  <span>{isEn ? '⏳ Probing…' : '⏳ 切换探测中…'}</span>
                                 ) : !isGateFailed ? (
                                   <span className="ok-txt">
-                                    ✓ 当前生效{activeSummary?.ai_latency_ms ? ` · ${activeSummary.ai_latency_ms} ms` : ''}
+                                    {isEn ? '✓ Active' : '✓ 当前生效'}
+                                    {activeSummary?.ai_latency_ms ? ` · ${activeSummary.ai_latency_ms} ms` : ''}
                                   </span>
                                 ) : (
-                                  <span className="err-txt">● 当前选中（待检查/未连通）</span>
+                                  <span className="err-txt">
+                                    {isEn ? '● Selected (Pending / Unreachable)' : '● 当前选中（待检查/未连通）'}
+                                  </span>
                                 )
                               ) : (
-                                <span>点击切换并探活</span>
+                                <span>{isEn ? 'Click to switch & probe' : '点击切换并探活'}</span>
                               )}
                             </div>
                           </button>
@@ -2321,14 +2647,26 @@ export function EngineeringConsole() {
                       <div className="eng-verdict-banner fail">
                         <div className="eng-verdict-badge fail">SHALL NOT PASS</div>
                         <div>
-                          <strong>启动检查未通过（共 {displayedFailedItems.length} 项未 PASS）</strong>
+                          <strong>
+                            {isEn
+                              ? `Startup check failed (${displayedFailedItems.length} item${displayedFailedItems.length === 1 ? '' : 's'} failed)`
+                              : `启动检查未通过（共 ${displayedFailedItems.length} 项未 PASS）`}
+                          </strong>
                           <div className="eng-verdict-sub">
-                            可直接点击上方切换其他可用 VLM 模型，或按提示修改 <code>{configFileLabel}</code> / 录入 API Key 后点「重新检查」。
+                            {isEn ? (
+                              <>
+                                Switch to another available VLM above, or update <code>{configFileLabel}</code> / add an API key and click Re-check.
+                              </>
+                            ) : (
+                              <>
+                                可直接点击上方切换其他可用 VLM 模型，或按提示修改 <code>{configFileLabel}</code> / 录入 API Key 后点「重新检查」。
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>
 
-                      <div className="eng-failed-list" role="list" aria-label="未通过检查项列表">
+                      <div className="eng-failed-list" role="list" aria-label={isEn ? 'Failed check items' : '未通过检查项列表'}>
                         {displayedFailedItems.map((item) => (
                           <div key={item.key} className="eng-failed-card" role="listitem">
                             <div className="eng-failed-card-top">
@@ -2336,7 +2674,9 @@ export function EngineeringConsole() {
                               {item.config_field && <code className="eng-failed-field">{item.config_field}</code>}
                             </div>
                             {item.current_value && (
-                              <div className="eng-failed-cur">当前状态 / 值：{item.current_value}</div>
+                              <div className="eng-failed-cur">
+                                {isEn ? 'Current value:' : '当前状态 / 值：'} {item.current_value}
+                              </div>
                             )}
                             {item.fix_hint_zh && <div className="eng-failed-hint">👉 {item.fix_hint_zh}</div>}
                           </div>
@@ -2344,7 +2684,9 @@ export function EngineeringConsole() {
                       </div>
 
                       <div className="eng-gate-pass-footnote">
-                        其余 {configCheck?.passed_count ?? 0}/{configCheck?.total_count ?? 0} 项必选检查已通过。无需重启后端服务，切换模型或改完配置立即生效。
+                        {isEn
+                          ? `${configCheck?.passed_count ?? 0}/${configCheck?.total_count ?? 0} required checks passed. Changes take effect immediately without restarting the backend.`
+                          : `其余 ${configCheck?.passed_count ?? 0}/${configCheck?.total_count ?? 0} 项必选检查已通过。无需重启后端服务，切换模型或改完配置立即生效。`}
                       </div>
                     </>
                   ) : (
@@ -2353,45 +2695,58 @@ export function EngineeringConsole() {
                         <div className="eng-verdict-badge pass">PASS</div>
                         <div>
                           <strong>
-                            全部 {configCheck?.passed_count ?? 11}/{configCheck?.total_count ?? 11} 项配置与连通性检查通过
+                            {isEn
+                              ? `All ${configCheck?.passed_count ?? 11}/${configCheck?.total_count ?? 11} config & connectivity checks passed`
+                              : `全部 ${configCheck?.passed_count ?? 11}/${configCheck?.total_count ?? 11} 项配置与连通性检查通过`}
                           </strong>
                           <div className="eng-verdict-sub">
-                            已锁定 <code>{configFileLabel}</code> 参数，确认工作台无障碍后即可进入主控台。
+                            {isEn ? (
+                              <>
+                                Locked parameters from <code>{configFileLabel}</code>. Confirm workspace is clear before entering the cockpit.
+                              </>
+                            ) : (
+                              <>
+                                已锁定 <code>{configFileLabel}</code> 参数，确认工作台无障碍后即可进入主控台。
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>
 
-                      <div className="eng-pass-summary-grid" aria-label="即将生效的唯一配置参数">
+                      <div className="eng-pass-summary-grid" aria-label={isEn ? 'Active locked config summary' : '即将生效的唯一配置参数'}>
                         <div className="eng-pass-summary-cell highlight">
-                          <span>生效 AI 大脑（ReAct + 双摄 VLM）</span>
+                          <span>{isEn ? 'Active AI Brain (ReAct + Dual-Cam VLM)' : '生效 AI 大脑（ReAct + 双摄 VLM）'}</span>
                           <strong>
                             {activeSummary?.ai_provider} · {activeSummary?.ai_model}
                           </strong>
                           <small>
-                            思考档位: {activeSummary?.reasoning_effort ?? 'low'}
-                            {activeSummary?.ai_latency_ms ? ` · 连通 ${activeSummary.ai_latency_ms} ms` : ''}
+                            {isEn ? 'Effort' : '思考档位'}: {activeSummary?.reasoning_effort ?? 'low'}
+                            {activeSummary?.ai_latency_ms
+                              ? ` · ${isEn ? 'RTT' : '连通'} ${activeSummary.ai_latency_ms} ms`
+                              : ''}
                           </small>
                         </div>
 
                         <div className="eng-pass-summary-cell">
-                          <span>SO-101 从臂串口总线</span>
-                          <strong>{activeSummary?.follower_port || '已就绪'}</strong>
+                          <span>{isEn ? 'SO-101 Follower Serial Bus' : 'SO-101 从臂串口总线'}</span>
+                          <strong>{activeSummary?.follower_port || (isEn ? 'Ready' : '已就绪')}</strong>
                           <small>
-                            策略: {activeSummary?.policy_id} · 上限 {activeSummary?.max_duration_s ?? 20}s · 回位早停{' '}
+                            {isEn ? 'Policy' : '策略'}: {activeSummary?.policy_id} · {isEn ? 'Cap' : '上限'}{' '}
+                            {activeSummary?.max_duration_s ?? 20}s · {isEn ? 'Stop-on-Rest' : '回位早停'}{' '}
                             {(activeSummary?.stop_on_rest ?? true) ? 'ON' : 'OFF'}
                           </small>
                         </div>
 
                         <div className="eng-pass-summary-cell">
-                          <span>AI 可见双机器人视角</span>
+                          <span>{isEn ? 'AI-Visible Robot Cameras' : 'AI 可见双机器人视角'}</span>
                           <strong>TOP: {activeSummary?.top_camera}</strong>
                           <small>WRIST: {activeSummary?.wrist_camera}</small>
                         </div>
 
                         <div className="eng-pass-summary-cell">
-                          <span>第三视角主摄（仅人类观察）</span>
-                          <strong>{activeSummary?.main_camera || '未启用'}</strong>
-                          <small>端口与硬件参数见 {configFileLabel}</small>
+                          <span>{isEn ? '3rd-Person Main Cam (Human-Only)' : '第三视角主摄（仅人类观察）'}</span>
+                          <strong>{activeSummary?.main_camera || (isEn ? 'Disabled' : '未启用')}</strong>
+                          <small>{isEn ? `Configured in ${configFileLabel}` : `端口与硬件参数见 ${configFileLabel}`}</small>
                         </div>
                       </div>
 
@@ -2401,11 +2756,17 @@ export function EngineeringConsole() {
                             {isWarming
                               ? warmupStage
                                 ? `[${warmupStage.step}/${warmupStage.total}] ${warmupStage.label}`
-                                : '正在接管 SO-101 串口并加载 SmolVLA 模型…'
-                              : '确认台面安全后进入主控台'}
+                                : isEn
+                                  ? 'Connecting SO-101 serial bus & loading SmolVLA weights…'
+                                  : '正在接管 SO-101 串口并加载 SmolVLA 模型…'
+                              : isEn
+                                ? 'Confirm workspace is clear and enter Cockpit'
+                                : '确认台面安全后进入主控台'}
                           </strong>
                           <div className="eng-modal-sub">
-                            CameraHub 独占租约防抢占 · 单线程硬件 Actor 0 ms 掉力矩持位待命 · 支持 Esc 急停
+                            {isEn
+                              ? 'Exclusive CameraHub lease · Single-owner actor (0 ms torque drop) · Esc hold-position E-Stop'
+                              : 'CameraHub 独占租约防抢占 · 单线程硬件 Actor 0 ms 掉力矩持位待命 · 支持 Esc 急停'}
                           </div>
                           {isWarming && (
                             <div className="eng-warmup-bar">
@@ -2425,7 +2786,13 @@ export function EngineeringConsole() {
                           disabled={isWarming || switchingModel}
                           onClick={() => void connectRealHardware()}
                         >
-                          {isWarming ? '⏳ 正在加载进入…' : '✅ PASS · 进入主控台'}
+                          {isWarming
+                            ? isEn
+                              ? '⏳ Connecting…'
+                              : '⏳ 正在加载进入…'
+                            : isEn
+                              ? '✅ PASS · Enter Cockpit'
+                              : '✅ PASS · 进入主控台'}
                         </button>
                       </div>
                     </>
@@ -2442,7 +2809,7 @@ export function EngineeringConsole() {
                   disabled={gateState === 'checking' || isWarming}
                   onClick={() => void runStartupConfigCheck()}
                 >
-                  🔄 重新检查 config.yaml
+                  {isEn ? '🔄 Re-check config.yaml' : '🔄 重新检查 config.yaml'}
                 </button>
                 <button
                   type="button"
@@ -2450,13 +2817,13 @@ export function EngineeringConsole() {
                   disabled={isWarming}
                   onClick={() => setKeyModalOpen(true)}
                 >
-                  🔑 录入 API Key (.api.key)
+                  {isEn ? '🔑 API Keys (.api.key)' : '🔑 录入 API Key (.api.key)'}
                 </button>
                 <button type="button" className="eng-btn" onClick={() => setActiveTab('flow')}>
-                  🗺 查看架构图
+                  {isEn ? '🗺 Architecture' : '🗺 查看架构图'}
                 </button>
                 <button type="button" className="eng-btn" onClick={() => setActiveTab('traces')}>
-                  📜 追踪日志
+                  {isEn ? '📜 Traces' : '📜 追踪日志'}
                 </button>
               </div>
             </div>

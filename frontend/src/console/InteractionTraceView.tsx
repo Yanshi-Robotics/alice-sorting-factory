@@ -32,15 +32,16 @@ interface InteractionTraceViewProps {
   traces: DebugTraceEntry[]
   onRefresh: () => void
   onClear: () => void
+  uiLang?: 'zh' | 'en'
 }
 
-const KIND_FILTERS: Array<{ id: string; label: string }> = [
-  { id: 'all', label: '全部交互' },
-  { id: 'llm_turn', label: 'Harness 轮次' },
-  { id: 'tool_exec', label: 'Tool 执行' },
-  { id: 'vlm_inspect', label: 'VLM 双摄识物' },
-  { id: 'vla_ipc', label: 'VLA IPC' },
-  { id: 'ws_event', label: 'WS 状态' },
+const KIND_FILTERS: Array<{ id: string; zh: string; en: string }> = [
+  { id: 'all', zh: '全部交互', en: 'All Events' },
+  { id: 'llm_turn', zh: 'Harness 轮次', en: 'Harness Turns' },
+  { id: 'tool_exec', zh: 'Tool 执行', en: 'Tool Calls' },
+  { id: 'vlm_inspect', zh: 'VLM 双摄识物', en: 'Dual-Cam VLM' },
+  { id: 'vla_ipc', zh: 'VLA IPC', en: 'VLA IPC' },
+  { id: 'ws_event', zh: 'WS 状态', en: 'WS State' },
 ]
 
 function kindLabel(k: string): string {
@@ -83,7 +84,8 @@ function extractHarnessSteps(payload: Record<string, unknown>): HarnessStepRecor
     }))
 }
 
-export function InteractionTraceView({ traces, onRefresh, onClear }: InteractionTraceViewProps) {
+export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh' }: InteractionTraceViewProps) {
+  const isEn = uiLang === 'en'
   const [kindFilter, setKindFilter] = useState<string>('all')
   const [search, setSearch] = useState<string>('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -147,20 +149,22 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
     <div className="eng-subpage trace-page">
       <div className="eng-subpage-hd">
         <div>
-          <h2>Harness 流程追踪与信息交互调试台</h2>
+          <h2>{isEn ? 'Harness Execution Traces & Interaction Debugger' : 'Harness 流程追踪与信息交互调试台'}</h2>
           <p className="eng-subpage-sub">
-            完整记录每一轮 Harness 编排步骤链（意图分流 → Prompt 编译 → 旗舰模型决策 → ToolExecutor → 双机器人视角 VLM → VLA IPC → 事实汇总），所有密钥与本机路径自动脱敏。
+            {isEn
+              ? 'Records every Harness orchestration turn (preemption → prompt compilation → ReAct reasoning → ToolExecutor → dual-cam VLM → VLA IPC → summary) with automatic key and host-path redaction.'
+              : '完整记录每一轮 Harness 编排步骤链（意图分流 → Prompt 编译 → 旗舰模型决策 → ToolExecutor → 双机器人视角 VLM → VLA IPC → 事实汇总），所有密钥与本机路径自动脱敏。'}
           </p>
         </div>
         <div className="eng-subpage-actions">
           <button type="button" className="eng-btn" onClick={onRefresh}>
-            刷新
+            {isEn ? 'Refresh' : '刷新'}
           </button>
           <button type="button" className="eng-btn" disabled={filtered.length === 0} onClick={exportSanitizedJson}>
-            导出脱敏 JSON
+            {isEn ? 'Export Redacted JSON' : '导出脱敏 JSON'}
           </button>
           <button type="button" className="eng-btn" disabled={traces.length === 0} onClick={onClear}>
-            清空记录
+            {isEn ? 'Clear Logs' : '清空记录'}
           </button>
         </div>
       </div>
@@ -175,7 +179,7 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
               className={`eng-chip-btn ${kindFilter === f.id ? 'tone-primary' : ''}`}
               onClick={() => setKindFilter(f.id)}
             >
-              {f.label}
+              {isEn ? f.en : f.zh}
             </button>
           ))}
         </div>
@@ -184,10 +188,10 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
           className="eng-input eng-trace-search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="搜索流程步骤、工具名、指令、模型、turn_id…"
+          placeholder={isEn ? 'Search steps, tool names, prompts, models, turn_id…' : '搜索流程步骤、工具名、指令、模型、turn_id…'}
         />
         <span className="eng-mono-muted">
-          显示 {filtered.length} / {traces.length} 条
+          {isEn ? `Showing ${filtered.length} / ${traces.length}` : `显示 ${filtered.length} / ${traces.length} 条`}
         </span>
       </div>
 
@@ -195,12 +199,14 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
       <div className="eng-trace-split">
         <div className="eng-card eng-trace-list-pane">
           <div className="eng-card-hd">
-            <span>实时交互事件流（最新在顶）</span>
+            <span>{isEn ? 'Live Interaction Feed (Newest First)' : '实时交互事件流（最新在顶）'}</span>
           </div>
           <div className="eng-trace-list">
             {filtered.length === 0 ? (
               <div className="eng-empty-state">
-                暂无交互记录。切回「🏠 主控台」发送一条指令（如“扫描台面”或“回到 rest”），此处将实时捕获完整 Harness 步骤链、工具入参/出参与 VLA IPC 报文。
+                {isEn
+                  ? 'No trace records yet. Switch back to "🏠 Cockpit" and send a command (e.g. "Scan the station" or "Return to rest") to inspect the live Harness chain, tool payloads, and VLA IPC frames.'
+                  : '暂无交互记录。切回「🏠 主控台」发送一条指令（如“扫描台面”或“回到 rest”），此处将实时捕获完整 Harness 步骤链、工具入参/出参与 VLA IPC 报文。'}
               </div>
             ) : (
               filtered.map((item) => {
@@ -223,8 +229,12 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
                     <div className="eng-trace-row-foot">
                       <span className="eng-trace-row-sum">{item.summary || '—'}</span>
                       <div className="eng-trace-row-tags">
-                        {stepsCount > 0 && <span className="eng-pill ok">⛓ {stepsCount}步</span>}
-                        {item.has_reasoning && <span className="eng-pill cot">🧠 思考 {item.reasoning.length}字</span>}
+                        {stepsCount > 0 && <span className="eng-pill ok">⛓ {stepsCount}{isEn ? ' steps' : '步'}</span>}
+                        {item.has_reasoning && (
+                          <span className="eng-pill cot">
+                            🧠 {isEn ? `CoT ${item.reasoning.length}c` : `思考 ${item.reasoning.length}字`}
+                          </span>
+                        )}
                         {item.latency_ms !== null && <span className="eng-pill neutral">{item.latency_ms} ms</span>}
                       </div>
                     </div>
@@ -237,7 +247,11 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
 
         <div className="eng-card eng-trace-detail-pane">
           {!selected ? (
-            <div className="eng-empty-state">在左侧点击任意交互记录以查看 Harness 逐步骤执行链、耗时拆解与完整脱敏 JSON。</div>
+            <div className="eng-empty-state">
+              {isEn
+                ? 'Select any trace record on the left to inspect its step-by-step Harness execution chain, latencies, and redacted JSON payload.'
+                : '在左侧点击任意交互记录以查看 Harness 逐步骤执行链、耗时拆解与完整脱敏 JSON。'}
+            </div>
           ) : (
             <div className="eng-trace-detail-scroll">
               <div className="eng-trace-detail-hd">
@@ -262,25 +276,28 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
                 <div className="eng-trace-metrics">
                   {selected.model && (
                     <div>
-                      <span>模型</span>
+                      <span>{isEn ? 'Model' : '模型'}</span>
                       <strong>{selected.model}</strong>
                     </div>
                   )}
                   {apiModeStr && (
                     <div>
-                      <span>API 协议</span>
+                      <span>{isEn ? 'API Mode' : 'API 协议'}</span>
                       <strong>{apiModeStr}</strong>
                     </div>
                   )}
                   {cameraViews.length > 0 && (
                     <div>
-                      <span>AI 视觉视角</span>
-                      <strong>{cameraViews.map((v) => v.toUpperCase()).join(' + ')}（不含 MAIN）</strong>
+                      <span>{isEn ? 'AI Vision Views' : 'AI 视觉视角'}</span>
+                      <strong>
+                        {cameraViews.map((v) => v.toUpperCase()).join(' + ')}
+                        {isEn ? ' (No MAIN)' : '（不含 MAIN）'}
+                      </strong>
                     </div>
                   )}
                   {ttftMs !== null && (
                     <div>
-                      <span>首字延迟 TTFT</span>
+                      <span>{isEn ? 'TTFT' : '首字延迟 TTFT'}</span>
                       <strong>{ttftMs} ms</strong>
                     </div>
                   )}
@@ -310,7 +327,7 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
                   )}
                   {followupErrStr && (
                     <div>
-                      <span>Round-2 错误</span>
+                      <span>{isEn ? 'Round-2 Error' : 'Round-2 错误'}</span>
                       <strong>{followupErrStr}</strong>
                     </div>
                   )}
@@ -320,7 +337,11 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
               {/* Primary Debug Artifact: Harness Step-by-Step Execution Chain */}
               {selectedSteps.length > 0 && (
                 <div className="eng-trace-section">
-                  <h4>⛓ Harness 编排流程链（{selectedSteps.length} 步全链路留档）</h4>
+                  <h4>
+                    {isEn
+                      ? `⛓ Harness Execution Chain (${selectedSteps.length} steps)`
+                      : `⛓ Harness 编排流程链（${selectedSteps.length} 步全链路留档）`}
+                  </h4>
                   <ol className="eng-step-timeline">
                     {selectedSteps.map((st) => (
                       <li key={st.step} className={`eng-step-item st-${st.status}`}>
@@ -342,25 +363,33 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
               {/* Optional Model-Side Deep Thinking Block */}
               {selected.has_reasoning ? (
                 <div className="eng-trace-section">
-                  <h4>🧠 模型侧深度思考文本（可选开启）</h4>
+                  <h4>{isEn ? '🧠 Model Deep-Reasoning Output' : '🧠 模型侧深度思考文本（可选开启）'}</h4>
                   <pre className="eng-cot-pre">{selected.reasoning}</pre>
                 </div>
               ) : selected.kind === 'llm_turn' ? (
                 <div className="eng-muted-box">
-                  当前 API 运行在极速低延迟模式（模型侧深度思考关闭以加快响应）；如需查看模型内部思考草稿，可在主控台右侧将「思考」切换为 <code>low/medium/high</code> 或切换 <code>DeepSeek</code>。
+                  {isEn ? (
+                    <>
+                      This turn ran in low-latency mode without emitted reasoning tokens. To inspect model CoT, set Think to <code>low/medium/high</code> or switch to <code>DeepSeek</code> in the Cockpit header.
+                    </>
+                  ) : (
+                    <>
+                      当前 API 运行在极速低延迟模式（模型侧深度思考关闭以加快响应）；如需查看模型内部思考草稿，可在主控台右侧将「思考」切换为 <code>low/medium/high</code> 或切换 <code>DeepSeek</code>。
+                    </>
+                  )}
                 </div>
               ) : null}
 
               {selected.kind === 'llm_turn' && (
                 <div className="eng-trace-section">
-                  <h4>对话输入与最终回复</h4>
+                  <h4>{isEn ? 'User Prompt & Final Reply' : '对话输入与最终回复'}</h4>
                   <div className="eng-io-pair">
                     <div>
-                      <span className="eng-io-label">用户输入 (User)</span>
+                      <span className="eng-io-label">{isEn ? 'User Input' : '用户输入 (User)'}</span>
                       <div className="eng-io-box">{String(selected.payload.user_text ?? '')}</div>
                     </div>
                     <div>
-                      <span className="eng-io-label">Alice 回复 (Assistant)</span>
+                      <span className="eng-io-label">{isEn ? 'Alice Reply (Assistant)' : 'Alice 回复 (Assistant)'}</span>
                       <div className="eng-io-box">{String(selected.payload.reply ?? '')}</div>
                     </div>
                   </div>
@@ -368,7 +397,7 @@ export function InteractionTraceView({ traces, onRefresh, onClear }: Interaction
               )}
 
               <div className="eng-trace-section">
-                <h4>完整结构化交互载荷（已自动脱敏）</h4>
+                <h4>{isEn ? 'Full Redacted Structured Payload' : '完整结构化交互载荷（已自动脱敏）'}</h4>
                 <pre className="eng-code-block">{JSON.stringify(selected.payload, null, 2)}</pre>
               </div>
             </div>

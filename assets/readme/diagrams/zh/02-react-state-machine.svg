@@ -1,0 +1,264 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1002" viewBox="0 0 1160 1002" role="img" aria-labelledby="svg-title svg-desc">
+  <title id="svg-title">Alice Sorting Factory Harness v1.3.1 — 极简 ReAct 闭环状态机与 4 大单职责工具调用图</title>
+  <desc id="svg-desc">Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, and 5 clean exit states.</desc>
+  <style>
+  text {
+    font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  }
+  .mono {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+  .canvas-bg { fill: #f4f7fb; stroke: #d8e1ec; stroke-width: 1.5; }
+  .canvas-hdr-eyebrow { font-size: 11px; font-weight: 800; letter-spacing: 0.06em; fill: #0369a1; }
+  .canvas-hdr-title { font-size: 18px; font-weight: 800; fill: #0f172a; }
+  .canvas-hdr-sub { font-size: 11.5px; font-weight: 500; fill: #475569; }
+  .flow-lane { stroke-width: 1.8; }
+  .lane-external { fill: #f8fafc; stroke: #b9c8db; stroke-width: 1.4; stroke-dasharray: 6 4; }
+  .lane-core-s2 { fill: #f5f3ff; stroke: #c4b5fd; stroke-width: 2; }
+  .lane-core-s1 { fill: #f0fdf4; stroke: #86efac; stroke-width: 2; }
+  .lane-core-s0 { fill: #fef3c7; stroke: #f59e0b; stroke-width: 2; }
+  .lane-pill-bg-ext { fill: #ffffff; stroke: #b9c8db; stroke-width: 1.2; }
+  .lane-pill-bg-s2 { fill: #7c3aed; stroke: #7c3aed; stroke-width: 1.2; }
+  .lane-pill-bg-s1 { fill: #15803d; stroke: #15803d; stroke-width: 1.2; }
+  .lane-pill-bg-s0 { fill: #b45309; stroke: #b45309; stroke-width: 1.2; }
+  .lane-pill-text { font-size: 11px; font-weight: 800; fill: #334155; }
+  .lane-pill-text-inv { font-size: 11px; font-weight: 800; fill: #ffffff; }
+  .edge-main { fill: none; stroke: #64748b; stroke-width: 2; }
+  .edge-s0 { fill: none; stroke: #d97706; stroke-width: 2.2; }
+  .edge-prompt { fill: none; stroke: #7c3aed; stroke-width: 2; }
+  .edge-cycle { fill: none; stroke: #0284c7; stroke-width: 2; stroke-dasharray: 6 4; }
+  .pill-bg-main { fill: #ffffff; stroke: #b9c8db; stroke-width: 1.1; }
+  .pill-bg-s0 { fill: #fef3c7; stroke: #f59e0b; stroke-width: 1.1; }
+  .pill-bg-prompt { fill: #f5f3ff; stroke: #c4b5fd; stroke-width: 1.1; }
+  .pill-bg-cycle { fill: #e0f2fe; stroke: #7dd3fc; stroke-width: 1.1; }
+  .pill-txt-main { font-size: 10px; font-weight: 700; fill: #334155; }
+  .pill-txt-s0 { font-size: 10px; font-weight: 700; fill: #92400e; }
+  .pill-txt-prompt { font-size: 10px; font-weight: 700; fill: #4c1d95; }
+  .pill-txt-cycle { font-size: 10px; font-weight: 700; fill: #0369a1; }
+  .card-box { fill: #ffffff; stroke: #b9c8db; stroke-width: 1.5; }
+  .card-entry { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.6; }
+  .card-s2 { fill: #ffffff; stroke: #a78bfa; stroke-width: 1.7; }
+  .card-prompt { fill: #f5f3ff; stroke: #7c3aed; stroke-width: 2.2; }
+  .card-llm { fill: #ffffff; stroke: #8b5cf6; stroke-width: 1.8; }
+  .card-tool { fill: #ffffff; stroke: #38bdf8; stroke-width: 1.7; }
+  .card-s1 { fill: #ffffff; stroke: #22c55e; stroke-width: 1.8; }
+  .card-s0 { fill: #ffffff; stroke: #f59e0b; stroke-width: 1.9; }
+  .card-infra { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.4; }
+  .card-exit-ok { fill: #dcfce7; stroke: #22c55e; stroke-width: 1.8; }
+  .card-exit-warn { fill: #fef3c7; stroke: #f59e0b; stroke-width: 1.8; }
+  .card-exit-err { fill: #fee2e2; stroke: #ef4444; stroke-width: 2; }
+  .badge-entry { fill: #e2e8f0; }
+  .badge-s2 { fill: #ede9fe; }
+  .badge-prompt { fill: #7c3aed; }
+  .badge-llm { fill: #ede9fe; }
+  .badge-tool { fill: #e0f2fe; }
+  .badge-s1 { fill: #dcfce7; }
+  .badge-s0 { fill: #fef3c7; }
+  .badge-infra { fill: #e2e8f0; }
+  .badge-exit-ok { fill: #15803d; }
+  .badge-exit-warn { fill: #b45309; }
+  .badge-exit-err { fill: #dc2626; }
+  .badge-txt { font-size: 10px; font-weight: 800; fill: #1e293b; }
+  .badge-txt-inv { font-size: 10px; font-weight: 800; fill: #ffffff; }
+  .card-title { font-size: 13px; font-weight: 800; fill: #0f172a; }
+  .card-title-hero { font-size: 14.5px; font-weight: 800; fill: #3b0764; }
+  .card-sub { font-size: 10.2px; fill: #475569; }
+  .cta-bg { fill: #7c3aed; }
+  .cta-txt { font-size: 10.2px; font-weight: 700; fill: #ffffff; }
+</style>
+  
+  <defs>
+    <marker id="arrMain" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrS0" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="arrPrompt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrCycle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="1158" height="1000" rx="18" class="canvas-bg"/>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY HARNESS v1.3.1 · 图 ② 独立 ReAct 状态机与 4 工具专图</text>
+  <text x="28" y="54" class="canvas-hdr-title">极简 ReAct 具身闭环状态机 &amp; 4 大单职责注册工具调用全景图</text>
+  <text x="28" y="73" class="canvas-hdr-sub">零隐式 checkpoint_vlm 嵌套 · 零 3s 语义去重吞单 · 零 X1–X7 官僚状态机 · 全向 &lt;35 ms 零掉臂热切换</text>
+  <line x1="24" y1="86" x2="1136" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
+  
+  <g transform="translate(0, 96)">
+    <rect x="52" y="16" width="1056" height="118" rx="14" class="flow-lane lane-external"/>
+    <rect x="52" y="166" width="1056" height="556" rx="16" class="flow-lane lane-core-s2"/>
+    <rect x="52" y="746" width="1056" height="142" rx="14" class="flow-lane lane-external"/>
+
+    <path d="M 384 89 L 424 89" class="edge-main" marker-end="url(#arrMain)"/>
+    <path d="M 752 89 L 792 89" class="edge-main" marker-end="url(#arrMain)"/>
+    <path d="M 943 122 L 943 150 L 580 150 L 580 206" class="edge-prompt" marker-end="url(#arrPrompt)"/>
+    <path d="M 1092 89 L 1136 89 L 1136 836 L 1093 836" class="edge-s0" marker-end="url(#arrS0)"/>
+    <path d="M 580 326 L 580 356" class="edge-prompt" marker-end="url(#arrPrompt)"/>
+
+    <path d="M 970 267 L 1084 267 L 1084 784 L 165 784 L 165 798" class="edge-main" marker-end="url(#arrMain)"/>
+    <path d="M 372 784 L 372 798" class="edge-s0" marker-end="url(#arrS0)"/>
+    <path d="M 579 784 L 579 798" class="edge-main" marker-end="url(#arrMain)"/>
+    <path d="M 786 784 L 786 798" class="edge-s0" marker-end="url(#arrS0)"/>
+
+    <path d="M 580 430 L 580 446" class="edge-main"/>
+    <path d="M 187 446 L 949 446" class="edge-main"/>
+    <path d="M 187 446 L 187 462" class="edge-main" marker-end="url(#arrMain)"/>
+    <path d="M 441 446 L 441 462" class="edge-main" marker-end="url(#arrMain)"/>
+    <path d="M 695 446 L 695 462" class="edge-main" marker-end="url(#arrMain)"/>
+    <path d="M 949 446 L 949 462" class="edge-s0" marker-end="url(#arrS0)"/>
+
+    <path d="M 187 612 L 187 626" class="edge-main"/>
+    <path d="M 441 612 L 441 626" class="edge-main"/>
+    <path d="M 695 612 L 695 626" class="edge-main"/>
+    <path d="M 949 612 L 949 626" class="edge-main"/>
+    <path d="M 187 626 L 949 626" class="edge-main"/>
+    <path d="M 580 626 L 580 638" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 190 675 L 26 675 L 26 267 L 188 267" class="edge-cycle" marker-end="url(#arrCycle)"/>
+
+    <g><rect x="66" y="24" width="454" height="24" rx="12" class="lane-pill-bg-ext"/><text x="78" y="40" class="mono lane-pill-text">ENTRY GATES · S0 双通道分流（自然语言入环 · 直控/急停旁路）</text></g>
+    <g><rect x="66" y="174" width="516" height="24" rx="12" class="lane-pill-bg-s2"/><text x="78" y="190" class="mono lane-pill-text-inv">REACT CORE LOOP · 极简标准 Tool-Calling（上限 8 轮 · 零隐藏拦截）</text></g>
+    <g><rect x="66" y="754" width="476" height="24" rx="12" class="lane-pill-bg-ext"/><text x="78" y="770" class="mono lane-pill-text">EXIT STATES · 清晰终态收敛与 &lt;35ms 热抢占 / 急停出口</text></g>
+
+    <g><rect x="614.0" y="140.0" width="296.0" height="20" rx="10" class="pill-bg-prompt"/><text x="762.0" y="153.6" text-anchor="middle" class="mono pill-txt-prompt">自然语言进入循环（无 Key 直接诚实提示用直控）</text></g>
+    <g><rect x="992.0" y="140.0" width="104.0" height="20" rx="10" class="pill-bg-s0"/><text x="1044.0" y="153.6" text-anchor="middle" class="mono pill-txt-s0">急停旁路 &lt;1ms</text></g>
+    <g><rect x="512.0" y="332.0" width="136.0" height="20" rx="10" class="pill-bg-prompt"/><text x="580.0" y="345.6" text-anchor="middle" class="mono pill-txt-prompt">发出 function_call</text></g>
+    <g><rect x="997.0" y="232.0" width="78.0" height="20" rx="10" class="pill-bg-main"/><text x="1036.0" y="245.6" text-anchor="middle" class="mono pill-txt-main">收敛退出</text></g>
+    <g><rect x="39.0" y="234.0" width="138.0" height="20" rx="10" class="pill-bg-cycle"/><text x="108.0" y="247.6" text-anchor="middle" class="mono pill-txt-cycle">round + 1 继续推理</text></g>
+    <g><rect x="845.0" y="724.0" width="214.0" height="20" rx="10" class="pill-bg-main"/><text x="952.0" y="737.6" text-anchor="middle" class="mono pill-txt-main">无 tool_call / 满轮 / 抢占 → 退出</text></g>
+
+    <g>
+  <rect x="68" y="56" width="316" height="66" rx="11" class="card-entry"/>
+  <rect x="79" y="65" width="96" height="19" rx="9.5" class="badge-entry"/>
+  <text x="127.0" y="78" text-anchor="middle" class="mono badge-txt">ENTRY · DUAL</text>
+  <text x="80" y="95" class="card-title">对话输入 vs 零 LLM 直控条</text>
+  <text x="80" y="112.0" class="mono card-sub">对话/模板入 ReAct · 按钮直控/回Rest走 REST</text>
+  </g>
+    <g>
+  <rect x="426" y="56" width="326" height="66" rx="11" class="card-s0"/>
+  <rect x="437" y="65" width="104" height="19" rx="9.5" class="badge-s0"/>
+  <text x="489.0" y="78" text-anchor="middle" class="mono badge-txt">S0 · PREEMPT</text>
+  <text x="438" y="95" class="card-title">忙碌会话抢占前置 (&lt;35 ms)</text>
+  <text x="438" y="112.0" class="mono card-sub">会话忙碌先 cancel_turn + cancel_task 原地持位</text>
+  </g>
+    <g>
+  <rect x="794" y="56" width="298" height="66" rx="11" class="card-s2"/>
+  <rect x="805" y="65" width="84" height="19" rx="9.5" class="badge-s2"/>
+  <text x="847.0" y="78" text-anchor="middle" class="mono badge-txt">S0 · INIT</text>
+  <text x="806" y="95" class="card-title">编译极简 Prompt &amp; 实时快照</text>
+  <text x="806" y="112.0" class="mono card-sub">采样 6 关节+Rest包络 · round=1 · 零隐式预算锁</text>
+  </g>
+
+    <g>
+  <rect x="190" y="208" width="780" height="118" rx="14" class="card-prompt"/>
+  <rect x="201" y="217" width="286" height="19" rx="9.5" class="badge-prompt"/>
+  <text x="344.0" y="230" text-anchor="middle" class="mono badge-txt-inv">S1 · REASON (System 2 VLM / LLM 决策中枢)</text>
+  <text x="202" y="256" class="card-title-hero">态势推理与单职责工具编排（每轮头部动态刷新 WorldSnapshot 实况）</text>
+  <text x="202" y="278.0" class="mono card-sub">① 视觉先判遮挡：若 arm_in_rest_envelope=False 可能挡 TOP → 先调 T4 回 Rest，再显式调 T2 双摄盘点</text>
+  <text x="202" y="297.0" class="mono card-sub">② 原生 VLA 抓放：调 T3 跑原生 30Hz 零限幅 LeRobot（默认 20s）；结束后按需显式调 T2 复检或 T4 归位</text>
+  <text x="202" y="316.0" class="mono card-sub">③ 简洁收敛退出：移除 X1–X7 官僚状态机与重试硬封顶，确认结果后不再发 tool_call 直接口语汇报</text>
+  </g>
+
+    <g>
+  <rect x="250" y="358" width="660" height="72" rx="11" class="card-tool"/>
+  <rect x="261" y="367" width="142" height="19" rx="9.5" class="badge-tool"/>
+  <text x="332.0" y="380" text-anchor="middle" class="mono badge-txt">S2 · DISPATCH GATE</text>
+  <text x="262" y="397" class="card-title">ToolExecutor 非阻塞安全闸门（Schema 校验 + E-Stop 互锁 + 精确 call_id 去重）</text>
+  <text x="262" y="414.0" class="mono card-sub">已移除 3s 语义去重窗（连续抓同 SKU 不吞单） · 急停锁死拦截运动 · 非阻塞叶锁</text>
+  </g>
+
+    <g>
+  <rect x="68" y="464" width="238" height="148" rx="11" class="card-s2"/>
+  <rect x="79" y="473" width="122" height="19" rx="9.5" class="badge-s2"/>
+  <text x="140.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 1 · 姿态感知</text>
+  <text x="80" y="510" class="card-title">get_arm_pose_status</text>
+  <text x="80" y="529.0" class="mono card-sub">职责：只读自检当前姿态</text>
+  <text x="80" y="547.0" class="mono card-sub">参数：{ }（无参 · &lt;2 ms）</text>
+  <text x="80" y="565.0" class="mono card-sub">执行：读取 6 关节与包络</text>
+  <text x="80" y="583.0" class="mono card-sub">观测：in_rest_envelope, 偏差°</text>
+  </g>
+    <g>
+  <rect x="322" y="464" width="238" height="148" rx="11" class="card-s2"/>
+  <rect x="333" y="473" width="122" height="19" rx="9.5" class="badge-s2"/>
+  <text x="394.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 2 · 双摄视觉</text>
+  <text x="334" y="510" class="card-title">inspect_sorting_station</text>
+  <text x="334" y="529.0" class="mono card-sub">职责：显式扫台 / 抓后复检</text>
+  <text x="334" y="547.0" class="mono card-sub">参数：{ reason? }</text>
+  <text x="334" y="565.0" class="mono card-sub">执行：TOP+WRIST 双摄盘点</text>
+  <text x="334" y="583.0" class="mono card-sub">观测：绿垫3料 + 三仓 + 异物</text>
+  </g>
+    <g>
+  <rect x="576" y="464" width="238" height="148" rx="11" class="card-s1"/>
+  <rect x="587" y="473" width="122" height="19" rx="9.5" class="badge-s1"/>
+  <text x="648.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 3 · 原生 VLA</text>
+  <text x="588" y="510" class="card-title">execute_vla_pick_and_place</text>
+  <text x="588" y="529.0" class="mono card-sub">职责：只跑一次原生 30Hz VLA</text>
+  <text x="588" y="547.0" class="mono card-sub">参数：{ sku_id, 20.0s }</text>
+  <text x="588" y="565.0" class="mono card-sub">执行：零限幅透传（无隐藏VLM）</text>
+  <text x="588" y="583.0" class="mono card-sub">观测：耗时/Hz/stop_reason/关节</text>
+  </g>
+    <g>
+  <rect x="830" y="464" width="238" height="148" rx="11" class="card-s0"/>
+  <rect x="841" y="473" width="126" height="19" rx="9.5" class="badge-s0"/>
+  <text x="904.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 4 · 3 路点归位</text>
+  <text x="842" y="510" class="card-title">return_arm_to_rest</text>
+  <text x="842" y="529.0" class="mono card-sub">职责：抢占并安全归位 Rest</text>
+  <text x="842" y="547.0" class="mono card-sub">参数：{ reason? }</text>
+  <text x="842" y="565.0" class="mono card-sub">执行：3 路点防刮板+肩轴栅栏</text>
+  <text x="842" y="583.0" class="mono card-sub">观测：reached_rest / lag_hold</text>
+  </g>
+
+    <g>
+  <rect x="190" y="640" width="780" height="70" rx="11" class="card-tool"/>
+  <rect x="201" y="649" width="110" height="19" rx="9.5" class="badge-tool"/>
+  <text x="256.0" y="662" text-anchor="middle" class="mono badge-txt">S4 · OBSERVE</text>
+  <text x="202" y="679" class="card-title">单职责真实观测封装回流（追加 role=&#x27;tool&#x27; / function_call_output · 无隐式 VLM 嵌套）</text>
+  <text x="202" y="696.0" class="mono card-sub">严禁空口猜测：将实测关节角、stop_reason 与显式双摄盘点 JSON 送回左侧闭环总线进入下一轮 S1_REASON</text>
+  </g>
+
+    <g>
+  <rect x="68" y="800" width="195" height="76" rx="11" class="card-exit-ok"/>
+  <rect x="79" y="809" width="104" height="19" rx="9.5" class="badge-exit-ok"/>
+  <text x="131.0" y="822" text-anchor="middle" class="mono badge-txt-inv">DONE · 自然完成</text>
+  <text x="80" y="839" class="card-title">目标达成正常收敛</text>
+  <text x="80" y="856.0" class="mono card-sub">无 tool_call 结束循环</text>
+  <text x="80" y="871.5" class="mono card-sub">输出简洁口语结果汇报</text>
+  </g>
+    <g>
+  <rect x="275" y="800" width="195" height="76" rx="11" class="card-exit-warn"/>
+  <rect x="286" y="809" width="104" height="19" rx="9.5" class="badge-exit-warn"/>
+  <text x="338.0" y="822" text-anchor="middle" class="mono badge-txt-inv">REST · 安全归位</text>
+  <text x="287" y="839" class="card-title">3 路点回 Rest 完成</text>
+  <text x="287" y="856.0" class="mono card-sub">T4 或直控 ↩回Rest 达成</text>
+  <text x="287" y="871.5" class="mono card-sub">停泊 Rest 或肩滞后悬停</text>
+  </g>
+    <g>
+  <rect x="482" y="800" width="195" height="76" rx="11" class="card-entry"/>
+  <rect x="493" y="809" width="112" height="19" rx="9.5" class="badge-entry"/>
+  <text x="549.0" y="822" text-anchor="middle" class="mono badge-txt">CAP · 超时 / 满轮</text>
+  <text x="494" y="839" class="card-title">满 20s 或满 8 轮</text>
+  <text x="494" y="856.0" class="mono card-sub">原生持位返回真实关节角</text>
+  <text x="494" y="871.5" class="mono card-sub">不强行半空截停或注入</text>
+  </g>
+    <g>
+  <rect x="689" y="800" width="195" height="76" rx="11" class="card-exit-warn"/>
+  <rect x="700" y="809" width="110" height="19" rx="9.5" class="badge-exit-warn"/>
+  <text x="755.0" y="822" text-anchor="middle" class="mono badge-txt-inv">HOT · 热切 / 暂停</text>
+  <text x="701" y="839" class="card-title">&lt;35ms 抢占切任务</text>
+  <text x="701" y="856.0" class="mono card-sub">直控换 SKU / ⏸ 暂停持位</text>
+  <text x="701" y="871.5" class="mono card-sub">世代守卫杜绝状态污染</text>
+  </g>
+    <g>
+  <rect x="896" y="800" width="195" height="76" rx="11" class="card-exit-err"/>
+  <rect x="907" y="809" width="104" height="19" rx="9.5" class="badge-exit-err"/>
+  <text x="959.0" y="822" text-anchor="middle" class="mono badge-txt-inv">E-STOP · 硬中断</text>
+  <text x="908" y="839" class="card-title">SIGUSR1 持位急停</text>
+  <text x="908" y="856.0" class="mono card-sub">Esc / 急停按钮 (&lt;1 ms)</text>
+  <text x="908" y="871.5" class="mono card-sub">原地锁死 · 冻结对话</text>
+  </g>
+  </g>
+
+</svg>
