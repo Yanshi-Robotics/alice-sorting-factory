@@ -18,6 +18,9 @@ _SILENCE_HALLUCINATIONS: frozenset[str] = frozenset(
         "amara.org",
         "thanks for watching",
         "subscribe",
+        "这是赛博分拣工厂工作台",
+        "请把绿垫上的夏威夷果仁酥",
+        "this is the cyber sorting factory bench",
     }
 )
 

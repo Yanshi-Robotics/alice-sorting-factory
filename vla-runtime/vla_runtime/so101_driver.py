@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
@@ -113,8 +115,43 @@ class SO101HardwareDriver:
                     use_degrees=True,
                     cameras=cameras,
                 )
-                robot = SOFollower(cfg)
-                robot.connect(calibrate=False)
+                id_name_map = {
+                    "1": "shoulder_pan/肩部旋转",
+                    "2": "shoulder_lift/肩部抬升",
+                    "3": "elbow_flex/肘部弯曲",
+                    "4": "wrist_flex/腕部俯仰",
+                    "5": "wrist_roll/腕部旋转",
+                    "6": "gripper/夹爪",
+                }
+                last_conn_err: Exception | None = None
+                for attempt in range(2):
+                    robot = SOFollower(cfg)
+                    try:
+                        robot.connect(calibrate=False)
+                        last_conn_err = None
+                        break
+                    except ConnectionError as conn_err:
+                        last_conn_err = conn_err
+                        self._cleanup_robot_handles(robot)
+                        robot = None
+                        err_txt = str(conn_err)
+                        is_transient_pkt = (
+                            "There is no status packet" in err_txt
+                            or "Incorrect status packet" in err_txt
+                        )
+                        if attempt == 0 and is_transient_pkt:
+                            time.sleep(0.25)
+                            continue
+                        m = re.search(r"id_=(\d+)", err_txt)
+                        joint_hint = ""
+                        if m and m.group(1) in id_name_map:
+                            joint_hint = (
+                                f"（故障舵机：ID {m.group(1)} · {id_name_map[m.group(1)]}，"
+                                "请检查该关节三线排线与 5V/12V 供电是否稳固）"
+                            )
+                        raise ConnectionError(f"{err_txt}{joint_hint}") from conn_err
+                if last_conn_err is not None or robot is None:
+                    raise last_conn_err or RuntimeError("SOFollower connect failed")
                 self._robot = robot
                 # Hold live Present_Position once on connect to prevent power-on jump before any task runs.
                 self._hold_unlocked()

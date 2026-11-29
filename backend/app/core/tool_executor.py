@@ -26,6 +26,7 @@ class ToolExecutionContext:
     call_id: str | None = None
     source: str = "api"
     turn_id: str | None = None
+    async_dispatch: bool = False
     send_client: Callable[[dict[str, Any]], Awaitable[None]] | None = None
 
 
@@ -111,12 +112,14 @@ class ToolExecutor:
         *,
         event_bus: EventBus | None = None,
         estop_checker: Callable[[], bool] | None = None,
+        debug_tracer: Any | None = None,
         max_call_id_cache: int = 256,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._specs: OrderedDict[str, ToolSpec] = OrderedDict()
         self._event_bus = event_bus
         self._estop_checker = estop_checker
+        self._debug_tracer = debug_tracer
         self._max_call_id_cache = max(16, int(max_call_id_cache))
         self._clock = clock
         # Leaf lock: ONLY held across nanosecond dict ops, NEVER across `await handler`
@@ -124,6 +127,9 @@ class ToolExecutor:
         self._call_id_cache: OrderedDict[tuple[str, str, str], _DedupEntry] = OrderedDict()
         self._in_flight_calls: dict[tuple[str, str, str], asyncio.Future[dict[str, Any]]] = {}
         self._event_recorder: Callable[..., Any] | None = None
+
+    def set_debug_tracer(self, tracer: Any | None) -> None:
+        self._debug_tracer = tracer
 
     def set_event_recorder(self, recorder: Callable[..., Any] | None) -> None:
         self._event_recorder = recorder
@@ -276,6 +282,7 @@ class ToolExecutor:
 
         self._record_hub_event(eff_ctx, event_type="tool_call", tool_name=name, payload={"arguments": norm_args})
 
+        t0 = self._clock()
         expr_hint: Any = None
         try:
             raw_result = await spec.handler(norm_args, eff_ctx)
@@ -290,6 +297,7 @@ class ToolExecutor:
                         own_fut.set_result({"ok": False, "error": str(exc)})
             raise
 
+        tool_ms = round((self._clock() - t0) * 1000.0, 1)
         if call_key is not None and own_fut is not None:
             async with self._lock:
                 if self._in_flight_calls.get(call_key) is own_fut:
@@ -309,4 +317,35 @@ class ToolExecutor:
             await self._emit_expression(eff_ctx, str(expr_hint[0]), str(expr_hint[1]))
 
         self._record_hub_event(eff_ctx, event_type="tool_result", tool_name=name, payload=result)
+        # Record non-chat_sse tool executions (WebRTC /api/tools/execute, WS Relay, Gemini Live) in debug_tracer
+        # (`chat_sse` already records enriched round-indexed tool_exec entries inside conversation_hub).
+        if (
+            self._debug_tracer is not None
+            and not spec.silent
+            and eff_ctx.source != "chat_sse"
+        ):
+            summary_txt = str(
+                result.get("message")
+                or result.get("reason")
+                or result.get("error")
+                or result.get("status")
+                or ("ok" if result.get("ok") is not False else "failed")
+            )[:140]
+            self._debug_tracer.record(
+                kind="tool_exec",
+                title=f"Voice/API Tool · {name} ({eff_ctx.source})",
+                direction=f"{eff_ctx.source} → ToolExecutor → {name}",
+                status="ok" if result.get("ok") is not False else "warning",
+                summary=summary_txt,
+                latency_ms=tool_ms,
+                provider=eff_ctx.source,
+                session_id=eff_ctx.session_id,
+                payload={
+                    "tool": name,
+                    "call_id": eff_ctx.call_id,
+                    "async_dispatch": eff_ctx.async_dispatch,
+                    "arguments": norm_args,
+                    "result": result,
+                },
+            )
         return result

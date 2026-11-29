@@ -1,7 +1,7 @@
 """CPU sherpa-onnx speech engine (Silero VAD v5, SenseVoice INT8, Kokoro v1.1 / Matcha) & OpenAI TTS helper.
 
 Custom local Kokoro v1.1 voice controls (0 GB GPU VRAM, $0 API cost):
-- All 55 native Mandarin female voices (`sid 3..57`, default `sid=57 zf_099` curated bar host)
+- All 55 native Mandarin female voices (`sid 3..57`, default `sid=57 zf_099` cyber factory chief dispatcher)
 - Native speed modulation (`tts_speed`: 0.80..1.20)
 - Duration-preserving CPU phase-vocoder pitch shift (`tts_pitch_semitones`: -3.0..+3.0,
   zero-overhead pass-through when 0.0)

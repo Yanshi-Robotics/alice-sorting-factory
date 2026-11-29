@@ -1,4 +1,4 @@
-"""Config-driven runtime settings (`config/config.yaml` SSOT), policy scanner, and voice catalogs for alice-sorting-factory v1.2.0."""
+"""Config-driven runtime settings (`config/config.yaml` SSOT), policy scanner, and voice catalogs for alice-sorting-factory v1.4.0."""
 from __future__ import annotations
 
 import json
@@ -184,11 +184,13 @@ class VlmConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     backend: VlmBackendKind = Field(default="openai")
-    openai_model: str = Field(default="gpt-6.2-sol")
+    openai_model: str = Field(default="gpt-6.2-astra")
     deepseek_model: str = Field(default="deepseek-v4-pro")
     gemini_model: str = Field(default="gemini-3.8-flash")
+    reasoning_effort: Literal["none", "low", "medium", "high", "xhigh"] = Field(default="low")
+    detail: Literal["low", "auto", "high"] = Field(default="high")
     timeout_s: float = Field(default=45.0, ge=3.0, le=300.0)
-    max_image_dim: int = Field(default=768, ge=256, le=2048)
+    max_image_dim: int = Field(default=768, ge=384, le=1280)
 
 
 class CameraMappingConfig(BaseModel):
@@ -289,7 +291,7 @@ class AppRuntimeSettings(BaseModel):
 
 
 def active_ai_provider_and_model(settings: AppRuntimeSettings) -> tuple[VlmBackendKind, str]:
-    """Return the unified (provider, model) selected for System-2 ReAct & dual-camera VLM."""
+    """Return the (provider, model) selected for System-2 text chat / ReAct planning."""
     if settings.voice_tier == "cloud_realtime":
         return "openai", settings.openai_chat_model
     if settings.voice_tier == "hybrid_balanced":
@@ -301,6 +303,32 @@ def active_ai_provider_and_model(settings: AppRuntimeSettings) -> tuple[VlmBacke
     if settings.voice_tier == "gemini_live":
         return "gemini", settings.gemini_chat_model
     return "ollama", settings.ollama.chat_model
+
+
+def active_vlm_provider_and_model(settings: AppRuntimeSettings) -> tuple[VlmBackendKind, str]:
+    """Return the independent (provider, model) selected for TOP+WRIST dual-camera VLM inspection."""
+    backend = settings.vlm.backend
+    if backend == "openai":
+        return "openai", settings.vlm.openai_model
+    if backend == "deepseek":
+        return "deepseek", settings.vlm.deepseek_model
+    if backend == "gemini":
+        return "gemini", settings.vlm.gemini_model
+    return "ollama", settings.ollama.vlm_model
+
+
+def active_voice_provider_and_model(settings: AppRuntimeSettings) -> tuple[str, str]:
+    """Return the active (provider, model) selected for realtime voice interaction."""
+    if settings.interaction_mode == "text":
+        chat_prov, chat_mod = active_ai_provider_and_model(settings)
+        return chat_prov, f"{chat_mod} (text-only)"
+    if settings.voice_tier == "cloud_realtime":
+        return "openai", settings.realtime_model
+    if settings.voice_tier == "gemini_live":
+        return "gemini", settings.gemini_live_model
+    if settings.voice_tier == "hybrid_balanced":
+        return "deepseek", f"{settings.hybrid_llm_model} + {settings.local_tts_engine}"
+    return "ollama", f"{settings.ollama.chat_model} + {settings.local_tts_engine}"
 
 
 def effective_ollama_num_gpu(settings: AppRuntimeSettings) -> tuple[int, bool]:
@@ -334,17 +362,18 @@ def _yaml_quote(val: str) -> str:
 def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
     """Render `config/config.yaml` with complete self-explanatory comments."""
     provider, model = active_ai_provider_and_model(settings)
+    vlm_provider, vlm_model = active_vlm_provider_and_model(settings)
     top_cam = settings.cameras.top or ""
     wrist_cam = settings.cameras.wrist or ""
     main_cam = settings.cameras.main or ""
     return (
         "# ==============================================================================\n"
-        "# Alice Sorting Factory Debug Dashboard — 唯一运行参数配置文件 (config/config.yaml)\n"
+        "# Alice Sorting Factory — 唯一运行参数配置文件 (config/config.yaml)\n"
         "#\n"
         "# 使用说明：\n"
-        "#   1. 所有硬件端口、相机路径、策略权重与 AI 模型参数均在本文件中统一配置。\n"
+        "#   1. 所有硬件端口、相机路径、策略权重、语音/对话模型与独立 VLM 视觉模型均在此配置。\n"
         "#   2. 启动门禁会自动校验本文件：全部连通显示 PASS 即可进入；若有异常显示\n"
-        "#      SHALL NOT PASS 并列出未通过项，修改保存后点击「重新检查 config.yaml」立即生效。\n"
+        "#      SHALL NOT PASS 并列出未通过项，修改保存后点击网页「重新检查」立即生效。\n"
         "#   3. API Key 单独隔离管理（严禁写入本文件）：\n"
         "#      - 方式 A：在项目根 .api.key/ 下放入 openai.key / deepseek.key / gemini.key\n"
         "#      - 方式 B：点击网页「录入 API Key」，将直接注入系统环境变量并落盘至 .api.key/\n"
@@ -353,15 +382,46 @@ def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
         "  # 检查全部 PASS 后是否无需人工点击、自动上电接管串口并加载 SmolVLA 进入主控台\n"
         f"  auto_enter_on_pass: {'true' if settings.startup.auto_enter_on_pass else 'false'}\n\n"
         "ai:\n"
-        "  # System 2 大脑厂商（Chatbot 多轮 ReAct 决策 + TOP/WRIST 双摄 VLM 统一使用）\n"
+        "  # System 2 文字对话与 ReAct 规划大脑（纯文字模式与 Debug 控制台使用）\n"
         "  # 可选值: openai | deepseek | gemini | ollama\n"
         f"  provider: {_yaml_quote(provider)}\n"
-        "  # 常用模型: gpt-6.2-sol | gpt-6.2-astra | gpt-5.4 | deepseek-v4-pro | deepseek-flash | gemini-3.8-flash | qwen3-vl:8b\n"
+        "  # 常用模型: gpt-6.2-sol | gpt-6.2-astra | gpt-5.4 | deepseek-v4-pro | deepseek-flash | gemini-3.8-flash | qwen3:4b\n"
         f"  model: {_yaml_quote(model)}\n"
         "  # OpenAI 推理思考深度: gpt-6.2 最低为 low；gpt-5.4 支持 none\n"
         f"  reasoning_effort: {_yaml_quote(settings.openai_reasoning_effort)}\n"
         f"  vlm_timeout_s: {float(settings.vlm.timeout_s)}\n"
         f"  ollama_base_url: {_yaml_quote(settings.ollama.base_url)}\n\n"
+        "vlm:\n"
+        "  # TOP+WRIST 双摄视觉理解模型（完全独立于语音模型，可自由混搭）\n"
+        "  # 可选值: openai | gemini | deepseek | ollama\n"
+        f"  provider: {_yaml_quote(vlm_provider)}\n"
+        "  # 常用 VLM: gpt-6.2-astra | gpt-6.2-sol | gpt-5.4 | gemini-3.8-flash | deepseek-v4-pro | qwen3-vl:8b\n"
+        f"  model: {_yaml_quote(vlm_model)}\n"
+        f"  reasoning_effort: {_yaml_quote(settings.vlm.reasoning_effort)}  # none | low | medium | high\n"
+        f"  max_image_dim: {int(settings.vlm.max_image_dim)}  # 384-1280\n"
+        f"  detail: {_yaml_quote(settings.vlm.detail)}  # low | auto | high (TOP 俯视精度)\n"
+        f"  timeout_s: {float(settings.vlm.timeout_s)}\n\n"
+        "voice:\n"
+        "  # 3D 交互与实时语音链路配置（独立于上方 vlm 段）\n"
+        f"  interaction_mode: {_yaml_quote(settings.interaction_mode)}  # voice | text\n"
+        f"  voice_tier: {_yaml_quote(settings.voice_tier)}  # cloud_realtime | gemini_live | hybrid_balanced | local_offline\n"
+        f"  realtime_model: {_yaml_quote(settings.realtime_model)}\n"
+        f"  realtime_voice: {_yaml_quote(settings.realtime_voice)}\n"
+        f"  realtime_transport: {_yaml_quote(settings.realtime_transport)}  # auto | webrtc | ws_relay\n"
+        f"  realtime_transcribe_model: {_yaml_quote(settings.realtime_transcribe_model)}\n"
+        f"  gemini_live_model: {_yaml_quote(settings.gemini_live_model)}\n"
+        f"  gemini_voice: {_yaml_quote(settings.gemini_voice)}\n"
+        f"  local_tts_engine: {_yaml_quote(settings.local_tts_engine)}  # kokoro_v1_1 | matcha\n"
+        f"  kokoro_speaker_id: {int(settings.kokoro_speaker_id)}\n"
+        f"  tts_speed: {float(settings.tts_speed)}\n"
+        f"  tts_pitch_semitones: {float(settings.tts_pitch_semitones)}\n"
+        f"  full_duplex: {'true' if settings.full_duplex else 'false'}\n"
+        f"  speak_on_text: {'true' if settings.speak_on_text else 'false'}\n"
+        f"  proactive_mode: {_yaml_quote(settings.proactive_mode)}  # off | gentle | lively\n"
+        f"  language: {_yaml_quote(settings.language)}  # zh-CN | en-US | auto\n"
+        f"  language_drift_policy: {_yaml_quote(settings.language_drift_policy)}  # soft | hard\n"
+        f"  realtime_session_warn_usd: {float(settings.realtime_session_warn_usd)}\n"
+        f"  realtime_session_max_usd: {float(settings.realtime_session_max_usd)}\n\n"
         "robot:\n"
         "  # SO-101 从臂串口路径（推荐 /dev/serial/by-id/* 固定物理路径；命令: ls -l /dev/serial/by-id/）\n"
         f"  follower_port: {_yaml_quote(settings.robot.follower_port)}\n"
@@ -391,10 +451,32 @@ def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
     )
 
 
-_ALLOWED_TOP_SECTIONS = {"startup", "ai", "robot", "cameras", "network"}
+_ALLOWED_TOP_SECTIONS = {"startup", "ai", "vlm", "voice", "robot", "cameras", "network"}
 _ALLOWED_SECTION_KEYS: dict[str, set[str]] = {
     "startup": {"auto_enter_on_pass"},
     "ai": {"provider", "model", "reasoning_effort", "vlm_timeout_s", "ollama_base_url"},
+    "vlm": {"provider", "model", "reasoning_effort", "max_image_dim", "detail", "timeout_s"},
+    "voice": {
+        "interaction_mode",
+        "voice_tier",
+        "realtime_model",
+        "realtime_voice",
+        "realtime_transport",
+        "realtime_transcribe_model",
+        "gemini_live_model",
+        "gemini_voice",
+        "local_tts_engine",
+        "kokoro_speaker_id",
+        "tts_speed",
+        "tts_pitch_semitones",
+        "full_duplex",
+        "speak_on_text",
+        "proactive_mode",
+        "language",
+        "language_drift_policy",
+        "realtime_session_warn_usd",
+        "realtime_session_max_usd",
+    },
     "robot": {
         "follower_port",
         "follower_id",
@@ -427,12 +509,12 @@ def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> Ap
     if parsed is None:
         raise ValueError("配置文件为空，请参考 config/config.example.yaml 填写参数。")
     if not isinstance(parsed, dict):
-        raise ValueError("配置文件顶层必须是键值映射对象（startup / ai / robot / cameras / network）。")
+        raise ValueError("配置文件顶层必须是键值映射对象（startup / ai / vlm / voice / robot / cameras / network）。")
 
     unknown_top = set(parsed.keys()) - _ALLOWED_TOP_SECTIONS
     if unknown_top:
         bad = sorted(unknown_top)[0]
-        raise ValueError(f"未知的顶层配置段 '{bad}'（仅支持 startup / ai / robot / cameras / network）。")
+        raise ValueError(f"未知的顶层配置段 '{bad}'（仅支持 startup / ai / vlm / voice / robot / cameras / network）。")
 
     for sec, allowed in _ALLOWED_SECTION_KEYS.items():
         sec_val = parsed.get(sec)
@@ -454,6 +536,7 @@ def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> Ap
         merged["startup"]["auto_enter_on_pass"] = startup_sec["auto_enter_on_pass"]
 
     ai_sec = parsed.get("ai") or {}
+    has_explicit_vlm = isinstance(parsed.get("vlm"), dict) and len(parsed.get("vlm") or {}) > 0
     cur_provider, cur_model = active_ai_provider_and_model(base)
     provider = str(ai_sec.get("provider", cur_provider)).strip().lower()
     if provider not in ("openai", "deepseek", "gemini", "ollama"):
@@ -465,34 +548,113 @@ def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> Ap
     if provider == "openai":
         merged["voice_tier"] = "cloud_realtime"
         merged["openai_chat_model"] = model
-        merged["vlm"]["backend"] = "openai"
-        merged["vlm"]["openai_model"] = model
+        if not has_explicit_vlm:
+            merged["vlm"]["backend"] = "openai"
+            merged["vlm"]["openai_model"] = model
     elif provider == "deepseek":
         merged["voice_tier"] = "hybrid_balanced"
         merged["hybrid_llm_provider"] = "deepseek"
         merged["hybrid_llm_model"] = model
-        merged["vlm"]["backend"] = "deepseek"
-        merged["vlm"]["deepseek_model"] = model
+        if not has_explicit_vlm:
+            merged["vlm"]["backend"] = "deepseek"
+            merged["vlm"]["deepseek_model"] = model
     elif provider == "gemini":
         merged["voice_tier"] = "gemini_live"
         merged["gemini_chat_model"] = model
-        merged["vlm"]["backend"] = "gemini"
-        merged["vlm"]["gemini_model"] = model
+        if not has_explicit_vlm:
+            merged["vlm"]["backend"] = "gemini"
+            merged["vlm"]["gemini_model"] = model
     else:
         merged["voice_tier"] = "local_offline"
         merged["ollama"]["chat_model"] = model
-        merged["ollama"]["vlm_model"] = model
-        merged["vlm"]["backend"] = "ollama"
+        if not has_explicit_vlm:
+            merged["ollama"]["vlm_model"] = model
+            merged["vlm"]["backend"] = "ollama"
 
     if "reasoning_effort" in ai_sec:
         eff = str(ai_sec["reasoning_effort"]).strip().lower()
         if eff not in ("none", "low", "medium", "high", "xhigh"):
             raise ValueError("字段 'ai.reasoning_effort' 仅支持 none | low | medium | high | xhigh。")
         merged["openai_reasoning_effort"] = eff
+        if not has_explicit_vlm:
+            merged["vlm"]["reasoning_effort"] = eff
     if "vlm_timeout_s" in ai_sec:
         merged["vlm"]["timeout_s"] = ai_sec["vlm_timeout_s"]
     if "ollama_base_url" in ai_sec:
         merged["ollama"]["base_url"] = str(ai_sec["ollama_base_url"]).strip()
+
+    # Dedicated independent `vlm:` section takes authoritative precedence over `ai:` / `voice:`
+    vlm_sec = parsed.get("vlm") or {}
+    if vlm_sec:
+        cur_vlm_prov, cur_vlm_model = active_vlm_provider_and_model(base)
+        vlm_prov = str(vlm_sec.get("provider", cur_vlm_prov)).strip().lower()
+        if vlm_prov not in ("openai", "deepseek", "gemini", "ollama"):
+            raise ValueError(f"字段 'vlm.provider' 值 '{vlm_prov}' 无效（仅支持 openai | deepseek | gemini | ollama）。")
+        merged["vlm"]["backend"] = vlm_prov
+        if "model" in vlm_sec and vlm_sec["model"] is not None:
+            vlm_mod = str(vlm_sec["model"]).strip()
+            if not vlm_mod:
+                raise ValueError("字段 'vlm.model' 不能为空。")
+            if vlm_prov == "openai":
+                merged["vlm"]["openai_model"] = vlm_mod
+            elif vlm_prov == "deepseek":
+                merged["vlm"]["deepseek_model"] = vlm_mod
+            elif vlm_prov == "gemini":
+                merged["vlm"]["gemini_model"] = vlm_mod
+            else:
+                merged["ollama"]["vlm_model"] = vlm_mod
+        if "reasoning_effort" in vlm_sec and vlm_sec["reasoning_effort"] is not None:
+            veff = str(vlm_sec["reasoning_effort"]).strip().lower()
+            if veff not in ("none", "low", "medium", "high", "xhigh"):
+                raise ValueError("字段 'vlm.reasoning_effort' 仅支持 none | low | medium | high | xhigh。")
+            merged["vlm"]["reasoning_effort"] = veff
+        if "detail" in vlm_sec and vlm_sec["detail"] is not None:
+            vdet = str(vlm_sec["detail"]).strip().lower()
+            if vdet not in ("low", "auto", "high"):
+                raise ValueError("字段 'vlm.detail' 仅支持 low | auto | high。")
+            merged["vlm"]["detail"] = vdet
+        if "max_image_dim" in vlm_sec and vlm_sec["max_image_dim"] is not None:
+            merged["vlm"]["max_image_dim"] = vlm_sec["max_image_dim"]
+        if "timeout_s" in vlm_sec and vlm_sec["timeout_s"] is not None:
+            merged["vlm"]["timeout_s"] = vlm_sec["timeout_s"]
+
+    voice_sec = parsed.get("voice") or {}
+    if "voice_tier" in voice_sec:
+        vt = str(voice_sec["voice_tier"]).strip()
+        if vt not in ("cloud_realtime", "gemini_live", "hybrid_balanced", "local_offline"):
+            raise ValueError(
+                f"字段 'voice.voice_tier' 值 '{vt}' 无效（仅支持 cloud_realtime | gemini_live | hybrid_balanced | local_offline）。"
+            )
+        merged["voice_tier"] = vt
+    for str_k in (
+        "interaction_mode",
+        "realtime_model",
+        "realtime_voice",
+        "realtime_transport",
+        "realtime_transcribe_model",
+        "gemini_live_model",
+        "gemini_voice",
+        "local_tts_engine",
+        "proactive_mode",
+        "language",
+        "language_drift_policy",
+    ):
+        if str_k in voice_sec and voice_sec[str_k] is not None:
+            merged[str_k] = str(voice_sec[str_k]).strip()
+    for bool_k in ("full_duplex", "speak_on_text"):
+        if bool_k in voice_sec and voice_sec[bool_k] is not None:
+            if not isinstance(voice_sec[bool_k], bool):
+                raise ValueError(f"字段 'voice.{bool_k}' 必须为布尔值 true 或 false。")
+            merged[bool_k] = voice_sec[bool_k]
+    for num_k in (
+        "kokoro_speaker_id",
+        "tts_speed",
+        "tts_pitch_semitones",
+        "realtime_session_warn_usd",
+        "realtime_session_max_usd",
+    ):
+        if num_k in voice_sec and voice_sec[num_k] is not None:
+            merged[num_k] = voice_sec[num_k]
 
     rob_sec = parsed.get("robot") or {}
     merged["robot"]["backend"] = "lerobot-rollout"

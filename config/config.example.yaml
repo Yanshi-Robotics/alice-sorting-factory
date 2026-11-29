@@ -18,15 +18,15 @@ startup:
   auto_enter_on_pass: false
 
 ai:
-  # System 2 大脑厂商（Chatbot 多轮 ReAct 规划 + TOP/WRIST 双摄 VLM 视觉判断统一使用）
+  # System 2 文字对话与 ReAct 规划大脑（纯文字模式与 Debug 控制台使用）
   # 可选值: openai | deepseek | gemini | ollama
   provider: "openai"
 
-  # 对应厂商的模型名称：
+  # 对应厂商的对话模型名称：
   #   - openai:   "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-5.4"
   #   - deepseek: "deepseek-v4-pro" | "deepseek-flash"
   #   - gemini:   "gemini-3.8-flash"
-  #   - ollama:   "qwen3-vl:8b" (需本机 ollama serve 在线)
+  #   - ollama:   "qwen3:4b" (需本机 ollama serve 在线)
   model: "gpt-6.2-sol"
 
   # OpenAI 推理思考深度：gpt-6.2 系列最低支持 "low"；gpt-5.4 支持 "none"
@@ -34,6 +34,39 @@ ai:
   reasoning_effort: "low"
   vlm_timeout_s: 45.0
   ollama_base_url: "http://127.0.0.1:11434"
+
+vlm:
+  # TOP+WRIST 双摄视觉理解模型（完全独立于语音/对话模型，可自由混搭）
+  # 可选值: openai | gemini | deepseek | ollama
+  provider: "openai"
+  # 常用 VLM: gpt-6.2-astra | gpt-6.2-sol | gpt-5.4 | gemini-3.8-flash | deepseek-v4-pro | qwen3-vl:8b
+  model: "gpt-6.2-astra"
+  reasoning_effort: "low"           # none | low | medium | high（OpenAI 推理 VLM 适用）
+  max_image_dim: 768                # 384–1280（高分辨率减少三仓边界计数抖动）
+  detail: "high"                    # low | auto | high（TOP 俯视精度）
+  timeout_s: 45.0
+
+voice:
+  # 3D 交互与实时语音配置（独立于上方 vlm 段；可与不同厂商的 VLM 自由混搭）
+  interaction_mode: "voice"         # voice | text
+  voice_tier: "cloud_realtime"      # cloud_realtime | gemini_live | hybrid_balanced | local_offline
+  realtime_model: "gpt-realtime"    # gpt-realtime | gpt-realtime-mini
+  realtime_voice: "marin"           # marin | shimmer | coral | sage | ballad | alloy | verse | cedar
+  realtime_transport: "auto"        # auto | webrtc | ws_relay
+  realtime_transcribe_model: "gpt-4o-transcribe"
+  gemini_live_model: "gemini-3.8-live"
+  gemini_voice: "Kore"
+  local_tts_engine: "kokoro_v1_1"   # kokoro_v1_1 | matcha
+  kokoro_speaker_id: 57             # 57=zf_099 绯夜 | 44=zf_077 星澄 | 41=zf_074 清羽 | 12=zf_018 夜璃
+  tts_speed: 0.98
+  tts_pitch_semitones: 0.0
+  full_duplex: true
+  speak_on_text: false
+  proactive_mode: "gentle"          # off | gentle | lively
+  language: "zh-CN"                 # zh-CN | en-US | auto
+  language_drift_policy: "soft"     # soft | hard
+  realtime_session_warn_usd: 1.0
+  realtime_session_max_usd: 2.5
 
 robot:
   # SO-101 从臂串口设备路径（强烈推荐填 /dev/serial/by-id/* 固定物理路径，插拔不漂移）

@@ -511,8 +511,12 @@ def build_active_pipeline_summary(
 
     if settings.vlm.backend == "ollama":
         vision_vlm = {
+            "backend": "ollama",
             "provider": "Ollama VLM (本机)",
             "model": settings.ollama.vlm_model,
+            "detail": settings.vlm.detail,
+            "max_image_dim": settings.vlm.max_image_dim,
+            "reasoning_effort": "off",
             "location": ollama_loc,
             "location_label": ollama_loc_label,
             "billable": False,
@@ -520,8 +524,12 @@ def build_active_pipeline_summary(
         }
     elif settings.vlm.backend == "deepseek":
         vision_vlm = {
+            "backend": "deepseek",
             "provider": "DeepSeek Vision API",
             "model": settings.vlm.deepseek_model,
+            "detail": settings.vlm.detail,
+            "max_image_dim": settings.vlm.max_image_dim,
+            "reasoning_effort": "default",
             "location": "cloud",
             "location_label": "云端 API",
             "billable": True,
@@ -529,21 +537,29 @@ def build_active_pipeline_summary(
         }
     elif settings.vlm.backend == "gemini":
         vision_vlm = {
+            "backend": "gemini",
             "provider": "Gemini Vision API",
             "model": settings.vlm.gemini_model,
+            "detail": settings.vlm.detail,
+            "max_image_dim": settings.vlm.max_image_dim,
+            "reasoning_effort": "default",
             "location": "cloud",
             "location_label": "云端 API",
             "billable": True,
-            "cost_hint": "仅点击盘点时调用",
+            "cost_hint": "仅盘点时调用",
         }
     else:
         vision_vlm = {
+            "backend": "openai",
             "provider": "OpenAI Vision API",
             "model": settings.vlm.openai_model,
+            "detail": settings.vlm.detail,
+            "max_image_dim": settings.vlm.max_image_dim,
+            "reasoning_effort": settings.vlm.reasoning_effort,
             "location": "cloud",
             "location_label": "云端 API",
             "billable": True,
-            "cost_hint": "仅点击盘点时调用",
+            "cost_hint": "仅盘点时调用",
         }
 
     keys_ready = {

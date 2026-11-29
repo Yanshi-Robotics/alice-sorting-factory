@@ -3846,3 +3846,186 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ─── Course-Aligned EP17/EP26 Interactive Harness Diagrams (Dual Light & Dark Theme) ── */
+.eng-root[data-theme='light'] {
+  --hd-canvas-bg: #fbfbfa;
+  --hd-canvas-stroke: #cbd5e1;
+  --hd-card-bg: #ffffff;
+  --hd-pill-bg: #ffffff;
+  --hd-text-strong: #0f172a;
+  --hd-text-body: #1e293b;
+  --hd-text-muted: #475569;
+  --hd-text-subtle: #64748b;
+
+  --hd-indigo-bg: #eef2ff;
+  --hd-indigo-stroke: #6366f1;
+  --hd-indigo-title: #312e81;
+  --hd-indigo-pill: #4338ca;
+
+  --hd-teal-bg: #f0fdfa;
+  --hd-teal-stroke: #0f766e;
+  --hd-teal-title: #134e4a;
+  --hd-teal-pill: #0f766e;
+
+  --hd-amber-bg: #fffbeb;
+  --hd-amber-soft: #fef3c7;
+  --hd-amber-stroke: #d97706;
+  --hd-amber-title: #92400e;
+  --hd-amber-sub: #78350f;
+
+  --hd-orange-bg: #fff7ed;
+  --hd-orange-stroke: #c2410c;
+  --hd-orange-title: #7c2d12;
+  --hd-orange-pill: #c2410c;
+
+  --hd-slate-bg: #f8fafc;
+  --hd-slate-soft: #f1f5f9;
+  --hd-slate-stroke: #334155;
+  --hd-slate-border: #94a3b8;
+  --hd-slate-pill: #334155;
+
+  --hd-blue-bg: #eff6ff;
+  --hd-blue-stroke: #2563eb;
+  --hd-blue-title: #1d4ed8;
+
+  --hd-purple-bg: #f5f3ff;
+  --hd-purple-stroke: #7c3aed;
+  --hd-purple-title: #6d28d9;
+
+  --hd-green-bg: #f0fdf4;
+  --hd-green-soft: #dcfce7;
+  --hd-green-stroke: #15803d;
+  --hd-green-title: #15803d;
+
+  --hd-red-bg: #fef2f2;
+  --hd-red-stroke: #dc2626;
+  --hd-red-title: #b91c1c;
+
+  --hd-brown-bg: #fef7ee;
+  --hd-brown-soft: #fde68a;
+  --hd-brown-stroke: #92400e;
+  --hd-brown-title: #92400e;
+
+  --hd-pill-teal: #f0fdfa;
+  --hd-pill-amber: #fef3c7;
+  --hd-pill-blue: #eff6ff;
+}
+
+.eng-root[data-theme='dark'] {
+  --hd-canvas-bg: #0c131e;
+  --hd-canvas-stroke: #24354c;
+  --hd-card-bg: #131e2e;
+  --hd-pill-bg: #0f1826;
+  --hd-text-strong: #f1f5f9;
+  --hd-text-body: #dce6f2;
+  --hd-text-muted: #9eb2c9;
+  --hd-text-subtle: #7c93ad;
+
+  --hd-indigo-bg: rgba(99, 102, 241, 0.14);
+  --hd-indigo-stroke: #818cf8;
+  --hd-indigo-title: #c7d2fe;
+  --hd-indigo-pill: #4f46e5;
+
+  --hd-teal-bg: rgba(20, 184, 166, 0.13);
+  --hd-teal-stroke: #2dd4bf;
+  --hd-teal-title: #99f6e4;
+  --hd-teal-pill: #0f766e;
+
+  --hd-amber-bg: rgba(245, 158, 11, 0.12);
+  --hd-amber-soft: rgba(245, 158, 11, 0.22);
+  --hd-amber-stroke: #f59e0b;
+  --hd-amber-title: #fde68a;
+  --hd-amber-sub: #fcd34d;
+
+  --hd-orange-bg: rgba(234, 88, 12, 0.14);
+  --hd-orange-stroke: #fb923c;
+  --hd-orange-title: #fed7aa;
+  --hd-orange-pill: #c2410c;
+
+  --hd-slate-bg: rgba(100, 116, 139, 0.14);
+  --hd-slate-soft: rgba(30, 41, 59, 0.72);
+  --hd-slate-stroke: #64748b;
+  --hd-slate-border: #475569;
+  --hd-slate-pill: #334155;
+
+  --hd-blue-bg: rgba(59, 130, 246, 0.14);
+  --hd-blue-stroke: #60a5fa;
+  --hd-blue-title: #93c5fd;
+
+  --hd-purple-bg: rgba(139, 92, 246, 0.15);
+  --hd-purple-stroke: #a78bfa;
+  --hd-purple-title: #ddd6fe;
+
+  --hd-green-bg: rgba(34, 197, 94, 0.13);
+  --hd-green-soft: rgba(34, 197, 94, 0.24);
+  --hd-green-stroke: #4ade80;
+  --hd-green-title: #86efac;
+
+  --hd-red-bg: rgba(239, 68, 68, 0.15);
+  --hd-red-stroke: #f87171;
+  --hd-red-title: #fca5a5;
+
+  --hd-brown-bg: rgba(180, 83, 9, 0.16);
+  --hd-brown-soft: rgba(245, 158, 11, 0.24);
+  --hd-brown-stroke: #f59e0b;
+  --hd-brown-title: #fde68a;
+
+  --hd-pill-teal: #0f292a;
+  --hd-pill-amber: #2e220f;
+  --hd-pill-blue: #12243d;
+}
+
+.eng-flow-svg.course-arch {
+  width: 100%;
+  min-width: 820px;
+  height: auto;
+  aspect-ratio: 1040 / 748;
+  max-height: none;
+  display: block;
+}
+
+.eng-flow-svg.course-react {
+  width: 100%;
+  min-width: 820px;
+  height: auto;
+  aspect-ratio: 1040 / 790;
+  max-height: none;
+  display: block;
+}
+
+.eng-flow-svg.course-eng {
+  width: 100%;
+  min-width: 820px;
+  height: auto;
+  aspect-ratio: 1040 / 856;
+  max-height: none;
+  display: block;
+}
+
+.hd-svg text {
+  font-family: 'Inter', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+}
+
+.hd-svg .hd-mono {
+  font-family: ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.hd-clickable {
+  cursor: pointer;
+  transition: filter 130ms ease, opacity 130ms ease;
+}
+
+.hd-clickable:hover {
+  filter: drop-shadow(0 4px 10px rgba(15, 23, 42, 0.12));
+}
+
+.hd-clickable:focus-visible {
+  outline: none;
+  filter: drop-shadow(0 0 0 2px var(--accent));
+}
+
+.hd-clickable.live > rect:first-of-type {
+  stroke: #16a34a !important;
+  stroke-width: 3.2 !important;
+}

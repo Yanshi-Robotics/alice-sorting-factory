@@ -26,7 +26,7 @@ from factory_harness import (
 
 
 def test_version_and_canonical_english_instructions_locked() -> None:
-    assert __version__ == "1.3.1"
+    assert __version__ == "1.4.0"
     assert DEFAULT_VLA_MAX_DURATION_S == 20.0
     assert CANONICAL_SORT_INSTRUCTIONS == {
         "guoren": "Put the brown macadamia snack into the left box.",
@@ -54,8 +54,11 @@ def test_parse_sort_requests_and_estop_intents() -> None:
 def test_compact_prompt_compiler_and_single_purpose_tools() -> None:
     assert "赛博分拣工厂" in OPENING_GREETINGS["zh-CN"]
     assert "识别" in OPENING_GREETINGS["zh-CN"] and "分拣" in OPENING_GREETINGS["zh-CN"]
-    assert ASR_DOMAIN_PROMPTS["zh-CN"] == ""
-    assert ASR_DOMAIN_PROMPTS["en-US"] == ""
+    # Natural-sentence ASR prompt (contains "分拣", never a 4+-comma keyword list)
+    assert "分拣" in ASR_DOMAIN_PROMPTS["zh-CN"] and ASR_DOMAIN_PROMPTS["zh-CN"].count("、") < 4
+    assert "sort" in ASR_DOMAIN_PROMPTS["en-US"].lower()
+    assert is_asr_hallucination(ASR_DOMAIN_PROMPTS["zh-CN"]) is True
+    assert is_asr_hallucination("帮我分拣一下") is False
 
     compiler = PromptCompiler()
     bundle = compiler.compile(

@@ -140,7 +140,7 @@ class VlmInventoryService:
     ) -> tuple[StationInventorySnapshot, dict[str, Any]]:
         settings = self._settings_store.get()
         t0 = time.monotonic()
-        max_dim = min(int(settings.vlm.max_image_dim), 640)
+        max_dim = max(384, min(int(settings.vlm.max_image_dim), 1280))
 
         images: list[tuple[str, str]] = []
         if image_b64 is not None:
@@ -254,7 +254,13 @@ class VlmInventoryService:
         return inv, meta
 
     @staticmethod
-    def _build_multimodal_user_content(images: list[tuple[str, str]], *, detail: str | None = None) -> list[dict[str, Any]]:
+    def _build_multimodal_user_content(
+        images: list[tuple[str, str]],
+        *,
+        detail: str | None = None,
+        top_detail: str | None = None,
+        wrist_detail: str | None = None,
+    ) -> list[dict[str, Any]]:
         content: list[dict[str, Any]] = [
             {
                 "type": "text",
@@ -272,8 +278,9 @@ class VlmInventoryService:
             )
             content.append({"type": "text", "text": label})
             img_obj: dict[str, Any] = {"url": f"data:image/jpeg;base64,{b64}"}
-            if detail:
-                img_obj["detail"] = detail
+            role_detail = (top_detail if role == "top" else wrist_detail) or detail
+            if role_detail:
+                img_obj["detail"] = role_detail
             content.append({"type": "image_url", "image_url": img_obj})
         return content
 
@@ -286,6 +293,7 @@ class VlmInventoryService:
             raise VlmInspectError(str(exc), status_code=503) from exc
 
         is_reasoning = settings.vlm.openai_model.strip().lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+        top_detail = str(getattr(settings.vlm, "detail", "high") or "high")
         payload: dict[str, Any] = {
             "model": settings.vlm.openai_model,
             "response_format": {
@@ -300,13 +308,17 @@ class VlmInventoryService:
                 {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
-                    "content": self._build_multimodal_user_content(images, detail="auto"),
+                    "content": self._build_multimodal_user_content(
+                        images,
+                        top_detail=top_detail,
+                        wrist_detail="auto",
+                    ),
                 },
             ],
         }
-        vlm_effort = normalize_openai_reasoning_effort(settings.vlm.openai_model, "none") if is_reasoning else "default"
+        desired_effort = str(getattr(settings.vlm, "reasoning_effort", "") or settings.openai_reasoning_effort or "low")
+        vlm_effort = normalize_openai_reasoning_effort(settings.vlm.openai_model, desired_effort) if is_reasoning else "default"
         if is_reasoning:
-            # Lowest supported reasoning effort for fast dual-view vision (`low` on gpt-6*, `none` on gpt-5.4)
             payload["reasoning_effort"] = vlm_effort
         else:
             payload["temperature"] = 0.0
@@ -327,6 +339,7 @@ class VlmInventoryService:
                     "provider": "openai_vision",
                     "model": settings.vlm.openai_model,
                     "reasoning_effort": vlm_effort,
+                    "top_detail": top_detail,
                     "proxy": proxy or "direct",
                 }
             except VlmInspectError:

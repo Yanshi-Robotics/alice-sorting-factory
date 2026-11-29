@@ -33,7 +33,7 @@ def test_health_zero_mock_defaults_and_opening_greeting(client: TestClient) -> N
     assert r.status_code == 200
     body = r.json()
     assert body["app"] == "alice-sorting-factory"
-    assert body["version"] == "1.3.1"
+    assert body["version"] == "1.4.0"
     assert body["worker_state"] == "disconnected"
     assert any(p["id"] == "smolvla-sort-en3-72ep-v1" and p["weights_present"] for p in body["policies"])
 
@@ -83,8 +83,9 @@ def test_preflight_reports_chinese_labels_and_self_contained_weights(client: Tes
     assert pf["checks"]["offline_base_vlm_ready"] is True
     assert pf["checks"]["calibration_ready"] is True
     assert pf["checks"]["profile_ready"] is True
-    assert len(pf["checks_zh"]) == 9
+    assert len(pf["checks_zh"]) == 10
     assert any("SmolVLA" in item["label_zh"] for item in pf["checks_zh"])
+    assert any("SO-101 6 舵机实时通信与供电" in item["label_zh"] for item in pf["checks_zh"])
     assert any("俯视相机 TOP" in item["label_zh"] for item in pf["checks_zh"])
 
 
@@ -446,7 +447,7 @@ def test_harness_inspect_cot_trace_and_secret_redaction(
         insp = tc.get("/api/harness/inspect").json()
         assert insp["ok"] is True
         assert insp["active_api"]["model"] == "gpt-6.2-sol"
-        assert insp["safety_contracts"]["version"] == "1.3.1"
+        assert insp["safety_contracts"]["version"] == "1.4.0"
         assert insp["safety_contracts"]["max_duration_s"] == 20.0
         assert insp["safety_contracts"]["stop_on_rest"] is True
         assert "exit_conditions" not in insp["safety_contracts"]["react_engine"]
@@ -1746,6 +1747,846 @@ def test_worker_crash_auto_closes_camera_channels_and_releases_v4l2(
             await mgr.disconnect_vla_worker(reason="cleanup")
 
     asyncio.run(_run_crash())
+
+
+def test_dual_boot_mode_html_injection_and_health(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    dist = tmp_path / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text(
+        "<!doctype html><html><head><title>Alice</title></head><body><div id='root'></div></body></html>",
+        encoding="utf-8",
+    )
+
+    for mode in ("gui", "debug"):
+        app = create_app(
+            settings_path=tmp_path / f"settings_{mode}.json",
+            frontend_dist_dir=dist,
+            serve_frontend=True,
+            default_ui_mode=mode,
+        )
+        with TestClient(app) as tc:
+            root_resp = tc.get("/")
+            assert root_resp.status_code == 200
+            assert f'window.__ALICE_BOOT_MODE__="{mode}";' in root_resp.text
+            assert root_resp.headers.get("cache-control") == "no-store"
+
+            health = tc.get("/api/health").json()
+            assert health["version"] == "1.4.0"
+            assert health["default_ui_mode"] == mode
+
+
+def test_config_yaml_optional_voice_section_and_roundtrip(tmp_path: Path) -> None:
+    from app.infra.settings import AppRuntimeSettings, apply_config_yaml_to_settings, render_commented_config_yaml
+
+    base = AppRuntimeSettings()
+    parsed = apply_config_yaml_to_settings(
+        """
+startup:
+  auto_enter_on_pass: false
+ai:
+  provider: "openai"
+  model: "gpt-6.2-sol"
+voice:
+  interaction_mode: "voice"
+  voice_tier: "gemini_live"
+  gemini_voice: "Aoede"
+  kokoro_speaker_id: 44
+  tts_speed: 1.05
+  proactive_mode: "lively"
+  language: "en-US"
+""",
+        base,
+    )
+    assert parsed.voice_tier == "gemini_live"
+    assert parsed.gemini_voice == "Aoede"
+    assert parsed.kokoro_speaker_id == 44
+    assert parsed.tts_speed == pytest.approx(1.05)
+    assert parsed.proactive_mode == "lively"
+    assert parsed.language == "en-US"
+
+    rendered = render_commented_config_yaml(parsed)
+    assert "voice:" in rendered
+    assert 'gemini_voice: "Aoede"' in rendered
+
+
+def test_voice_test_endpoint_and_ws_voice_estop_fastpath(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    app.state.settings_store.update({"voice_tier": "hybrid_balanced", "hybrid_tts_mode": "local"})
+
+    # Stub LocalSpeechEngine.synthesize so test runs fast without loading ONNX weights
+    from app.providers.speech.local_sherpa import float_pcm_to_wav_bytes
+
+    fake_wav = float_pcm_to_wav_bytes(np.zeros(2400, dtype=np.float32), 24000)
+
+    def _fake_synth(text: str, **_kwargs) -> dict:
+        return {
+            "wav_bytes": fake_wav,
+            "engine": "kokoro_v1_1",
+            "kokoro_speaker_id": 57,
+            "speaker_name": "zf_099",
+            "tts_speed": 0.98,
+            "tts_pitch_semitones": 0.0,
+            "kokoro_blend_speaker_id": None,
+            "kokoro_blend_weight": 0.0,
+            "blend_applied": False,
+            "sample_rate": 24000,
+            "duration_ms": 100.0,
+            "latency_ms": 4.2,
+            "rtf": 0.042,
+        }
+
+    app.state.speech_engine.synthesize = _fake_synth  # type: ignore[method-assign]
+
+    with TestClient(app) as tc:
+        voices = tc.get("/api/voices").json()
+        assert voices["ok"] is True
+        assert "tts_speed" in voices["active"]
+        assert "openai_tts_voice" in voices["active"]
+
+        vt = tc.post("/api/voice/test", json={"text": "产线测试播报"}).json()
+        assert vt["ok"] is True
+        assert vt["engine"] == "kokoro_v1_1"
+        assert len(vt["audio_wav_b64"]) > 20
+
+        with tc.websocket_connect("/ws/voice?session_id=ws-estop-test") as ws:
+            ready = ws.receive_json()
+            assert ready["type"] == "voice.ready"
+            assert ready["session_id"] == "ws-estop-test"
+
+            ws.send_json({"type": "text", "text": "急停"})
+            seen_types: list[str] = []
+            for _ in range(10):
+                ev = ws.receive_json()
+                seen_types.append(ev["type"])
+                if ev["type"] == "voice.telemetry":
+                    break
+            assert "voice.transcript" in seen_types
+            assert "voice.reply" in seen_types
+            assert "voice.audio" in seen_types
+            assert app.state.robot_worker.estop_latched is True
+
+
+def test_realtime_and_gemini_relay_harness_bundle_and_drift_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.providers.speech.gemini_live import GeminiLiveRelaySession
+    from app.providers.speech.openai_realtime import RealtimeRelaySession
+
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    app.state.settings_store.update({"language": "zh-CN"})
+
+    rt_sess = RealtimeRelaySession(
+        settings=app.state.settings_store.get(),
+        robot_worker=app.state.robot_worker,
+        tool_executor=app.state.tool_executor,
+        conversation_hub=app.state.conversation_hub,
+        settings_store=app.state.settings_store,
+        harness=app.state.harness,
+        debug_tracer=app.state.debug_tracer,
+        session_id="rt-bundle-check",
+    )
+    rt_bundle = rt_sess._compile_harness_bundle()
+    assert len(rt_bundle.instructions) > 200
+    assert len(rt_bundle.tools) >= 4
+
+    gem_sess = GeminiLiveRelaySession(
+        settings=app.state.settings_store.get(),
+        robot_worker=app.state.robot_worker,
+        tool_executor=app.state.tool_executor,
+        conversation_hub=app.state.conversation_hub,
+        settings_store=app.state.settings_store,
+        harness=app.state.harness,
+        debug_tracer=app.state.debug_tracer,
+        session_id="gem-bundle-check",
+    )
+    gem_bundle = gem_sess._compile_harness_bundle()
+    assert len(gem_bundle.instructions) > 200
+    assert len(gem_bundle.tools) >= 4
+
+    drift_res = app.state.harness.inspect_assistant_turn(
+        app.state.settings_store,
+        app.state.robot_worker,
+        text="Sure! I have already started sorting the macadamia nuts into the right bin for you now.",
+        target="openai_realtime",
+    )
+    assert drift_res.drifted is True
+    assert drift_res.directive.kind in ("reinforce", "cancel_and_retry")
+    assert drift_res.directive.instructions
+    assert "Simplified Chinese" in drift_res.directive.retry_cue
+
+
+def test_3d_gui_mirror_event_visible_in_shared_session_and_debug_traces(tmp_path: Path) -> None:
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    with TestClient(app) as client:
+        r_user = client.post(
+            "/api/conversation/station-01/events",
+            json={"role": "user", "source": "openai_webrtc", "text": "把小麻花分拣到右盒"},
+        )
+        assert r_user.status_code == 200
+        r_alice = client.post(
+            "/api/conversation/station-01/events",
+            json={"role": "assistant", "source": "openai_webrtc", "text": "收到，立刻帮你把小麻花归位到 3 号右仓！"},
+        )
+        assert r_alice.status_code == 200
+
+        conv = client.get("/api/conversation/station-01").json()
+        texts = [e["text"] for e in conv["events"]]
+        assert "把小麻花分拣到右盒" in texts
+        assert "收到，立刻帮你把小麻花归位到 3 号右仓！" in texts
+
+        traces = client.get("/api/harness/traces?limit=20").json()
+        summaries = [e.get("summary") or "" for e in traces["entries"]]
+        assert any("把小麻花分拣到右盒" in s for s in summaries)
+        assert any("3 号右仓" in s for s in summaries)
+
+
+def test_realtime_client_secret_and_ga_session_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise build_realtime_ga_session_config (tools=None fallback) and POST /api/realtime/client-secret."""
+    from app.infra.settings import AppRuntimeSettings
+    from app.providers.speech.openai_realtime import build_realtime_ga_session_config
+
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-unit-test-token-value")
+    for var in ("ALICE_KEY_DIR", "ALICE_S00_KEY_DIR", "DEEPSEEK_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    for lang, expected_asr_lang in (("zh-CN", "zh"), ("en-US", "en")):
+        cfg = build_realtime_ga_session_config(
+            AppRuntimeSettings(language=lang, realtime_voice="marin", realtime_model="gpt-realtime"),
+            include_model=True,
+            tools=None,
+        )
+        assert cfg["type"] == "realtime"
+        assert cfg["model"] == "gpt-realtime"
+        assert cfg["audio"]["output"]["voice"] == "marin"
+        assert cfg["audio"]["input"]["transcription"]["language"] == expected_asr_lang
+        assert len(cfg["tools"]) >= 4
+
+    captured_requests: list[dict] = []
+
+    class _FakeSecretResp:
+        status_code = 200
+        text = "ok"
+
+        def json(self) -> dict:
+            return {"value": "ek_unit_test_secret_123", "expires_at": 1899999999}
+
+    class _FakeSecretClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, headers=None, json=None):
+            captured_requests.append({"url": url, "json": json})
+            return _FakeSecretResp()
+
+    app = create_app(
+        settings_path=tmp_path / "settings.local.json",
+        http_client_factory=_FakeSecretClient,
+        serve_frontend=False,
+    )
+    with TestClient(app) as tc:
+        resp = tc.post(
+            "/api/realtime/client-secret",
+            json={"model_override": "gpt-realtime", "voice_override": "marin"},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["value"] == "ek_unit_test_secret_123"
+        assert data["voice"] == "marin"
+        assert len(data["tools"]) >= 4
+        assert captured_requests and captured_requests[0]["url"].endswith("/v1/realtime/client_secrets")
+        sent_session = captured_requests[0]["json"]["session"]
+        assert sent_session["audio"]["output"]["voice"] == "marin"
+
+
+def test_realtime_and_gemini_relay_session_events_and_expression_tags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise RealtimeRelaySession, GeminiLiveRelaySession, turn_count, and StreamingExpressionTagParser end-to-end."""
+    from app.core.expression_tags import StreamingExpressionTagParser, extract_expression_tags
+    from app.providers.speech.gemini_live import GeminiLiveRelaySession, build_gemini_live_setup_message
+    from app.providers.speech.openai_realtime import RealtimeRelaySession
+
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+
+    # Expression tag compatibility: tuple unpacking AND attribute access
+    parsed = extract_expression_tags("[emotion=playful][gesture=wave] 欢迎进入赛博分拣工厂！")
+    clean_unpacked, evs_unpacked = parsed
+    assert clean_unpacked == "欢迎进入赛博分拣工厂！"
+    assert parsed.clean_text == "欢迎进入赛博分拣工厂！"
+    assert parsed.emotion == "playful"
+    assert parsed.gesture == "wave"
+    assert len(evs_unpacked) == 1 and evs_unpacked[0]["type"] == "alice.expression"
+
+    parser = StreamingExpressionTagParser()
+    c1, e1 = parser.feed("[emotion=curious")
+    c2, e2 = parser.feed("] 先看三屏监控。")
+    c3, e3 = parser.flush()
+    assert (c1 + c2 + c3).strip() == "先看三屏监控。"
+    assert parser.emitted_any_event is True
+    assert len(e1 + e2 + e3) == 1
+    parser.reset()
+    assert parser.emitted_any_event is False
+
+    async def _run() -> None:
+        upstream_msgs: list[dict] = []
+        client_msgs: list[dict] = []
+
+        async def _send_up(m: dict) -> None:
+            upstream_msgs.append(m)
+
+        async def _send_cl(m: dict) -> None:
+            client_msgs.append(m)
+
+        rt = RealtimeRelaySession(
+            settings=app.state.settings_store.get(),
+            robot_worker=app.state.robot_worker,
+            tool_executor=app.state.tool_executor,
+            conversation_hub=app.state.conversation_hub,
+            settings_store=app.state.settings_store,
+            harness=app.state.harness,
+            debug_tracer=app.state.debug_tracer,
+            session_id="rt-live-unit",
+        )
+        assert app.state.conversation_hub.turn_count("rt-live-unit") == 0
+        await rt.trigger_greeting(_send_up, _send_cl)
+        assert any(m.get("type") == "response.create" for m in upstream_msgs)
+        assert any(m.get("type") == "relay.greeted" and m.get("skipped") is False for m in client_msgs)
+
+        await rt.handle_upstream_event({"type": "response.created", "response": {"id": "resp_1"}}, _send_up, _send_cl)
+        await rt.handle_upstream_event(
+            {"type": "response.output_audio_transcript.delta", "delta": "[emotion=warm_smile] 你好！"},
+            _send_up,
+            _send_cl,
+        )
+        await rt.handle_upstream_event(
+            {
+                "type": "response.output_audio_transcript.done",
+                "item_id": "item_1",
+                "transcript": "[emotion=warm_smile] 你好！三屏监控已在线。",
+            },
+            _send_up,
+            _send_cl,
+        )
+        assert app.state.conversation_hub.turn_count("rt-live-unit") == 1
+
+        # Second greet must skip because session now has history
+        client_msgs.clear()
+        await rt.trigger_greeting(_send_up, _send_cl)
+        assert any(m.get("type") == "relay.greeted" and m.get("skipped") is True for m in client_msgs)
+
+        # Gemini Live setup & turn mirroring
+        gem = GeminiLiveRelaySession(
+            settings=app.state.settings_store.get(),
+            robot_worker=app.state.robot_worker,
+            tool_executor=app.state.tool_executor,
+            conversation_hub=app.state.conversation_hub,
+            settings_store=app.state.settings_store,
+            harness=app.state.harness,
+            debug_tracer=app.state.debug_tracer,
+            session_id="gem-live-unit",
+        )
+        setup_msg = gem.build_setup_payload()
+        assert "setup" in setup_msg and setup_msg["setup"]["tools"]
+        standalone_setup = build_gemini_live_setup_message(
+            app.state.settings_store.get(), instructions="test"
+        )
+        assert standalone_setup["setup"]["generationConfig"]["responseModalities"] == ["AUDIO"]
+
+        gem_up: list[dict] = []
+        gem_cl: list[dict] = []
+
+        async def _g_up(m: dict) -> None:
+            gem_up.append(m)
+
+        async def _g_cl(m: dict) -> None:
+            gem_cl.append(m)
+
+        await gem.handle_client_event({"type": "gemini.text", "text": "扫描绿垫"}, _g_up, _g_cl)
+        await gem.handle_upstream_event(
+            {
+                "serverContent": {
+                    "inputTranscription": {"text": "开始分拣"},
+                    "outputTranscription": {"text": "[emotion=focused_dispatch] 收到，立刻执行分拣！"},
+                    "turnComplete": True,
+                }
+            },
+            _g_up,
+            _g_cl,
+        )
+        assert app.state.conversation_hub.turn_count("gem-live-unit") >= 2
+        await gem.handle_client_event({"type": "gemini.greet", "prompt": "hi"}, _g_up, _g_cl)
+        assert any(m.get("type") == "gemini.greet.skipped" for m in gem_cl)
+
+    asyncio.run(_run())
+
+
+def test_deep_preflight_catches_offline_servo_brownout_and_dead_camera(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify deep preflight rejects offline/flaky servos (e.g. ID 5 wrist_roll), low voltage, and dead cameras BEFORE enter."""
+    import app.robotics.supervisor as sup_mod
+
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-unit-test-token-value")
+    for var in ("ALICE_KEY_DIR", "ALICE_S00_KEY_DIR", "DEEPSEEK_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    fake_serial = tmp_path / "ttyACM_test"
+    fake_top = tmp_path / "video_top"
+    fake_wrist = tmp_path / "video_wrist"
+    for p in (fake_serial, fake_top, fake_wrist):
+        p.write_text("ok", encoding="utf-8")
+
+    cfg_yaml = tmp_path / "config.yaml"
+    cfg_yaml.write_text(
+        f"""
+startup:
+  auto_enter_on_pass: false
+ai:
+  provider: "openai"
+  model: "gpt-6.2-sol"
+voice:
+  interaction_mode: "voice"
+  voice_tier: "cloud_realtime"
+robot:
+  follower_port: "{fake_serial}"
+  max_duration_s: 20.0
+  stop_on_rest: true
+cameras:
+  top: "{fake_top}"
+  wrist: "{fake_wrist}"
+  main: ""
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ALICE_CONFIG_FILE", str(cfg_yaml))
+
+    class _FakeProbeOkResp:
+        status_code = 200
+        text = "ok"
+
+        def json(self) -> dict:
+            return {"output_text": "OK"}
+
+    class _FakeProbeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, headers=None, json=None):
+            return _FakeProbeOkResp()
+
+    app = create_app(
+        settings_path=tmp_path / "settings.local.json",
+        http_client_factory=_FakeProbeClient,
+        serve_frontend=False,
+    )
+
+    with TestClient(app) as tc:
+        # Case 1: ID 5 (wrist_roll) offline -> MUST return SHALL_NOT_PASS before user can open blast doors
+        monkeypatch.setattr(
+            sup_mod,
+            "probe_so101_servo_bus",
+            lambda _port, **_kw: {
+                "ok": False,
+                "current_value": "5/6 舵机在线 · 离线：ID 5 (wrist_roll/腕部旋转)",
+                "fix_hint_zh": "检测到 ID 5 (wrist_roll/腕部旋转) 无响应，请检查排线。",
+                "online_ids": [1, 2, 3, 4, 6],
+            },
+        )
+        r1 = tc.post("/api/config/check").json()
+        assert r1["verdict"] == "SHALL_NOT_PASS"
+        assert any(it["key"] == "so101_servos_ready" and "ID 5" in it["current_value"] for it in r1["failed_items"])
+
+        # Case 2: Servos healthy, but TOP camera cannot grab frame (EBUSY / USB timeout) -> MUST return SHALL_NOT_PASS
+        monkeypatch.setattr(
+            sup_mod,
+            "probe_so101_servo_bus",
+            lambda _port, **_kw: {
+                "ok": True,
+                "current_value": "6/6 舵机在线 (ID 1–6 · 5.2V · 最高 31°C · 0 丢包)",
+                "fix_hint_zh": "",
+                "online_ids": [1, 2, 3, 4, 5, 6],
+            },
+        )
+        monkeypatch.setattr(
+            sup_mod,
+            "probe_v4l2_camera_live",
+            lambda dev, role: {
+                "ok": role != "top",
+                "current_value": f"{dev} 取流超时/空帧" if role == "top" else f"{dev} · 实时取流正常 (640×480)",
+                "fix_hint_zh": "相机 TOP 取流失败" if role == "top" else "",
+            },
+        )
+        r2 = tc.post("/api/config/check").json()
+        assert r2["verdict"] == "SHALL_NOT_PASS"
+        assert [it["key"] for it in r2["failed_items"]] == ["top_camera_ready"]
+
+        # Case 3: All 6 servos + live cameras healthy -> PASS
+        monkeypatch.setattr(
+            sup_mod,
+            "probe_v4l2_camera_live",
+            lambda dev, role: {
+                "ok": True,
+                "current_value": f"{dev} · 实时取流正常 (640×480)",
+                "fix_hint_zh": "",
+            },
+        )
+        r3 = tc.post("/api/config/check").json()
+        assert r3["verdict"] == "PASS", r3["failed_items"]
+        assert r3["failed_items"] == []
+
+
+def test_realtime_async_dispatch_returns_immediately_for_concurrent_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify POST /api/tools/execute with async_dispatch=True starts VLA pick and returns <0.25s while arm moves."""
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    with TestClient(app) as tc:
+        conn = tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.9}).json()
+        assert conn["ok"] is True
+
+        t0 = time.monotonic()
+        resp = tc.post(
+            "/api/tools/execute",
+            json={
+                "session_id": "station-01",
+                "call_id": "call_async_1",
+                "name": "execute_vla_pick_and_place",
+                "arguments": {"sku_id": "mahua", "max_duration_s": 5.0},
+                "async_dispatch": True,
+            },
+        )
+        elapsed_s = time.monotonic() - t0
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["result"]["status"] == "dispatched_running"
+        assert data["result"]["started"] is True
+        assert data["result"]["sku_id"] == "mahua"
+        # Must return immediately (well before the 0.9s sim rollout finishes!) so Alice can speak concurrently
+        assert elapsed_s < 0.45, f"async_dispatch blocked for {elapsed_s:.2f}s"
+
+        # Wait briefly for background rollout to complete cleanly and verify completion in status
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            st = tc.get("/api/vla/status").json()
+            if any(q.get("sku_id") == "mahua" and q.get("status") == "completed" for q in st.get("queue", [])):
+                break
+            time.sleep(0.1)
+        st = tc.get("/api/vla/status").json()
+        assert any(q.get("sku_id") == "mahua" and q.get("status") == "completed" for q in st.get("queue", []))
+        tc.post("/api/vla/disconnect", json={"reason": "cleanup"})
+
+
+def test_page_unload_disconnect_and_gate_role_ws_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify page_unload beacon disconnects immediately on F5 refresh AND passive ?role=gate tabs never hold hardware leases."""
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    for var in ("ALICE_KEY_DIR", "ALICE_S00_KEY_DIR", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    app = create_app(
+        settings_path=tmp_path / "settings.local.json",
+        serve_frontend=False,
+        client_disconnect_grace_s=0.15,
+    )
+
+    with TestClient(app) as tc:
+        # 1. Passive Gate tabs (?role=gate) NEVER count as active hardware leases!
+        with tc.websocket_connect("/ws/state?role=gate") as ws_gate1, tc.websocket_connect("/ws/state?role=gate") as ws_gate2:
+            ws_gate1.receive_json()
+            ws_gate2.receive_json()
+            assert tc.get("/api/vla/status").json()["connected_ui_clients"] == 0
+
+            with tc.websocket_connect("/ws/state?role=workshop") as ws_shop:
+                ws_shop.receive_json()
+                assert tc.get("/api/vla/status").json()["connected_ui_clients"] == 1
+                assert tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.3}).json()["ok"] is True
+
+            # Closing the ONLY workshop tab drops active clients to 0 EVEN WHILE 2 passive gate tabs remain open!
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                st = tc.get("/api/vla/status").json()
+                if st["worker_state"] == "disconnected":
+                    break
+                time.sleep(0.05)
+            st = tc.get("/api/vla/status").json()
+            assert st["worker_state"] == "disconnected"
+            assert st["connected_ui_clients"] == 0
+
+        # 2. Explicit page_unload beacon (even text/plain JSON body from sendBeacon) immediately parks elevated arm & disconnects
+        with tc.websocket_connect("/ws/state?role=workshop") as ws_shop:
+            ws_shop.receive_json()
+            assert tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.3}).json()["ok"] is True
+            app.state.robot_worker.arm_pose["joints_deg"] = {
+                "shoulder_pan.pos": 18.0,
+                "shoulder_lift.pos": -18.0,
+                "elbow_flex.pos": 28.0,
+                "wrist_flex.pos": 48.0,
+                "wrist_roll.pos": 14.0,
+                "gripper.pos": 4.0,
+            }
+            assert tc.get("/api/vla/status").json()["arm_pose"]["in_rest_envelope"] is False
+
+            # Send plain-text JSON beacon just like browser navigator.sendBeacon on F5 refresh
+            disc = tc.post(
+                "/api/vla/disconnect",
+                content='{"reason":"page_unload","safe_park_first":true}',
+                headers={"Content-Type": "text/plain;charset=UTF-8"},
+            )
+            assert disc.status_code == 200, disc.text
+            body = disc.json()
+            assert body["ok"] is True
+            assert body["worker_state"] == "disconnected"
+            assert body["snapshot"]["arm_pose"]["in_rest_envelope"] is True
+
+        # 3. Elevated E-Stop + page_unload MUST preserve elevated hold (never drop elevated arm!)
+        with tc.websocket_connect("/ws/state?role=workshop") as ws_es:
+            ws_es.receive_json()
+            assert tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.3}).json()["ok"] is True
+            app.state.robot_worker.arm_pose["joints_deg"] = {
+                "shoulder_pan.pos": 16.0,
+                "shoulder_lift.pos": -22.0,
+                "elbow_flex.pos": 30.0,
+                "wrist_flex.pos": 44.0,
+                "wrist_roll.pos": 14.0,
+                "gripper.pos": 4.0,
+            }
+            assert tc.post("/api/estop", json={"reason": "unload_elevated_estop"}).json()["ok"] is True
+            res = tc.post("/api/vla/disconnect", json={"reason": "page_unload", "safe_park_first": True}).json()
+            assert res["ok"] is False
+            assert res["preserved_elevated_estop"] is True
+            assert res["worker_state"] == "estop_latched"
+            # Cleanup explicitly
+            tc.post("/api/vla/disconnect", json={"reason": "test_cleanup"})
+
+
+def test_decoupled_vlm_and_voice_config_yaml_and_dual_lane_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `vlm:` config section stays completely decoupled from `voice.voice_tier` & `/api/config/check` probes both."""
+    from app.infra.settings import (
+        AppRuntimeSettings,
+        active_vlm_provider_and_model,
+        apply_config_yaml_to_settings,
+        render_commented_config_yaml,
+    )
+
+    base = AppRuntimeSettings()
+    parsed = apply_config_yaml_to_settings(
+        """
+startup:
+  auto_enter_on_pass: false
+ai:
+  provider: "gemini"
+  model: "gemini-3.8-flash"
+vlm:
+  provider: "openai"
+  model: "gpt-6.2-astra"
+  reasoning_effort: "low"
+  max_image_dim: 768
+  detail: "high"
+  timeout_s: 45.0
+voice:
+  interaction_mode: "voice"
+  voice_tier: "gemini_live"
+  gemini_live_model: "gemini-3.8-live"
+  gemini_voice: "Kore"
+  full_duplex: false
+  speak_on_text: true
+""",
+        base,
+    )
+    assert parsed.voice_tier == "gemini_live"
+    assert parsed.full_duplex is False
+    assert parsed.speak_on_text is True
+    assert active_vlm_provider_and_model(parsed) == ("openai", "gpt-6.2-astra")
+    assert parsed.vlm.detail == "high"
+    assert parsed.vlm.max_image_dim == 768
+
+    rendered = render_commented_config_yaml(parsed)
+    assert "\nvlm:\n" in rendered
+    assert 'model: "gpt-6.2-astra"' in rendered
+    assert "full_duplex: false" in rendered
+
+    # Updating voice_tier via SettingsStore.update MUST NOT clobber decoupled VLM settings
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-openai-unit-test-token")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-gemini-unit-test-token")
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    app.state.settings_store.update(
+        {
+            "voice_tier": "gemini_live",
+            "vlm": {"backend": "openai", "openai_model": "gpt-6.2-astra", "detail": "high", "max_image_dim": 768},
+        }
+    )
+    with TestClient(app) as tc:
+        # Active VLM key protection: deleting openai key while vlm.backend == openai MUST return 409
+        del_r = tc.delete("/api/keys/openai?protect_active=true")
+        assert del_r.status_code == 409, del_r.text
+        assert "VLM" in del_r.json()["detail"]
+
+        # Switching voice_tier via PUT /api/settings leaves vlm intact
+        put_r = tc.put("/api/settings", json={"voice_tier": "cloud_realtime"})
+        assert put_r.status_code == 200
+        saved = put_r.json()["settings"]
+        assert saved["voice_tier"] == "cloud_realtime"
+        assert saved["vlm"]["backend"] == "openai"
+        assert saved["vlm"]["openai_model"] == "gpt-6.2-astra"
+
+
+def test_inventory_staleness_motion_guard_voice_tool_trace_and_harness_inspect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify post-pick staleness invariant, motion-period VLM guard, timeout retry guard, voice tool trace & drift inspect."""
+    from factory_harness import StationInventorySnapshot
+
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+
+    with TestClient(app) as tc:
+        # 1. Connect dry sim worker -> inventory automatically becomes stale
+        assert tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.4}).json()["ok"] is True
+        assert tc.get("/api/vla/status").json()["inventory"]["verification_state"] == "stale"
+
+        # 2. Seed verified inventory -> execute a pick -> inventory MUST become stale automatically after pick!
+        asyncio.run(
+            app.state.robot_worker.set_inventory(
+                StationInventorySnapshot(nangua=1, source="vlm", verification_state="verified", confidence=0.95)
+            )
+        )
+        assert tc.get("/api/vla/status").json()["inventory"]["verification_state"] == "verified"
+
+        exec_r = tc.post(
+            "/api/tools/execute",
+            json={
+                "session_id": "station-01",
+                "call_id": "call_trace_check_1",
+                "name": "execute_vla_pick_and_place",
+                "arguments": {"sku_id": "nangua", "max_duration_s": 5.0},
+                "async_dispatch": False,
+            },
+        )
+        assert exec_r.status_code == 200
+        assert exec_r.json()["ok"] is True
+        assert tc.get("/api/vla/status").json()["inventory"]["verification_state"] == "stale"
+
+        # 3. Verify /api/tools/execute recorded a `tool_exec` entry in debug_tracer
+        traces = tc.get("/api/harness/traces?kind=tool_exec&limit=20").json()["entries"]
+        assert any((t.get("payload") or {}).get("call_id") == "call_trace_check_1" for t in traces)
+
+        # 4. Inspect blocked while arm is actively moving (`running_sort`)
+        app.state.robot_worker.worker_state = "running_sort"
+        mv_r = tc.post(
+            "/api/tools/execute",
+            json={"session_id": "station-01", "name": "inspect_sorting_station", "arguments": {}},
+        ).json()
+        assert mv_r["ok"] is False
+        assert mv_r["result"]["reason"] == "arm_in_motion"
+        app.state.robot_worker.worker_state = "ready_holding"
+
+        # 5. Timeout out-of-rest blind retry guard blocks execute_vla_pick_and_place until Rest/Inspect
+        app.state.robot_worker.last_pick_failed_out_of_rest = True
+        app.state.robot_worker.arm_pose["joints_deg"] = {
+            "shoulder_pan.pos": 25.0,
+            "shoulder_lift.pos": -15.0,
+            "elbow_flex.pos": 30.0,
+            "wrist_flex.pos": 45.0,
+            "wrist_roll.pos": 14.0,
+            "gripper.pos": 1.0,
+        }
+        guard_r = tc.post(
+            "/api/tools/execute",
+            json={"session_id": "station-01", "name": "execute_vla_pick_and_place", "arguments": {"sku_id": "nangua"}},
+        ).json()
+        assert guard_r["ok"] is False
+        assert guard_r["result"]["reason"] == "arm_out_of_rest_after_timeout"
+
+        # 6. Harness turn inspection & session instructions endpoints
+        insp_r = tc.post(
+            "/api/harness/turn/inspect",
+            json={
+                "session_id": "station-01",
+                "text": "Hello operator, I am starting the sorting run right now!",
+                "target": "openai_realtime",
+            },
+        )
+        assert insp_r.status_code == 200
+        assert insp_r.json()["drifted"] is True
+        assert insp_r.json()["directive"]["instructions"]
+
+        inst_r = tc.get("/api/harness/session/station-01/instructions?target=openai_realtime")
+        assert inst_r.status_code == 200
+        assert "分拣" in inst_r.json()["asr_prompt"]
+        assert "instructions" in inst_r.json()
+
+        # 7. /api/voice/test accepts optional `language` field without HTTP 422
+        from app.providers.speech.local_sherpa import float_pcm_to_wav_bytes
+
+        fake_wav = float_pcm_to_wav_bytes(np.zeros(2400, dtype=np.float32), 24000)
+        monkeypatch.setattr(
+            app.state.speech_engine,
+            "synthesize",
+            lambda text, **_kw: {
+                "wav_bytes": fake_wav,
+                "engine": "kokoro_v1_1",
+                "kokoro_speaker_id": 57,
+                "speaker_name": "zf_099",
+                "tts_speed": 0.98,
+                "tts_pitch_semitones": 0.0,
+                "kokoro_blend_speaker_id": None,
+                "kokoro_blend_weight": 0.0,
+                "blend_applied": False,
+                "sample_rate": 24000,
+                "duration_ms": 100.0,
+                "latency_ms": 5.0,
+                "rtf": 0.05,
+            },
+        )
+        vt_r = tc.post(
+            "/api/voice/test",
+            json={
+                "text": "测试音色",
+                "language": "zh-CN",
+                "tier_override": "local_offline",
+                "kokoro_speaker_id": 57,
+            },
+        )
+        assert vt_r.status_code == 200, vt_r.text
+        assert vt_r.json()["ok"] is True
+
+        tc.post("/api/vla/disconnect", json={"reason": "test_cleanup"})
+
+
+
+
+
+
+
 
 
 

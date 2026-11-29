@@ -1,0 +1,39 @@
+{
+  "asset": "alice-wasteland-v1.vrm",
+  "version": "1.4.0",
+  "character_identity": "Alice Style 2 (Honey-Caramel High Ponytail, derived from Alice-Snack-Bar)",
+  "uniform": "Wasteland Utility Workwear (charcoal ribbed henley, cropped olive-khaki canvas work jacket with shoulder/elbow pads and rolled 3/4 sleeves, saddle-brown leather cross-body harness & tool belt, charcoal-khaki cargo work trousers, grounded dark-leather laced combat boots)",
+  "pipeline_track": "Track B (VRM 1.0 Native VRoid Quad Base + Blender 5.2.1 Procedural Pure-Quad Uniform & MToon 1.0)",
+  "base_topology": {
+    "source": "VRM1_Constraint_Twist_Sample.vrm",
+    "author": "pixiv Inc.",
+    "license": "VRM Public License 1.0",
+    "commercial_usage": "corporation",
+    "allow_redistribution": true,
+    "modification": "allowModificationRedistribution"
+  },
+  "pure_quad_accessories": [
+    "velvet_gold_ponytail_cuff_clean.glb (re-tinted leather + aged brass)",
+    "star_wing_barrette_clean.glb (re-tinted antique brass + pearl)",
+    "brass_name_badge_clean.glb (engraved ALICE chest badge)"
+  ],
+  "build_script": "scripts/assets/build_alice_wasteland_v1.py",
+  "vrma_suite_script": "scripts/assets/build_factory_vrma_suite.py",
+  "vrma_verifier": "scripts/assets/verify_vrma_suite.mjs",
+  "vrma_clips": [
+    "factory_idle",
+    "factory_listen_lean",
+    "factory_wave",
+    "factory_dispatch",
+    "factory_point_monitors",
+    "factory_celebrate",
+    "factory_think",
+    "factory_heart",
+    "factory_shrug",
+    "factory_gate_block",
+    "factory_gate_welcome"
+  ],
+  "audits": {
+    "audit_vrm": "PASS (0 issues, 0 warnings, 52,683 tris, 100% MToon 1.0, 58 native face shape keys, 30 finger bones, 148/148 eye bones, combat boots minZ=0.00000 m)"
+  }
+}

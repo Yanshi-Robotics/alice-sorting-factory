@@ -129,6 +129,14 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
         return {**pose, "_expression": ("curious", "scan_console")}
 
     async def handle_inspect_station(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+        if getattr(supervisor, "worker_state", "") in ("running_sort", "returning_rest"):
+            return {
+                "ok": False,
+                "reason": "arm_in_motion",
+                "worker_state": supervisor.worker_state,
+                "message": "机械臂正在运动中，画面会被机械臂遮挡或模糊；请等待当前动作结束并回 Rest 后再扫描盘点。",
+                "_expression": ("alert_warning", "scan_console"),
+            }
         pose = supervisor.get_arm_pose_status()
         occlusion_warning = (
             None
@@ -166,6 +174,29 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
         if max_dur is None:
             max_dur = args.get("slice_timeout_s")
         reason = str(args.get("reason") or f"{ctx.source}_pick")
+        pose = supervisor.get_arm_pose_status() if hasattr(supervisor, "get_arm_pose_status") else {}
+        if getattr(supervisor, "last_pick_failed_out_of_rest", False) and not pose.get("in_rest_envelope", True):
+            return {
+                "ok": False,
+                "sku_id": sku_id,
+                "reason": "arm_out_of_rest_after_timeout",
+                "in_rest_envelope": False,
+                "max_rest_delta_deg": pose.get("max_rest_delta_deg"),
+                "message": (
+                    "上一次抓取未能顺利完成且机械臂仍偏离 Rest 安全包络，禁止盲目连续重试。"
+                    "请先调用 return_arm_to_rest 安全归位，再用 inspect_sorting_station 复检绿垫后再决定是否继续。"
+                ),
+                "_expression": ("alert_warning", "scan_console"),
+            }
+        if ctx.async_dispatch and hasattr(supervisor, "dispatch_vla_pick_async"):
+            res = await supervisor.dispatch_vla_pick_async(
+                sku_id,
+                max_duration_s=float(max_dur) if max_dur is not None else None,
+                reason=reason,
+            )
+            if res.get("ok"):
+                return {**res, "_expression": ("focused_dispatch", "dispatch_command")}
+            return {**res, "_expression": ("alert_warning", "scan_console")}
         res = await supervisor.execute_single_vla_pick(
             sku_id,
             max_duration_s=float(max_dur) if max_dur is not None else None,
@@ -177,6 +208,11 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
 
     async def handle_return_to_rest(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
         reason = str(args.get("reason") or f"{ctx.source}_return_to_rest")
+        if ctx.async_dispatch and hasattr(supervisor, "dispatch_return_to_rest_async"):
+            res = await supervisor.dispatch_return_to_rest_async(reason=reason)
+            if res.get("ok"):
+                return {**res, "_expression": ("focused_dispatch", "nod")}
+            return {**res, "_expression": ("alert_warning", "scan_console")}
         res = await supervisor.trigger_return_to_rest(reason=reason)
         if res.get("ok"):
             return {**res, "_expression": ("focused_dispatch", "nod")}

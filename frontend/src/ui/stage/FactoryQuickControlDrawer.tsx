@@ -1,0 +1,189 @@
+import {
+  SKU_META,
+  type ChatBubble,
+  type SkuSlotId,
+  type StationSnapshot,
+} from '../../types/factory'
+
+const JOINT_ORDER: Array<{ key: string; label: string }> = [
+  { key: 'shoulder_pan.pos', label: 'PAN' },
+  { key: 'shoulder_lift.pos', label: 'LIFT' },
+  { key: 'elbow_flex.pos', label: 'ELBOW' },
+  { key: 'wrist_flex.pos', label: 'W_FLEX' },
+  { key: 'wrist_roll.pos', label: 'W_ROLL' },
+  { key: 'gripper.pos', label: 'GRIP' },
+]
+
+export interface FactoryQuickControlDrawerProps {
+  open: boolean
+  snapshot: StationSnapshot
+  messages: ChatBubble[]
+  busyAction: string | null
+  statusNotice: string | null
+  hardwareConnected: boolean
+  onClose: () => void
+  onSortSku: (sku: SkuSlotId) => void
+  onAutoSort: () => void
+  onVlmInspect: () => void
+  onPauseHold: () => void
+  onReturnRest: () => void
+  onDisconnectToGate: () => void
+}
+
+export function FactoryQuickControlDrawer({
+  open,
+  snapshot,
+  messages,
+  busyAction,
+  statusNotice,
+  hardwareConnected,
+  onClose,
+  onSortSku,
+  onAutoSort,
+  onVlmInspect,
+  onPauseHold,
+  onReturnRest,
+  onDisconnectToGate,
+}: FactoryQuickControlDrawerProps) {
+  if (!open) return null
+  const disabledOps = busyAction !== null || snapshot.estop_latched || !hardwareConnected
+
+  return (
+    <aside className="dispatch-drawer" aria-label="车间直控与遥测抽屉">
+      <div className="drawer-title-row">
+        <strong>🎛 车间零延迟直控与遥测</strong>
+        <button type="button" className="mini-toggle-btn" onClick={onClose}>
+          收起
+        </button>
+      </div>
+
+      {/* Zero-LLM Direct Sort Buttons */}
+      <div className="drawer-section">
+        <div className="drawer-title-row">
+          <span>三格料盒 / 绿垫分拣直控</span>
+          <button type="button" className="mini-toggle-btn" disabled={disabledOps} onClick={onVlmInspect}>
+            🔍 双摄扫描
+          </button>
+        </div>
+        <div className="bin-grid-3">
+          {(['guoren', 'nangua', 'mahua'] as const).map((sku) => {
+            const meta = SKU_META[sku]
+            const binCnt =
+              sku === 'guoren'
+                ? snapshot.inventory.bin_left
+                : sku === 'nangua'
+                  ? snapshot.inventory.bin_middle
+                  : snapshot.inventory.bin_right
+            return (
+              <button
+                key={sku}
+                type="button"
+                className="sku-sort-card"
+                style={{ borderColor: meta.color }}
+                disabled={disabledOps}
+                onClick={() => onSortSku(sku)}
+              >
+                <span className="sku-code" style={{ color: meta.color }}>
+                  {meta.slotCode}
+                </span>
+                <strong>{meta.nameZh}</strong>
+                <small>
+                  垫 {snapshot.inventory[sku]} · 仓 {binCnt}
+                </small>
+              </button>
+            )
+          })}
+        </div>
+
+        {snapshot.inventory.unknown_objects.length > 0 && (
+          <div className="foreign-alert">
+            未知异物拦截：{snapshot.inventory.unknown_objects.join('、')}
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="primary-cyber-btn compact"
+          disabled={disabledOps}
+          onClick={onAutoSort}
+        >
+          🚀 全自动分拣（双摄盘点 → VLA 逐包归位）
+        </button>
+
+        <div className="drawer-action-row">
+          <button type="button" className="mini-toggle-btn" disabled={disabledOps} onClick={onPauseHold}>
+            ⏸ 暂停持位
+          </button>
+          <button type="button" className="mini-toggle-btn" disabled={disabledOps} onClick={onReturnRest}>
+            ↩ 回 Rest 安全位
+          </button>
+          <button type="button" className="danger-outline-btn compact" onClick={onDisconnectToGate}>
+            🔌 断开返回闸门
+          </button>
+        </div>
+
+        {statusNotice && <p className="status-notice">{statusNotice}</p>}
+      </div>
+
+      {/* 6-Joint SO-101 Live Angles */}
+      <div className="drawer-section">
+        <div className="drawer-title-row">
+          <span>SO-101 六关节遥测</span>
+          <small className="drawer-hint">
+            {snapshot.policy_id} · {snapshot.arm_pose.control_hz.toFixed(1)} Hz
+          </small>
+        </div>
+        <div className="joint-grid-6">
+          {JOINT_ORDER.map((j) => {
+            const val = snapshot.arm_pose.joints_deg?.[j.key]
+            return (
+              <div key={j.key} className="joint-cell">
+                <span>{j.label}</span>
+                <strong>{typeof val === 'number' ? `${val.toFixed(1)}°` : '--'}</strong>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Atomic Queue */}
+      <div className="drawer-section">
+        <div className="drawer-title-row">
+          <span>分拣队列 ({snapshot.queue.length})</span>
+        </div>
+        {snapshot.queue.length === 0 ? (
+          <p className="drawer-hint">暂无排队任务</p>
+        ) : (
+          <ul className="queue-list">
+            {snapshot.queue
+              .slice(-5)
+              .reverse()
+              .map((q) => (
+                <li key={q.id} className={`q-row status-${q.status}`}>
+                  <span>{q.label_zh}</span>
+                  <span className="q-badge">{q.status}</span>
+                </li>
+              ))}
+          </ul>
+        )}
+      </div>
+
+      {/* Recent Conversation Log */}
+      <div className="drawer-section">
+        <span>最近对话记录</span>
+        <div className="drawer-chat-log">
+          {messages.length === 0 ? (
+            <p className="drawer-hint">等待对话或指令…</p>
+          ) : (
+            messages.slice(-8).map((m) => (
+              <div key={m.id} className={`drawer-msg role-${m.role}`}>
+                <strong>{m.role === 'alice' ? 'Alice' : '你'}：</strong>
+                <span>{m.text}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </aside>
+  )
+}

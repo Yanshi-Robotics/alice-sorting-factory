@@ -433,7 +433,11 @@ function formatProviderLabel(meta?: ChatTurnMeta): string {
   return `${prov}${model}${reactTag}${ms}${tok}`
 }
 
-export function EngineeringConsole() {
+export interface EngineeringConsoleProps {
+  onSwitchToGui?: () => void
+}
+
+export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = {}) {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme)
   const [uiLang, setUiLang] = useState<UiLang>(readInitialUiLang)
   const [langSyncRev, setLangSyncRev] = useState<number>(0)
@@ -479,8 +483,8 @@ export function EngineeringConsole() {
   const [logsOpen, setLogsOpen] = useState<boolean>(false)
   const [logs, setLogs] = useState<EventLogEntry[]>([])
 
-  // Right-side Chatbot -> Harness -> ReAct state
-  const [sessionId, setSessionId] = useState<string>('debug-dashboard')
+  // Right-side Chatbot -> Harness -> ReAct state (shared station-01 session with 3D GUI!)
+  const [sessionId, setSessionId] = useState<string>('station-01')
   const [chatInput, setChatInput] = useState<string>('')
   const [isStreaming, setIsStreaming] = useState<boolean>(false)
   const [expandedCot, setExpandedCot] = useState<Record<string, boolean>>({})
@@ -613,6 +617,56 @@ export function EngineeringConsole() {
     setTraces([])
   }, [])
 
+  // Hydrate shared station-01 conversation history so every 3D GUI text/voice turn is immediately visible in Debug
+  useEffect(() => {
+    let cancelled = false
+    void fetch(`/api/conversation/${encodeURIComponent(sessionId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: {
+            events?: Array<{
+              seq?: number
+              source?: string
+              role?: string
+              event_type?: string
+              text?: string
+              timestamp_iso?: string
+            }>
+          } | null,
+        ) => {
+          if (cancelled || !data?.events?.length) return
+          const hydrated: ChatMessageItem[] = []
+          for (const ev of data.events) {
+            if (
+              (ev.role === 'user' || ev.role === 'assistant') &&
+              (ev.event_type === 'message' || ev.event_type === 'proactive') &&
+              ev.text?.trim()
+            ) {
+              const d = ev.timestamp_iso ? new Date(ev.timestamp_iso) : new Date()
+              const ts = Number.isNaN(d.getTime())
+                ? nowTimeStr()
+                : d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+              hydrated.push({
+                id: `shared-${ev.seq ?? hydrated.length}`,
+                role: ev.role === 'user' ? 'user' : 'assistant',
+                text: ev.text.trim(),
+                ts,
+                meta: ev.role === 'assistant' ? { provider: ev.source || 'shared-session' } : undefined,
+              })
+            }
+          }
+          if (hydrated.length > 0) {
+            setMessages(hydrated)
+          }
+        },
+      )
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId])
+
   const refreshMeta = useCallback(async () => {
     try {
       const [pfRes, camRes, healthRes] = await Promise.all([
@@ -650,7 +704,7 @@ export function EngineeringConsole() {
     const connectWs = () => {
       if (closed) return
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      ws = new WebSocket(`${proto}//${window.location.host}/ws/state`)
+      ws = new WebSocket(`${proto}//${window.location.host}/ws/state?role=debug`)
       ws.onopen = () => {
         setWsConnected(true)
         pushLog('ok', 'WS /ws/state connected')
@@ -1599,13 +1653,13 @@ export function EngineeringConsole() {
             onClick={() => setActiveTab('cockpit')}
             title={
               isEn
-                ? 'Back to Hardware Cockpit (Alice Sorting Factory Harness v1.3.1)'
-                : '返回真机主控台 (Alice Sorting Factory Harness v1.3.1)'
+                ? 'Back to Hardware Cockpit (Alice Sorting Factory Harness v1.4.0)'
+                : '返回真机主控台 (Alice Sorting Factory Harness v1.4.0)'
             }
           >
             <span className="eng-brand-dot" />
             <span>Alice Sorting Factory Harness</span>
-            <span className="eng-version-chip">v1.3.1</span>
+            <span className="eng-version-chip">v1.4.0</span>
           </button>
 
           <nav className="eng-tabs" role="tablist" aria-label={isEn ? 'Console navigation' : '调试台主导航'}>
@@ -1747,13 +1801,24 @@ export function EngineeringConsole() {
           >
             {theme === 'light' ? (isEn ? '☾ Dark' : '☾ 深色') : isEn ? '☀ Light' : '☀ 浅色'}
           </button>
-          <a
-            href="?mode=3d"
-            className="eng-btn eng-link-btn"
-            title={isEn ? 'Open Phase 2 3D Cyber Factory Stage' : '进入 Phase 2 3D 赛博工厂舞台（独立保留）'}
-          >
-            {isEn ? '3D Stage ↗' : '3D 舞台 ↗'}
-          </a>
+          {onSwitchToGui ? (
+            <button
+              type="button"
+              className="eng-btn eng-link-btn"
+              onClick={onSwitchToGui}
+              title={isEn ? 'Return to 3D Cyber Factory GUI (keeps live connection & session)' : '返回 3D 赛博分拣工厂界面（保持真机连接与会话）'}
+            >
+              {isEn ? '🏭 3D GUI ↩' : '🏭 返回 3D 界面'}
+            </button>
+          ) : (
+            <a
+              href="?mode=gui"
+              className="eng-btn eng-link-btn"
+              title={isEn ? 'Open 3D Cyber Factory GUI' : '切换至 3D 赛博分拣工厂 GUI 界面'}
+            >
+              {isEn ? '🏭 3D GUI ↩' : '🏭 返回 3D 界面'}
+            </a>
+          )}
         </div>
       </header>
 
@@ -2527,8 +2592,8 @@ export function EngineeringConsole() {
               <div className="eng-node-modal-title-wrap">
                 <span className="eng-node-layer-pill layer-tool">
                   {isEn
-                    ? `CONFIG GATE · Startup Connectivity Check (v1.3.1 · ${configFileLabel})`
-                    : `CONFIG GATE · 参数配置连通性门禁 (v1.3.1 · ${configFileLabel})`}
+                    ? `CONFIG GATE · Startup Connectivity Check (v1.4.0 · ${configFileLabel})`
+                    : `CONFIG GATE · 参数配置连通性门禁 (v1.4.0 · ${configFileLabel})`}
                 </span>
                 <h3>
                   {isEn
@@ -2715,12 +2780,14 @@ export function EngineeringConsole() {
 
                       <div className="eng-pass-summary-grid" aria-label={isEn ? 'Active locked config summary' : '即将生效的唯一配置参数'}>
                         <div className="eng-pass-summary-cell highlight">
-                          <span>{isEn ? 'Active AI Brain (ReAct + Dual-Cam VLM)' : '生效 AI 大脑（ReAct + 双摄 VLM）'}</span>
+                          <span>{isEn ? 'Dialogue Brain / Dual-Cam VLM' : '对话大脑 / 独立双摄 VLM'}</span>
                           <strong>
                             {activeSummary?.ai_provider} · {activeSummary?.ai_model}
                           </strong>
                           <small>
-                            {isEn ? 'Effort' : '思考档位'}: {activeSummary?.reasoning_effort ?? 'low'}
+                            VLM: {activeSummary?.vlm_provider ?? activeSummary?.ai_provider} ·{' '}
+                            {activeSummary?.vlm_model ?? activeSummary?.ai_model} (TOP:
+                            {activeSummary?.vlm_detail ?? 'high'}/{activeSummary?.vlm_max_image_dim ?? 768}px)
                             {activeSummary?.ai_latency_ms
                               ? ` · ${isEn ? 'RTT' : '连通'} ${activeSummary.ai_latency_ms} ms`
                               : ''}
@@ -2825,6 +2892,11 @@ export function EngineeringConsole() {
                 <button type="button" className="eng-btn" onClick={() => setActiveTab('traces')}>
                   {isEn ? '📜 Traces' : '📜 追踪日志'}
                 </button>
+                {onSwitchToGui && (
+                  <button type="button" className="eng-btn" onClick={onSwitchToGui}>
+                    {isEn ? '🏭 Back to 3D GUI' : '🏭 返回 3D 界面'}
+                  </button>
+                )}
               </div>
             </div>
           </div>

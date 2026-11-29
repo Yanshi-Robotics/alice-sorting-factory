@@ -174,7 +174,7 @@ class UnifiedConversationHub:
         *,
         source: str,
         role: str,
-        event_type: str,
+        event_type: str = "message",
         text: str = "",
         turn_id: str | None = None,
         tool_name: str | None = None,
@@ -242,6 +242,10 @@ class UnifiedConversationHub:
             if ev.role in ("user", "assistant") and ev.event_type in ("message", "proactive") and ev.text.strip():
                 msgs.append({"role": ev.role, "content": ev.text.strip()})
         return msgs
+
+    def turn_count(self, session_id: str) -> int:
+        sid = (session_id or "default").strip() or "default"
+        return len(self._history_messages(sid))
 
     def get_hydration_messages(self, session_id: str, max_turns: int = DEFAULT_HYDRATION_MAX_TURNS) -> list[dict[str, str]]:
         return self._history_messages(session_id)[-(max_turns * 2) :]

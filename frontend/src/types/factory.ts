@@ -11,12 +11,360 @@ export type VlaWorkerState =
   | 'returning_rest'
   | 'estop_latched'
   | 'fault'
+export type WorkerState = VlaWorkerState
+export type UiBootMode = 'gui' | 'debug'
 export type LanguageMode = 'zh-CN' | 'en-US' | 'auto'
 export type InteractionMode = 'voice' | 'text'
 export type VoiceTier = 'cloud_realtime' | 'gemini_live' | 'hybrid_balanced' | 'local_offline'
+export type RealtimeTransport = 'auto' | 'webrtc' | 'ws_relay'
+export type LocalTtsEngine = 'kokoro_v1_1' | 'kokoro' | 'matcha'
+export type ProactiveMode = 'off' | 'gentle' | 'lively'
 export type RenderQuality = 'cinema' | 'fast'
-export type FactoryCameraMode = 'gate_s1' | 'airlock_entrance' | 'console_seated' | 'telemetry_wall' | 'bench_closeup' | 'steep_lookdown'
+export type GateAccessStatus = 'checking' | 'pass' | 'shall_not_pass'
+export type FactorySeatState = 'gate' | 'workshop' | 'waiting_outside'
+export type FactoryCameraMode =
+  | 'gate_s1'
+  | 'airlock_entrance'
+  | 'waiting_outside'
+  | 'gate_entry'
+  | 'gate_lookdown'
+  | 'console_seated'
+  | 'workshop_seated'
+  | 'telemetry_wall'
+  | 'monitor_inspector'
+  | 'bench_closeup'
+  | 'steep_lookdown'
 export type FactoryDebugMode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7
+
+export type CompanionSpeechState = 'idle' | 'listening' | 'thinking' | 'speaking'
+export type CompanionEmotion =
+  | 'neutral'
+  | 'warm_smile'
+  | 'playful'
+  | 'focused_serving'
+  | 'celebrating'
+  | 'apologetic'
+  | 'curious'
+  | 'shy'
+  | 'surprised'
+  | 'teasing'
+
+export type CompanionGesture =
+  | 'none'
+  | 'wave'
+  | 'nod'
+  | 'dispatch'
+  | 'point_monitors'
+  | 'celebrate'
+  | 'bow'
+  | 'think'
+  | 'heart'
+  | 'shrug'
+  | 'gate_block'
+  | 'gate_welcome'
+
+export type MicroLifeCue =
+  | 'none'
+  | 'glance_monitors'
+  | 'gentle_smile'
+  | 'subtle_nod'
+  | 'curious_tilt'
+  | 'playful_wink'
+  | 'think_chin'
+  | 'warm_heart'
+
+export type ActiveVoiceTransport =
+  | 'idle'
+  | 'openai_webrtc'
+  | 'openai_ws_relay'
+  | 'gemini_live_ws'
+  | 'local_ws'
+
+export type VoiceConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+
+export type ProactiveTriggerKind =
+  | 'greeting'
+  | 'idle_banter'
+  | 'robot_milestone'
+  | 'afk_kickout'
+  | 'welcome_back'
+
+export interface LipSyncVisemeWeights {
+  jawOpen: number
+  mouthFunnel: number
+  mouthPucker: number
+  mouthStretch: number
+  mouthSmile: number
+  mouthClose: number
+  mouthShrugUpper: number
+  mouthRollLower: number
+}
+
+export interface VrmVisemeWeights {
+  aa: number
+  ih: number
+  ou: number
+  ee: number
+  oh: number
+}
+
+export interface LipSyncFrame {
+  rms: number
+  energy: number
+  zcr: number
+  speaking: boolean
+  viseme: LipSyncVisemeWeights
+  vrmVisemes?: VrmVisemeWeights
+  source?: 'wlipsync' | 'worklet' | 'analyser'
+  waveform: number[]
+  timestampMs: number
+}
+
+export const EMPTY_VRM_VISEMES: VrmVisemeWeights = {
+  aa: 0,
+  ih: 0,
+  ou: 0,
+  ee: 0,
+  oh: 0,
+}
+
+export const EMPTY_LIPSYNC_FRAME: LipSyncFrame = {
+  rms: 0,
+  energy: 0,
+  zcr: 0,
+  speaking: false,
+  viseme: {
+    jawOpen: 0,
+    mouthFunnel: 0,
+    mouthPucker: 0,
+    mouthStretch: 0,
+    mouthSmile: 0,
+    mouthClose: 0,
+    mouthShrugUpper: 0,
+    mouthRollLower: 0,
+  },
+  vrmVisemes: { ...EMPTY_VRM_VISEMES },
+  waveform: Array.from({ length: 24 }, () => 0),
+  timestampMs: 0,
+}
+
+export interface VoiceLatencyTelemetry {
+  asr_ms?: number | null
+  llm_ttft_ms?: number | null
+  llm_total_ms?: number | null
+  tts_ms?: number | null
+  e2e_ttfa_ms?: number | null
+  provider?: string | null
+  model?: string | null
+}
+
+export interface RealtimeBillingSummary {
+  total_usd: number
+  input_audio_tokens?: number
+  output_audio_tokens?: number
+  warn_usd?: number
+  max_usd?: number
+}
+
+export interface AppRuntimeSettings {
+  startup: {
+    auto_enter_on_pass: boolean
+  }
+  interaction_mode: InteractionMode
+  voice_tier: VoiceTier
+  realtime_transport: RealtimeTransport
+  realtime_model: string
+  realtime_voice: string
+  realtime_transcribe_model: string
+  openai_chat_model: string
+  openai_reasoning_effort: 'none' | 'low' | 'medium' | 'high' | 'xhigh'
+  gemini_live_model: string
+  gemini_voice: string
+  gemini_chat_model: string
+  gemini_tts_model: string
+  hybrid_llm_provider: 'openai' | 'gemini' | 'deepseek'
+  hybrid_llm_model: string
+  hybrid_tts_mode: 'local' | 'openai'
+  openai_tts_model: string
+  openai_tts_voice: string
+  local_tts_engine: LocalTtsEngine
+  kokoro_speaker_id: number
+  tts_speed: number
+  tts_pitch_semitones: number
+  kokoro_blend_speaker_id: number | null
+  kokoro_blend_weight: number
+  speak_on_text: boolean
+  proactive_mode: ProactiveMode
+  render_quality: RenderQuality
+  realtime_session_warn_usd: number
+  realtime_session_max_usd: number
+  language: LanguageMode
+  language_drift_policy: 'soft' | 'hard'
+  full_duplex: boolean
+  proxy_mode: 'auto' | 'direct' | 'socks5'
+  socks5_proxy_url: string
+  ollama: {
+    base_url: string
+    chat_model: string
+    vlm_model: string
+    num_gpu: number
+    num_ctx: number
+    disable_thinking: boolean
+    keep_alive: string | number
+    temperature: number
+  }
+  vlm: {
+    backend: 'openai' | 'deepseek' | 'gemini' | 'ollama'
+    openai_model: string
+    deepseek_model: string
+    gemini_model: string
+    reasoning_effort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh'
+    detail?: 'low' | 'auto' | 'high'
+    timeout_s: number
+    max_image_dim: number
+  }
+  cameras: {
+    tabletop_source: 'simulation' | 'camera'
+    user: string | null
+    main: string | null
+    top: string | null
+    wrist: string | null
+    wrist_rotate_180: boolean
+    mjpeg_fps: number
+  }
+  robot: {
+    backend: RobotBackendKind
+    task_protocol: string
+    policy_id: string
+    policy_family: PolicyFamily
+    checkpoint_path: string
+    base_vlm_path: string
+    vla_python_executable: string
+    device: 'cuda' | 'cpu'
+    fps: number
+    follower_port: string
+    follower_id: string
+    calibration_dir: string
+    profile_path: string
+    rollout_duration_s: number
+    stop_on_rest: boolean
+    n_action_steps: number
+  }
+}
+
+export interface PipelineSlotInfo {
+  provider: string
+  model: string
+  api_endpoint?: string
+  transport?: string
+  route?: string
+  voice_id?: string
+  voice_label?: string
+  backend?: string
+  detail?: string
+  max_image_dim?: number
+  reasoning_effort?: string
+  location?: string
+  location_label?: string
+  billable?: boolean
+  cost_hint?: string
+}
+
+export interface ActivePipelineTelemetry {
+  interaction_mode?: InteractionMode
+  mode_id?: VoiceTier
+  mode_label?: string
+  is_local_llm?: boolean
+  ollama_online?: boolean
+  voice_asr?: PipelineSlotInfo
+  voice_llm?: PipelineSlotInfo
+  voice_tts?: PipelineSlotInfo
+  text_chat_llm?: PipelineSlotInfo
+  proactive_tts?: PipelineSlotInfo
+  vision_vlm?: PipelineSlotInfo
+  keys_ready?: Record<string, boolean>
+  billing_notice?: string
+}
+
+export interface VramTelemetry {
+  status: 'safe' | 'warning' | 'conflict'
+  budget_gb: number
+  local_voice_vram_gb: number
+  estimated_vla_vram_gb: number
+  projected_total_gb: number
+  effective_ollama_num_gpu: number
+  ollama_num_gpu_clamped: boolean
+  warnings: string[]
+}
+
+export interface HealthStatus {
+  ok?: boolean
+  app?: string
+  version?: string
+  default_ui_mode?: UiBootMode
+  worker_state?: VlaWorkerState
+  keys?: Record<string, { ready: boolean; source?: string }>
+  ollama?: { online: boolean; base_url?: string; models?: string[] }
+  sherpa?: {
+    all_local_speech_ready: boolean
+    silero_vad?: { ready: boolean }
+    sense_voice_int8?: { ready: boolean }
+    kokoro_v1_1?: { ready: boolean }
+    matcha_zh_en?: { ready: boolean }
+  }
+  gpu?: { available: boolean; gpu_name?: string | null; used_gb?: number | null; total_gb?: number | null; free_gb?: number | null }
+  vram?: VramTelemetry
+  active_pipeline?: ActivePipelineTelemetry
+}
+
+export interface VoiceTestOptions {
+  text?: string
+  voice?: string
+  engine?: 'openai' | 'realtime' | 'gemini' | 'kokoro_v1_1' | 'kokoro' | 'matcha'
+  tier_override?: VoiceTier
+  local_engine_override?: LocalTtsEngine
+  kokoro_speaker_id?: number
+  tts_speed?: number
+  tts_pitch_semitones?: number
+  language?: LanguageMode
+}
+
+export interface VoiceCatalogOption {
+  id: string
+  label: string
+  label_en?: string
+  gender?: string
+  recommended?: boolean
+  speaker_id?: number
+  speaker_name?: string
+  description?: string
+}
+
+export interface VoicesCatalogResponse {
+  ok: boolean
+  active: {
+    interaction_mode: InteractionMode
+    voice_tier: VoiceTier
+    realtime_model: string
+    realtime_voice: string
+    gemini_live_model: string
+    gemini_voice: string
+    openai_tts_model?: string
+    openai_tts_voice?: string
+    local_tts_engine: LocalTtsEngine
+    kokoro_speaker_id: number
+    kokoro_speaker_name: string
+    tts_speed?: number
+    tts_pitch_semitones?: number
+  }
+  realtime_models: VoiceCatalogOption[]
+  realtime_voices: VoiceCatalogOption[]
+  gemini_models: VoiceCatalogOption[]
+  gemini_voices: VoiceCatalogOption[]
+  openai_tts_voices: VoiceCatalogOption[]
+  kokoro_voices: VoiceCatalogOption[]
+  local_engines: VoiceCatalogOption[]
+}
 
 export interface StationInventory {
   guoren: number
@@ -105,6 +453,8 @@ export interface ManifestPolicyInfo {
 
 export interface VlaPreflightCheckItem {
   key: string
+  group?: 'config' | 'voice' | 'vlm' | 'hardware'
+  provider?: string
   label_zh: string
   config_field?: string
   current_value?: string
@@ -141,6 +491,26 @@ export interface ConfigCheckActiveSummary {
   ai_model: string
   reasoning_effort: string
   ai_latency_ms?: number | null
+  vlm_provider?: 'openai' | 'deepseek' | 'gemini' | 'ollama'
+  vlm_model?: string
+  vlm_reasoning_effort?: string
+  vlm_detail?: 'low' | 'auto' | 'high'
+  vlm_max_image_dim?: number
+  vlm_latency_ms?: number | null
+  voice_provider?: string
+  voice_model?: string
+  interaction_mode?: InteractionMode
+  voice_tier?: VoiceTier
+  realtime_model?: string
+  realtime_voice?: string
+  gemini_live_model?: string
+  gemini_voice?: string
+  local_tts_engine?: LocalTtsEngine
+  kokoro_speaker_id?: number
+  full_duplex?: boolean
+  speak_on_text?: boolean
+  language?: LanguageMode
+  local_speech_ready?: boolean
   policy_id: string
   max_duration_s?: number
   stop_on_rest?: boolean

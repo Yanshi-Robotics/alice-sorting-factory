@@ -97,21 +97,21 @@ const FLOW_NODE_SPECS: FlowNodeSpec[] = [
   {
     id: 'api_entry',
     badge: '1',
-    title: 'Chatbot & 零 LLM 真机直控入口 (S0_ENTRY)',
+    title: '3D 实时语音 / 维修台对话 & 零 LLM 直控入口',
     layer: 'entry',
-    layerLabel: '外部接入层 · 双通道入口与启动门禁',
-    file: 'frontend/src/console/EngineeringConsole.tsx + backend/app/api/vla.py',
-    summary: '提供「零 LLM 真机直控条」（直抓果仁/南瓜/麻花、↩回Rest、⏸暂停持位、🔍双摄扫描、🛑急停）与自然语言对话框双入口，启动门禁支持切换 VLM/AI 模型并自动同步 config.yaml。',
+    layerLabel: '外部接入层 · 双模前端与 16/16 安检门禁',
+    file: 'frontend/src/stage/CyberFactoryApp.tsx + frontend/src/console/EngineeringConsole.tsx',
+    summary: '统一单端口 (:8178) 提供 3D 赛博分拣车间（实时语音 + 三屏监控台 + 废土 Alice）与 2D 工程维修台双视图，支持 0 ms 不断力矩原地切换，且网页刷新/关闭时即刻安全归位并释放全部串口与三路相机。',
     inputs: [
-      'POST /api/config/check + PUT /api/settings + POST /api/vla/connect（支持切换 VLM 模型的启动门禁）',
+      'GATE-01 16/16 安检门禁：实时语音/文字方案 + 麦克风授权 + TOP/WRIST/MAIN 三摄 + SO-101 6 舵机 + AI 链路',
       '零 LLM 直控 REST：POST /api/vla/sort · POST /api/vla/return-to-rest · POST /api/vla/cancel · POST /api/vlm/inspect',
-      '自然语言对话：POST /api/chat/stream（自动抢占旧轮次） · 特权急停：POST /api/estop（<1 ms）',
+      '实时语音 (WebRTC / Gemini Live / 本地 CPU) 与自然语言对话：POST /api/chat/stream · 特权急停：POST /api/estop (<1 ms)',
     ],
     mechanics: [
-      '确定性操作不再绕道大模型：点击 ↩ 回 Rest、⏸ 暂停持位或单品直抓直接调用 REST 并在 <35 ms 内热切换底层 Actor。',
-      '三摄画面走单一二进制 WebSocket (/ws/cameras)，断连时立刻关闭全部通道与 V4L2 句柄（零 EBUSY 残留）。',
+      '确定性操作不绕道大模型：点击 ↩ 回 Rest、⏸ 暂停持位或单品直抓直接走右侧快车道，并在 <35 ms 内热切换底层 Actor。',
+      '三摄画面走单一二进制 WebSocket (/ws/cameras)；刷新或关闭页面触发 pagehide beacon + 安全归位断连，杜绝相机/串口占用残留。',
     ],
-    outputs: ['急停 / 直控 REST → 右侧零 LLM 快车道 (<35 ms)', '自然语言指令 → 进入极简 ReAct S1_REASON'],
+    outputs: ['急停 / 直控 REST → 右侧零 LLM 快车道 (<35 ms)', '自然语言 / 语音指令 → System 2 极简 ReAct 闭环'],
   },
   {
     id: 'intent_gate',
@@ -213,16 +213,16 @@ const FLOW_NODE_SPECS: FlowNodeSpec[] = [
     badge: 'S2',
     title: 'ReAct S2 · ToolExecutor 非阻塞安全闸门',
     layer: 'tool',
-    layerLabel: 'ReAct 派发态 · 单一安全执行闸门',
-    file: 'backend/app/core/tool_executor.py',
-    summary: '保留 Pydantic/Schema 强校验、E-Stop 互锁门禁与精确 call_id 去重/并发合并；已彻底移除 3 秒语义去重窗口，避免连续抓同 SKU 被静默吞单。',
-    inputs: ['S1_REASON 发出的 function_call（T1 / T2 / T3 / T4）'],
+    layerLabel: 'ReAct 派发态 · 单一安全执行闸门 & 并发语音派发',
+    file: 'backend/app/core/tool_executor.py + backend/app/api/routes.py',
+    summary: '执行 Pydantic 强校验、E-Stop 互锁与精确 call_id 去重；在 3D 实时语音链路上支持 async_dispatch 后台派发，使开始分拣与 Alice 语音确认同步进行，任务结束后由 /ws/state 触发结果播报。',
+    inputs: ['S1_REASON 或实时语音发出的 function_call（T1 / T2 / T3 / T4）'],
     mechanics: [
       'Pydantic extra="forbid" 严格校验；estop_latched=True 时无条件拦截 T3/T4 运动调用。',
-      '叶锁仅覆盖纳秒级内存字典操作，慢速 VLM / VLA 期间绝不阻塞并行安全工具。',
+      '叶锁仅覆盖纳秒级内存字典操作；实时语音启用 async_dispatch=True 时 <5 ms 返回 dispatched_running，彻底消除 15–20 s 语音静默卡顿。',
       '同 call_id 精确去重；不同 call_id 连续调用同一 SKU 100% 放行。',
     ],
-    outputs: ['分发至 S3 四大单职责工具处理器执行真实硬件/双摄动作'],
+    outputs: ['分发至 4 大单职责工具处理器执行真实硬件/双摄动作'],
   },
   {
     id: 'vlm_planner',
@@ -665,177 +665,48 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
       ? '6-DOF + Rest env + inventory'
       : '6 关节 + Rest 包络 + 双摄库存'
 
-  const renderEdgePill = (
-    cx: number,
-    cy: number,
-    text: string,
-    w: number,
-    tone: 'main' | 's0' | 'prompt' | 'cycle' = 'main',
-  ) => (
-    <g className={`flow-edge-pill tone-${tone}`}>
-      <rect x={cx - w / 2} y={cy - 10} width={w} height={20} rx={10} className="flow-edge-pill-bg" />
-      <text x={cx} y={cy + 3.5} textAnchor="middle" className={`flow-edge-pill-text tone-${tone}`}>
-        {text}
-      </text>
-    </g>
-  )
-
-  const renderLaneHeaderPill = (x: number, y: number, w: number, text: string, tone: 'ext' | 's2' | 's1' | 's0') => (
-    <g className={`flow-lane-pill tone-${tone}`}>
-      <rect x={x} y={y} width={w} height={24} rx={12} className="flow-lane-pill-bg" />
-      <text x={x + 12} y={y + 16} className="flow-lane-pill-text">
-        {text}
-      </text>
-    </g>
-  )
-
-  const renderCustomCard = (
-    targetNodeId: string,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    badge: string,
-    badgeW: number,
-    hint: string,
-    title: string,
-    lines: string[],
-    className: string,
-    opts?: { compact?: boolean; hero?: boolean },
-  ) => {
-    const isHero = Boolean(opts?.hero)
-    const isCompact = Boolean(opts?.compact)
-    const titleY = isHero ? y + 48 : isCompact ? y + 39 : y + 45
-    const firstLineY = isHero ? y + 70 : isCompact ? y + 55 : y + 64
-    const lineGap = isCompact ? 15 : 18
-
-    return (
-      <g
-        role="button"
-        tabIndex={0}
-        aria-label={`${title} — 点击查看详情`}
-        className={`flow-node ${className}`}
-        style={{ cursor: 'pointer' }}
-        onClick={() => setModalNodeId(targetNodeId)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            setModalNodeId(targetNodeId)
-          }
-        }}
-      >
-        <rect x={x} y={y} width={w} height={h} rx={isHero ? 14 : 11} className="flow-node-box" />
-        <rect x={x + 10} y={y + 8} width={badgeW} height={19} rx={9.5} className="flow-node-badge-bg" />
-        <text x={x + 10 + badgeW / 2} y={y + 21} textAnchor="middle" className="flow-node-badge-text">
-          {badge}
-        </text>
-        {hint && (
-          <text x={x + w - 10} y={y + 21} textAnchor="end" className="flow-node-hint">
-            {hint}
-          </text>
-        )}
-        <text x={x + 11} y={titleY} className={`flow-node-title ${isHero ? 'hero' : ''}`}>
-          {title}
-        </text>
-        {lines.map((ln, idx) => (
-          <text key={idx} x={x + 11} y={firstLineY + idx * lineGap} className="flow-node-sub">
-            {ln}
-          </text>
-        ))}
-      </g>
-    )
-  }
-
-  const renderSvgNode = (
-    id: string,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    title: string,
-    lines: string[],
-    opts?: { heroPrompt?: boolean; compact?: boolean },
-  ) => {
-    const spec = FLOW_NODE_SPECS.find((n) => n.id === id)!
-    const selected = modalNodeId === id
-    const live = isNodeLive(id)
-    const isHero = Boolean(opts?.heroPrompt)
-    const isCompact = Boolean(opts?.compact)
-    const badgeW = isHero ? 168 : spec.badge.length >= 2 ? 34 : 26
-    const titleY = isHero ? y + 52 : isCompact ? y + 40 : y + 46
-    const firstLineY = isHero ? y + 76 : isCompact ? y + 57 : y + 64
-    const lineGap = isHero ? 20 : 17
-
-    return (
-      <g
-        key={id}
-        role="button"
-        tabIndex={0}
-        data-node-id={id}
-        aria-label={`${title} — 点击弹窗查看详情`}
-        className={`flow-node layer-${spec.layer} ${isHero ? 'is-hero-prompt' : ''} ${selected ? 'selected' : ''} ${live ? 'live' : ''}`}
-        onClick={() => setModalNodeId(id)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            setModalNodeId(id)
-          }
-        }}
-        style={{ cursor: 'pointer' }}
-      >
-        <rect x={x} y={y} width={w} height={h} rx={isHero ? 14 : 11} ry={isHero ? 14 : 11} className="flow-node-box" />
-        <rect x={x + 11} y={y + 9} width={badgeW} height={19} rx={9.5} className="flow-node-badge-bg" />
-        <text x={x + 11 + badgeW / 2} y={y + 22} textAnchor="middle" className="flow-node-badge-text">
-          {isHero ? '★ 3C · LIVE SYSTEM PROMPT' : spec.badge}
-        </text>
-        <text x={x + w - 11} y={y + 22} textAnchor="end" className="flow-node-hint">
-          {isHero ? (isEn ? 'Inspect ↗' : '点击弹窗全文 ↗') : isEn ? 'Details ↗' : '详情 ↗'}
-        </text>
-        <text x={x + 12} y={titleY} className={`flow-node-title ${isHero ? 'hero' : ''}`}>
-          {title}
-        </text>
-        {lines.map((ln, idx) => (
-          <text key={idx} x={x + 12} y={firstLineY + idx * lineGap} className="flow-node-sub">
-            {ln}
-          </text>
-        ))}
-        {isHero && (
-          <g>
-            <rect x={x + 12} y={y + h - 36} width={w - 24} height={25} rx={12.5} className="flow-prompt-cta-bg" />
-            <text x={x + w / 2} y={y + h - 19.5} textAnchor="middle" className="flow-prompt-cta-text">
-              {isEn
-                ? `Inspect Live System Prompt (${inspect?.system_prompt_chars ?? '—'} chars · Copy)`
-                : `查看实时极简 System Prompt（${inspect?.system_prompt_chars ?? '—'} 字符 · 支持复制）`}
-            </text>
-          </g>
-        )}
-      </g>
-    )
-  }
+  const clickableProps = (targetNodeId: string, ariaLabel: string, live = false) => ({
+    role: 'button' as const,
+    tabIndex: 0,
+    'data-node-id': targetNodeId,
+    'aria-label': `${ariaLabel} — ${isEn ? 'Inspect details' : '点击查看详情'}`,
+    className: `hd-clickable ${live ? 'live' : ''}`,
+    onClick: (e: React.MouseEvent) => {
+      e.stopPropagation()
+      setModalNodeId(targetNodeId)
+    },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        e.stopPropagation()
+        setModalNodeId(targetNodeId)
+      }
+    },
+  })
 
   return (
     <div className="eng-subpage eng-flow-page">
       <div className="eng-flow-container">
         <header className="eng-flow-hero">
-          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.3.1 · MINIMALIST 3-PRIMITIVE HARNESS × NATIVE LEROBOT 0.6.1</div>
+          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.4.0 · 3D GUI + REALTIME VOICE + MINIMALIST HARNESS</div>
           <h2>
             {isEn
-              ? 'Minimalist 3-Layer Embodied Architecture & Standalone ReAct Loop (Native Zero-Clip)'
-              : '极简三层具身架构 + 独立 ReAct 闭环状态机全景图（原生零限幅版）'}
+              ? 'Embodied 3-Layer Architecture, ReAct Tool Loop & Complete Harness Orchestration Map'
+              : '零食分拣工厂 · 三层具身架构、ReAct 工具闭环与完整 Harness 工程编排总图'}
           </h2>
           <p className="eng-flow-hero-desc">
             {isEn ? (
               <>
-                Three progressive diagrams detailing the minimalist architecture:{' '}
-                <strong>① Three-Layer Overview</strong> (Console &amp; Direct Shell → System 2 ReAct → System 1 Native Zero-Clip VLA → System 0 3-WP Safety Spine) →{' '}
-                <strong>② Standalone ReAct Loop &amp; 4 Single-Purpose Tools</strong> (≤{maxRounds} rounds, zero hidden callbacks) →{' '}
-                <strong>③ Full 16-Node Engineering &amp; Concurrency Safety Graph</strong>. Click any node to inspect live contracts and compiled prompts.
+                Aligned with the Season 1 EP17/EP26 course diagrams and running live on v1.4.0:{' '}
+                <strong>① Three-Layer Embodied Stack</strong> (System 2 Brain → 3 Canonical VLA Prompts → System 1 30 Hz VLA → System 0 Spine + 3-Package Full-Stack) →{' '}
+                <strong>② ReAct Tool Loop &amp; 3 Concrete Snack Sorting Calls</strong> (with real snack thumbnails) →{' '}
+                <strong>③ Complete ①→⑥ Harness Orchestration Map</strong>. Click any card to inspect live prompts, schemas, and safety contracts.
               </>
             ) : (
               <>
-                按从简到深分三张图完整呈现重构后的极简体系：<strong>① 三层总览图</strong>（Chatbot/直控外壳 → System 2 极简 ReAct → System 1 原生零限幅 VLA → System 0 3 路点防刮板） →{' '}
-                <strong>② 独立《ReAct 具身闭环状态机 &amp; 4 大单职责工具调用图》</strong>（去官僚化 ≤{maxRounds} 轮闭环 + 零隐式嵌套） →{' '}
-                <strong>③ 完整 16 节点 Harness 工程与并发安全图</strong>。点击任意节点均可查看实时编译快照与源码契约。
+                与课程 EP17 / EP26 架构图谱保持同源并实时接入 v1.4.0 真机状态：<strong>① 三层具身架构总览</strong>（System 2 大脑 → 3 条规范英文指令契约 → System 1 30 Hz 小脑 → System 0 安全脊髓 + 三包全栈边界） →{' '}
+                <strong>② 极简 ReAct 工具闭环 &amp; 3 个具象零食 VLA 分拣调用</strong>（附实物图与仓位映射） →{' '}
+                <strong>③ 完整 ①→⑥ Harness 工程编排总图</strong>。点击任意模块均可弹窗查看实时 Prompt、工具 Schema 与源码契约。
               </>
             )}
           </p>
@@ -867,17 +738,17 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
 
         {loadError && <div className="eng-modal-feedback err">{loadError}</div>}
 
-        {/* ── DIAGRAM 1: 3-Tier Conceptual Overview (Updated for v1.3.1 Minimalist Native Passthrough) ── */}
+        {/* ── DIAGRAM 1: Course-Aligned EP17 Fig 1 + EP26 3-Package Overview ── */}
         <section className="eng-card eng-flow-graph-card">
           <div className="eng-card-hd">
             <span>
               {isEn
-                ? '① Three-Layer Embodied Overview (Console & Direct Shell → System 2 ReAct → System 1 Native VLA → System 0 Safety Spine)'
-                : '① 三层具身总览图（Chatbot & 直控外壳 → System 2 极简 ReAct → System 1 原生 VLA → System 0 防刮板脊髓）'}
+                ? '① Three-Layer Embodied Architecture (System 2 / System 1 / System 0 & Full-Stack Package Boundary)'
+                : '① 零食分拣工厂 · System 2 / System 1 / System 0 三层架构与全栈工程边界'}
             </span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <a href="#react-fsm-graph" className="eng-mini-btn" style={{ textDecoration: 'none' }}>
-                {isEn ? '↓ Jump to ② ReAct Loop' : '↓ 跳至图 ② ReAct 状态机专图'}
+                {isEn ? '↓ Jump to ② ReAct & Tools' : '↓ 跳至图 ② ReAct 与工具调用'}
               </a>
               <button type="button" className="eng-mini-btn active" onClick={() => setModalNodeId('system_prompt')}>
                 {isEn
@@ -889,583 +760,562 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
 
           <div className="eng-flow-svg-wrap">
             <svg
-              viewBox="0 0 1120 336"
-              className="eng-flow-svg simplified"
+              viewBox="0 0 1040 748"
+              className="eng-flow-svg course-arch hd-svg"
               role="img"
               aria-label={
                 isEn
-                  ? 'Three-Layer Embodied Architecture Overview'
-                  : 'Chatbot 与 System 2 / System 1 / System 0 极简三层具身架构总览图'
+                  ? 'Alice Sorting Factory Three-Layer Embodied Architecture'
+                  : '零食分拣工厂 System 2 / System 1 / System 0 三层具身架构图'
               }
             >
               <defs>
-                <marker id="simArrowMain" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head" />
+                <marker id="hdArrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-teal-stroke)' }} />
                 </marker>
-                <marker id="simArrowS0" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head-s0" />
+                <marker id="hdArrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-amber-stroke)' }} />
                 </marker>
-                <marker id="simArrowCycle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head-cycle" />
+                <marker id="hdArrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-slate-stroke)' }} />
                 </marker>
+                <marker id="hdArrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-blue-stroke)' }} />
+                </marker>
+                <clipPath id="arch-snack-0"><rect x="74" y="317" width="28" height="28" rx="5" /></clipPath>
+                <clipPath id="arch-snack-1"><rect x="74" y="351" width="28" height="28" rx="5" /></clipPath>
+                <clipPath id="arch-snack-2"><rect x="74" y="385" width="28" height="28" rx="5" /></clipPath>
               </defs>
 
-              <g className="flow-edges">
-                <path
-                  d="M 995 48 L 995 18 L 404 18 L 404 46"
-                  className="flow-edge edge-cycle"
-                  strokeDasharray="6 4"
-                  markerEnd="url(#simArrowCycle)"
-                />
-                <path d="M 224 143 L 284 143" className="flow-edge" markerEnd="url(#simArrowMain)" />
-                <path d="M 522 143 L 594 143" className="flow-edge" markerEnd="url(#simArrowMain)" />
-                <path d="M 828 143 L 892 143" className="flow-edge edge-s0" markerEnd="url(#simArrowS0)" />
-                <path
-                  d="M 124 238 L 124 300 L 995 300 L 995 240"
-                  className="flow-edge edge-s0"
-                  markerEnd="url(#simArrowS0)"
-                />
-                <path
-                  d="M 760 300 L 760 240"
-                  className="flow-edge edge-s0"
-                  markerEnd="url(#simArrowS0)"
-                />
+              <rect x="2" y="2" width="1036" height="744" rx="16" style={{ fill: 'var(--hd-canvas-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1.8" />
+
+              {/* Top Operator Input Bar */}
+              <g {...clickableProps('api_entry', isEn ? 'Operator Input' : '操作员自然语言与实时语音输入', false)}>
+                <rect x="60" y="22" width="632" height="66" rx="12" style={{ fill: 'var(--hd-indigo-bg)', stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="2" />
+                <text x="76" y="45" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-indigo-title)' }}>
+                  {isEn ? 'Operator Input · 3D Realtime Voice / Console Chat' : '操作员输入 · 3D 实时语音 / 维修台对话'}
+                </text>
+                <text x="76" y="71" fontSize="15" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? '"Sort the yellow twist and pumpkin crisp into their bins"' : '“把绿垫上的小麻花和南瓜仁酥分拣归位”'}
+                </text>
               </g>
-
-              <g className="flow-edge-labels">
-                {renderEdgePill(
-                  698,
-                  18,
-                  isEn
-                    ? 'Closed-Loop Obs: Real 6-DOF Joints / stop_reason / Dual-Cam VLM → System 2'
-                    : '闭环观测：真实关节角 / 结束原因 / 双摄 VLM → System 2 决策下一轮或回 Rest',
-                  isEn ? 530 : 480,
-                  'cycle',
-                )}
-                {renderEdgePill(254, 118, isEn ? 'Prompt' : '自然语言', 60, 'main')}
-                {renderEdgePill(559, 118, isEn ? '30Hz VLA' : '原生透传', 66, 'prompt')}
-                {renderEdgePill(861, 118, isEn ? '3-WP' : '3 路点', 56, 's0')}
-                {renderEdgePill(
-                  442,
-                  300,
-                  isEn
-                    ? 'Zero-LLM Fast Bus: Esc/E-Stop <1ms SIGUSR1 · Direct Pick / Return-Rest / Pause <35ms'
-                    : '零 LLM 直通总线：急停 <1ms SIGUSR1 · 直抓 / ↩回Rest / ⏸暂停 <35ms 直达 Actor',
-                  isEn ? 576 : 512,
-                  's0',
-                )}
+              <g {...clickableProps('safety_fastpath', isEn ? 'Direct Control / E-Stop' : '按钮直控 / 急停', isNodeLive('safety_fastpath'))}>
+                <rect x="540" y="34" width="138" height="40" rx="9" style={{ fill: 'var(--hd-amber-soft)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.8" />
+                <text x="609" y="59" textAnchor="middle" fontSize="13.5" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn ? 'Direct / E-Stop' : '按钮直控 / 急停'}
+                </text>
               </g>
+              <line x1="340" y1="88" x2="340" y2="114" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2.5" markerEnd="url(#hdArrTeal)" />
 
-              {renderCustomCard(
-                'api_entry',
-                24,
-                48,
-                200,
-                190,
-                isEn ? 'CONSOLE · ENTRY' : 'CHATBOT · 直控',
-                112,
-                isEn ? 'Details ↗' : '详情 ↗',
-                isEn ? 'Chat & Direct Shell' : '对话 & 零 LLM 直控壳',
-                isEn
-                  ? ['· Natural-language chat', '· Zero-LLM direct pick/rest', '· Hold-position E-Stop (Esc)', '· Startup Gate + VLM picker']
-                  : ['· 自由对话 + ⚡语义动作模板', '· 直抓单品 / ↩回Rest / ⏸暂停', '· 🛑 持位急停物理按钮 (Esc)', '门禁切 VLM 模型 + 9/9 体检'],
-                'layer-entry',
-              )}
-
-              <g
-                role="button"
-                tabIndex={0}
-                className={`flow-node layer-prompt is-hero-prompt ${isStreaming ? 'live' : ''}`}
-                style={{ cursor: 'pointer' }}
-                onClick={() => setModalNodeId('system_prompt')}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    setModalNodeId('system_prompt')
-                  }
-                }}
-              >
-                <rect x="286" y="48" width="236" height="190" rx="14" className="flow-node-box" />
-                <rect x="300" y="62" width="142" height="20" rx="10" className="flow-node-badge-bg" />
-                <text x="371" y="76" textAnchor="middle" className="flow-node-badge-text">
-                  {isEn ? 'SYSTEM 2 · REACT' : 'SYSTEM 2 · 极简ReAct'}
+              {/* SYSTEM 2 Brain */}
+              <g {...clickableProps('system_prompt', 'System 2 Brain & Live System Prompt', isNodeLive('system_prompt') || isStreaming)}>
+                <rect x="60" y="118" width="632" height="136" rx="14" style={{ fill: 'var(--hd-teal-bg)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2.2" />
+                <rect x="76" y="132" width="218" height="26" rx="6" style={{ fill: 'var(--hd-teal-pill)' }} />
+                <text x="185" y="150" textAnchor="middle" fontSize="13" fontWeight="700" fill="#ffffff">
+                  {isEn ? 'SYSTEM 2 BRAIN · 0.2–5 Hz' : 'SYSTEM 2 大脑 · 0.2–5 Hz'}
                 </text>
-                <text x="508" y="76" textAnchor="end" className="flow-node-hint">
-                  Prompt ↗
+                <text x="308" y="151" fontSize="16.5" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
+                  {isEn ? 'Cognitive Planning & Dual-Cam Vision' : '认知规划与双摄视觉盘点'}
                 </text>
-                <text x="300" y="106" className="flow-node-title hero">
-                  {isEn ? 'Harness & Vision Brain' : 'Harness & 视觉大脑'}
+                <text x="676" y="150" textAnchor="end" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
+                  {isEn ? 'Inspect Prompt ↗' : '点击看全文 ↗'}
                 </text>
-                <text x="300" y="131" className="flow-node-sub">
-                  {isEn ? `· Standard Tool-Calling (≤${maxRounds})` : `· 标准 Tool-Calling（≤${maxRounds} 轮）`}
-                </text>
-                <text x="300" y="152" className="flow-node-sub">
-                  {isEn ? '· 4 single-purpose atomic tools' : '· 4 原子单职责工具（无嵌套）'}
-                </text>
-                <text x="300" y="173" className="flow-node-sub">
-                  {isEn ? '· TOP + WRIST only (no MAIN)' : '· 仅 TOP+WRIST 视觉闭环'}
-                </text>
-                <rect x="300" y="198" width="208" height="26" rx="13" className="flow-prompt-cta-bg" />
-                <text x="404" y="215" textAnchor="middle" className="flow-prompt-cta-text">
+                <text x="76" y="182" fontSize="14" style={{ fill: 'var(--hd-text-body)' }}>
                   {isEn
-                    ? `★ Live Prompt (${inspect?.system_prompt_chars ?? '—'} chars)`
-                    : `★ 点击查看实时 Prompt (${inspect?.system_prompt_chars ?? '—'} 字)`}
+                    ? '• Counts green mat & 3 bins via TOP + WRIST only (MAIN is human-only)'
+                    : '• 看 TOP + WRIST 双摄数清绿垫与三仓库存（第三视角 MAIN 仅限人眼观察）'}
+                </text>
+                <text x="76" y="206" fontSize="14" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn
+                    ? `• ReAct (≤${maxRounds} rounds) dispatches 4 tools; Realtime voice runs async_dispatch concurrently`
+                    : `• 多轮 ReAct（≤${maxRounds} 轮）拆分单包步骤；实时语音支持并发派发边说边分拣`}
+                </text>
+                <rect x="76" y="218" width="598" height="24" rx="12" style={{ fill: 'var(--hd-teal-pill)' }} />
+                <text x="375" y="234" textAnchor="middle" fontSize="12" fontWeight="700" fill="#ffffff">
+                  {isEn
+                    ? `★ Inspect Live Compiled System Prompt (${promptCharsLine})`
+                    : `★ 查看实时编译 System Prompt（${promptCharsLine}）`}
+                </text>
+              </g>
+              <line x1="340" y1="254" x2="340" y2="280" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2.5" markerEnd="url(#hdArrAmber)" />
+
+              {/* System 2 -> System 1 Canonical Prompt Contract (3 real snack photos) */}
+              <g {...clickableProps('tools_schema', isEn ? 'Canonical English VLA Prompts' : '3 条规范英文指令契约', false)}>
+                <rect x="60" y="284" width="632" height="140" rx="12" style={{ fill: 'var(--hd-amber-bg)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2" />
+                <text x="76" y="307" fontSize="13.5" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn
+                    ? 'System 2 → System 1 Canonical English Prompt Contract (1-of-3 Whitelist)'
+                    : 'System 2 → System 1 规范英文指令契约（3 选 1 白名单派发）'}
+                </text>
+                <text x="676" y="307" textAnchor="end" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-amber-title)' }}>
+                  Schema ↗
+                </text>
+
+                <rect x="74" y="317" width="28" height="28" rx="5" fill="#ffffff" style={{ stroke: 'var(--hd-brown-stroke)' }} strokeWidth="1.2" />
+                <image href="/images/snacks/guoren.webp" x="74" y="317" width="28" height="28" clipPath="url(#arch-snack-0)" preserveAspectRatio="xMidYMid slice" />
+                <rect x="110" y="319" width="78" height="24" rx="6" style={{ fill: 'var(--hd-amber-soft)', stroke: 'var(--hd-brown-stroke)' }} strokeWidth="1.2" />
+                <text x="149" y="336" textAnchor="middle" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-brown-title)' }}>
+                  {isEn ? 'Bin 1 Left' : '1 号左仓'}
+                </text>
+                <text x="198" y="336" className="hd-mono" fontSize="12.5" fontWeight="600" style={{ fill: 'var(--hd-text-body)' }}>
+                  &quot;Put the brown macadamia snack into the left box.&quot;
+                </text>
+
+                <rect x="74" y="351" width="28" height="28" rx="5" fill="#ffffff" style={{ stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.2" />
+                <image href="/images/snacks/nangua.webp" x="74" y="351" width="28" height="28" clipPath="url(#arch-snack-1)" preserveAspectRatio="xMidYMid slice" />
+                <rect x="110" y="353" width="78" height="24" rx="6" style={{ fill: 'var(--hd-green-soft)', stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.2" />
+                <text x="149" y="370" textAnchor="middle" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-green-title)' }}>
+                  {isEn ? 'Bin 2 Mid' : '2 号中仓'}
+                </text>
+                <text x="198" y="370" className="hd-mono" fontSize="12.5" fontWeight="600" style={{ fill: 'var(--hd-text-body)' }}>
+                  &quot;Put the pumpkin seed crisp into the middle box.&quot;
+                </text>
+
+                <rect x="74" y="385" width="28" height="28" rx="5" fill="#ffffff" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.2" />
+                <image href="/images/snacks/mahua.webp" x="74" y="385" width="28" height="28" clipPath="url(#arch-snack-2)" preserveAspectRatio="xMidYMid slice" />
+                <rect x="110" y="387" width="78" height="24" rx="6" style={{ fill: 'var(--hd-amber-soft)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.2" />
+                <text x="149" y="404" textAnchor="middle" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn ? 'Bin 3 Right' : '3 号右仓'}
+                </text>
+                <text x="198" y="404" className="hd-mono" fontSize="12.5" fontWeight="600" style={{ fill: 'var(--hd-text-body)' }}>
+                  &quot;Put the yellow twist snack into the right box.&quot;
+                </text>
+              </g>
+              <line x1="340" y1="424" x2="340" y2="450" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2.5" markerEnd="url(#hdArrAmber)" />
+
+              {/* SYSTEM 1 Cerebellum */}
+              <g {...clickableProps('vla_system1', 'System 1 Native 30 Hz VLA', activeLayer === 'system1_vla')}>
+                <rect x="60" y="454" width="632" height="118" rx="14" style={{ fill: 'var(--hd-orange-bg)', stroke: 'var(--hd-orange-stroke)' }} strokeWidth="2.2" />
+                <rect x="76" y="468" width="196" height="26" rx="6" style={{ fill: 'var(--hd-orange-pill)' }} />
+                <text x="174" y="486" textAnchor="middle" fontSize="13" fontWeight="700" fill="#ffffff">
+                  {isEn ? 'SYSTEM 1 · 30 Hz VLA' : 'SYSTEM 1 小脑 · 30 Hz'}
+                </text>
+                <text x="284" y="487" fontSize="16" fontWeight="800" style={{ fill: 'var(--hd-orange-title)' }}>
+                  {isEn ? 'Unified Snack-Sorting Skill Layer (Zero-Clip)' : '统一零食分拣技能层（原生零限幅透传）'}
+                </text>
+                <text x="676" y="486" textAnchor="end" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-orange-title)' }}>
+                  {isEn ? 'Details ↗' : '详情 ↗'}
+                </text>
+                <text x="76" y="522" fontSize="14" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn
+                    ? '• Consumes 1 English prompt + TOP/WRIST frames + 6 joints → continuous action chunks'
+                    : '• 只吃 1 句英文指令 + TOP/WRIST 双摄 + 6 关节角，原生透传保留完整夹爪预载力'}
+                </text>
+                <text x="76" y="550" fontSize="14" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn
+                    ? `• SmolVLA active (π₀.₅ / GR00T slots ready) · Cap ${maxDurS}s · Rest early-stop ${stopOnRestOn ? 'ON' : 'OFF'}`
+                    : `• 默认 SmolVLA（预留 π₀.₅ / GR00T N1.7）· 上限 ${maxDurS}s · 回位早停 ${stopOnRestOn ? 'ON' : 'OFF'}`}
+                </text>
+              </g>
+              <line x1="340" y1="572" x2="340" y2="598" style={{ stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2.5" markerEnd="url(#hdArrSlate)" />
+
+              {/* SYSTEM 0 Spine */}
+              <g {...clickableProps('system0_retract', 'System 0 Physical Safety Spine', activeLayer === 'system0_retract' || activeLayer === 'estop_lock')}>
+                <rect x="60" y="602" width="632" height="122" rx="14" style={{ fill: 'var(--hd-slate-bg)', stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2.2" />
+                <rect x="76" y="616" width="268" height="26" rx="6" style={{ fill: 'var(--hd-slate-pill)' }} />
+                <text x="210" y="634" textAnchor="middle" fontSize="12.5" fontWeight="700" fill="#ffffff">
+                  {isEn ? 'SYSTEM 0 SPINE · <35 ms' : 'SYSTEM 0 脊髓 · 100–1000 Hz / <35 ms'}
+                </text>
+                <text x="356" y="635" fontSize="15.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'SO-101 Deterministic Safety & Servo Loop' : 'SO-101 确定性物理安全与伺服闭环'}
+                </text>
+                <text x="676" y="634" textAnchor="end" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Details ↗' : '详情 ↗'}
+                </text>
+                <text x="76" y="668" fontSize="14" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn
+                    ? '• 3-WP anti-scrape retract + shoulder lag barrier · 0 ms torque-drop hot switching'
+                    : '• 3 路点防刮板越盒回待机位 + 肩轴收敛栅栏；任务切换 0 ms 不断力矩防砸桌'}
+                </text>
+                <text x="76" y="695" fontSize="14" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn
+                    ? '• <1 ms SIGUSR1 hold-position E-Stop · Instant safe park & V4L2 release on page reload/close'
+                    : '• SIGUSR1 毫秒级原地持位急停；刷新或关闭网页即刻安全归位并释放串口与三摄'}
                 </text>
               </g>
 
-              {renderCustomCard(
-                'vla_system1',
-                596,
-                48,
-                232,
-                190,
-                'SYSTEM 1 · 30 Hz',
-                128,
-                isEn ? 'Details ↗' : '详情 ↗',
-                isEn ? 'Native SmolVLA Cerebellum' : 'SmolVLA 原生小脑',
-                isEn
-                  ? [
-                      '· LeRobot 0.6.1 zero-clip pass',
-                      '· Full PD pinch + HW torque reg',
-                      `· ${maxDurS}s cap · stop_on_rest ${stopOnRestOn ? 'ON' : 'OFF'}`,
-                      '· 4-state single-owner Actor',
-                    ]
-                  : [
-                      '· 原生 LeRobot 0.6.1 零限幅透传',
-                      '· 完整夹爪 PD 预载 + 硬件保护',
-                      `· 上限 ${maxDurS}s · 被动回位早停 ${stopOnRestOn ? 'ON' : 'OFF'}`,
-                      '4 态单线程 Actor · 零半空误杀',
-                    ],
-                `layer-s1 ${activeLayer === 'system1_vla' ? 'live' : ''}`,
-              )}
+              {/* Left Feedback Loop */}
+              <path d="M 60 664 L 26 664 L 26 184 L 56 184" fill="none" style={{ stroke: 'var(--hd-blue-stroke)' }} strokeWidth="2.2" strokeDasharray="6 4" markerEnd="url(#hdArrBlue)" />
+              <line x1="60" y1="512" x2="26" y2="512" style={{ stroke: 'var(--hd-blue-stroke)' }} strokeWidth="2.2" strokeDasharray="6 4" />
+              <g transform="translate(18, 430) rotate(-90)">
+                <rect x="-78" y="-12" width="156" height="22" rx="6" style={{ fill: 'var(--hd-pill-blue)', stroke: 'var(--hd-blue-stroke)' }} strokeWidth="1.2" />
+                <text x="0" y="4" textAnchor="middle" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-blue-title)' }}>
+                  {isEn ? 'Live Joints + Dual Cam' : '真实关节 + 双摄回传'}
+                </text>
+              </g>
 
-              {renderCustomCard(
-                'system0_retract',
-                894,
-                48,
-                202,
-                190,
-                'SYSTEM 0 · <35 ms',
-                134,
-                isEn ? 'Details ↗' : '详情 ↗',
-                isEn ? 'Physical Safety Spine' : '物理安全兜底脊髓',
-                isEn
-                  ? ['· Zero AI / zero FK engine', '· 3-WP retract + lag barrier', '· SIGUSR1 hold-position lock', '· 0 ms torque-drop switching']
-                  : ['· 零 AI / 零 URDF 矩阵依赖', '· 3 路点防刮板 + 肩轴收敛栅栏', '· SIGUSR1 原地持位急停锁', '全向热切换 · 0 ms 掉力矩'],
-                `layer-s0 ${activeLayer === 'system0_retract' || activeLayer === 'estop_lock' ? 'live' : ''}`,
-              )}
+              {/* Right Zero-LLM Fast Lane */}
+              <path d="M 678 54 L 714 54 L 714 664 L 696 664" fill="none" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2.6" markerEnd="url(#hdArrAmber)" />
+              <line x1="714" y1="512" x2="696" y2="512" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2.6" markerEnd="url(#hdArrAmber)" />
+              <g transform="translate(714, 360) rotate(90)">
+                <rect x="-66" y="-11" width="132" height="22" rx="6" style={{ fill: 'var(--hd-pill-amber)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.2" />
+                <text x="0" y="4" textAnchor="middle" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn ? 'Zero-LLM Fast Lane' : '零大模型快车道'}
+                </text>
+              </g>
+
+              {/* Right Companion Cards (Aligned with EP26 Full-Stack 3-Package Architecture & Live Status) */}
+              <g {...clickableProps('api_key_vault', isEn ? 'v1.4.0 3-Package Full-Stack Boundary' : 'v1.4.0 全栈三包架构边界', false)}>
+                <rect x="738" y="118" width="276" height="306" rx="14" style={{ fill: 'var(--hd-slate-soft)', stroke: 'var(--hd-slate-border)' }} strokeWidth="1.8" strokeDasharray="6 4" />
+                <text x="756" y="146" fontSize="14.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'v1.4.0 3-Package Full-Stack' : 'v1.4.0 全栈三包工程边界'}
+                </text>
+                <text x="756" y="178" fontSize="13.5" fontWeight="700" style={{ fill: 'var(--hd-indigo-title)' }}>
+                  {isEn ? '1. frontend/ (:8178) Dual Mode' : '1. frontend/ (:8178) 双模前端'}
+                </text>
+                <text x="756" y="198" fontSize="12" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? '3D Workshop ↔ 2D Debug (0ms switch)' : '3D 赛博车间 ↔ 维修台 0ms 不断臂'}
+                </text>
+                <text x="756" y="232" fontSize="13.5" fontWeight="700" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn ? '2. core-harness/ (Pure Python)' : '2. core-harness/ (纯 Python 契约)'}
+                </text>
+                <text x="756" y="252" fontSize="12" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Zero-Torch SSOT: 4 tools & SKU prompts' : '零 Torch 单一事实源，同时约束前后端'}
+                </text>
+                <text x="756" y="286" fontSize="13.5" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
+                  {isEn ? '3. backend/ (FastAPI Gateway)' : '3. backend/ (FastAPI 编排网关)'}
+                </text>
+                <text x="756" y="306" fontSize="12" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? '4-tier voice · Dual VLM · 16/16 Gate' : '4 档语音 · TOP+WRIST · 16/16 安检'}
+                </text>
+                <text x="756" y="340" fontSize="13.5" fontWeight="700" style={{ fill: 'var(--hd-red-title)' }}>
+                  {isEn ? '4. vla-runtime/ (Isolated .venv)' : '4. vla-runtime/ (独立 .venv)'}
+                </text>
+                <text x="756" y="360" fontSize="12" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Single serial owner + /dev/shm relay' : '单线程独占串口 + /dev/shm 零拷贝帧'}
+                </text>
+                <text x="756" y="398" className="hd-mono" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-teal-stroke)' }}>
+                  {isEn ? 'Keys: .api.key (0600) isolated' : '密钥隔离: .api.key (0600) 不入库'}
+                </text>
+              </g>
+
+              <g {...clickableProps('world_snapshot', isEn ? 'Live Telemetry & 16 GB VRAM Budget' : '实时工位实况与 16 GB 显存护栏', false)}>
+                <rect x="738" y="454" width="276" height="270" rx="14" style={{ fill: 'var(--hd-slate-bg)', stroke: 'var(--hd-slate-stroke)' }} strokeWidth="1.8" strokeDasharray="6 4" />
+                <text x="756" y="482" fontSize="14.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'Live Runtime & 16 GB VRAM' : '实时工位快照与 16 GB 显存'}
+                </text>
+                <text x="756" y="514" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'Active Brain & VLM' : '当前大脑与视觉模型'}
+                </text>
+                <text x="756" y="534" className="hd-mono" fontSize="11.8" style={{ fill: 'var(--hd-teal-title)' }}>
+                  {activeModelShort}
+                </text>
+                <text x="756" y="553" className="hd-mono" fontSize="11.5" style={{ fill: 'var(--hd-text-muted)' }}>
+                  VLM: {activeVlmShort}
+                </text>
+                <text x="756" y="586" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'Hardware & Safety State' : '真机运行态与安全包络'}
+                </text>
+                <text x="756" y="606" className="hd-mono" fontSize="11.8" style={{ fill: 'var(--hd-text-body)' }}>
+                  {snapLine1}
+                </text>
+                <text x="756" y="626" className="hd-mono" fontSize="11.8" style={{ fill: 'var(--hd-text-body)' }}>
+                  {snapLine2}
+                </text>
+                <text x="756" y="660" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'Single-GPU 16 GB Budget' : '单卡 16 GB 显存零冲突'}
+                </text>
+                <text x="756" y="680" fontSize="12" style={{ fill: 'var(--hd-green-title)' }}>
+                  {isEn ? 'SmolVLA ~2.4 GB · Local Voice 0 GB' : 'SmolVLA ~2.4 GB · 本地 CPU 语音 0 GB'}
+                </text>
+                <text x="756" y="700" fontSize="11.5" style={{ fill: 'var(--hd-text-subtle)' }}>
+                  {isEn ? 'Ollama auto-clamps to CPU when VLA runs' : '高显存 VLA 启动时自动钳位防 OOM'}
+                </text>
+              </g>
             </svg>
           </div>
         </section>
 
-        {/* ── DIAGRAM 2: ReAct State Machine & 4 Single-Purpose Tools Invocation Graph ── */}
+        {/* ── DIAGRAM 2: Course-Aligned EP17 Fig 4 — ReAct Tool Loop & 3 Concrete VLA Snack Calls ── */}
         <section id="react-fsm-graph" className="eng-card eng-flow-graph-card">
           <div className="eng-card-hd">
             <span>
               {isEn
-                ? '② Standalone Graph: Minimalist ReAct Loop & 4 Single-Purpose Registered Tools (v1.3.1)'
-                : '② 独立专图：《极简 ReAct 具身闭环状态机 & 4 大单职责注册工具调用全景图》（v1.3.1 去官僚化版）'}
+                ? '② Minimalist Agent Harness: 4-Step ReAct Tool Loop & 3 Concrete VLA Sorting Calls'
+                : '② 极简 Agent Harness：ReAct 工具闭环与 4 大单职责工具（含 3 个具象零食 VLA 分拣调用）'}
             </span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button type="button" className="eng-mini-btn" onClick={() => setModalNodeId('tools_schema')}>
                 {isEn ? 'Inspect 4 Tool Schemas ↗' : '查看 4 工具 JSON Schema ↗'}
               </button>
               <a href="#detailed-engineering-graph" className="eng-mini-btn" style={{ textDecoration: 'none' }}>
-                {isEn ? '↓ Jump to ③ 16-Node Graph' : '↓ 跳至图 ③ 16 节点完整工程图'}
+                {isEn ? '↓ Jump to ③ ①→⑥ Engineering Map' : '↓ 跳至图 ③ 完整 ①→⑥ 工程编排总图'}
               </a>
             </div>
           </div>
 
           <div className="eng-flow-svg-wrap">
             <svg
-              viewBox="0 0 1160 900"
-              className="eng-flow-svg react-fsm"
+              viewBox="0 0 1040 790"
+              className="eng-flow-svg course-react hd-svg"
               role="img"
-              aria-label="极简 ReAct 具身闭环状态机与 4 大单职责注册工具调用全景图"
+              aria-label={
+                isEn
+                  ? 'Minimalist Agent Harness ReAct Tool Loop and 3 VLA Sorting Calls'
+                  : '极简 Agent Harness ReAct 工具闭环与 3 个 VLA 分拣调用图'
+              }
             >
               <defs>
-                <marker id="fsmArrowMain" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head" />
+                <marker id="hdRTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-teal-stroke)' }} />
                 </marker>
-                <marker id="fsmArrowS0" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head-s0" />
+                <marker id="hdRSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-slate-stroke)' }} />
                 </marker>
-                <marker id="fsmArrowCycle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head-cycle" />
+                <marker id="hdRIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-indigo-stroke)' }} />
                 </marker>
-                <marker id="fsmArrowPrompt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head-prompt" />
-                </marker>
+                <clipPath id="tool-snack-0"><rect x="412" y="286" width="92" height="92" rx="10" /></clipPath>
+                <clipPath id="tool-snack-1"><rect x="412" y="410" width="92" height="92" rx="10" /></clipPath>
+                <clipPath id="tool-snack-2"><rect x="412" y="534" width="92" height="92" rx="10" /></clipPath>
               </defs>
 
-              {/* 3 Band Containers: S0 Entry -> ReAct Core Loop -> Exit Band */}
-              <g className="flow-lanes">
-                <rect x="52" y="16" width="1056" height="118" rx="14" className="flow-lane lane-external" strokeDasharray="6 4" />
-                <rect x="52" y="166" width="1056" height="556" rx="16" className="flow-lane lane-core-s2" />
-                <rect x="52" y="746" width="1056" height="142" rx="14" className="flow-lane lane-external" strokeDasharray="6 4" />
+              <rect x="2" y="2" width="1036" height="786" rx="16" style={{ fill: 'var(--hd-canvas-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1.8" />
+
+              {/* Top 4-Step ReAct Strip */}
+              <g {...clickableProps('llm_round1', isEn ? 'Read State & Think' : '读工位实况并思考', isStreaming)}>
+                <rect x="32" y="24" width="224" height="96" rx="12" style={{ fill: 'var(--hd-teal-bg)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" />
+                <text x="46" y="50" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
+                  {isEn ? '① Read State & Think' : '① 读工位实况并思考'}
+                </text>
+                <text x="46" y="78" fontSize="13.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'Check pose, view & stock' : '看关节、是否挡镜与库存'}
+                </text>
+                <text x="46" y="102" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Pick the next single step' : '决定下一步该调哪个工具'}
+                </text>
+              </g>
+              <line x1="256" y1="72" x2="278" y2="72" style={{ stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2.4" markerEnd="url(#hdRSlate)" />
+
+              <g {...clickableProps('tool_executor', isEn ? 'Safety & Schema Gate' : '安全校验闸门', false)}>
+                <rect x="282" y="24" width="224" height="96" rx="12" style={{ fill: 'var(--hd-amber-soft)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2" />
+                <text x="296" y="50" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn ? '② Safety & Schema Gate' : '② 安全校验闸门'}
+                </text>
+                <text x="296" y="78" fontSize="13.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'Validate whitelisted args' : '校验参数是否在白名单'}
+                </text>
+                <text x="296" y="102" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Block if E-Stop is latched' : '急停锁存时直接拦截'}
+                </text>
+              </g>
+              <line x1="506" y1="72" x2="528" y2="72" style={{ stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2.4" markerEnd="url(#hdRSlate)" />
+
+              <g {...clickableProps('tools_schema', isEn ? 'Run 1 Atomic Tool' : '执行单职责工具', false)}>
+                <rect x="532" y="24" width="224" height="96" rx="12" style={{ fill: 'var(--hd-indigo-bg)', stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="2" />
+                <text x="546" y="50" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-indigo-title)' }}>
+                  {isEn ? '③ Run 1 Atomic Tool' : '③ 执行单职责工具'}
+                </text>
+                <text x="546" y="78" fontSize="13.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'One clear job per call' : '每次调用只做一件事'}
+                </text>
+                <text x="546" y="102" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'No hidden nested retries' : '不夹带隐藏二次盘点'}
+                </text>
+              </g>
+              <line x1="756" y1="72" x2="778" y2="72" style={{ stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2.4" markerEnd="url(#hdRSlate)" />
+
+              <g {...clickableProps('llm_round2', isEn ? 'Real Result Return' : '真实结果回传', isStreaming)}>
+                <rect x="782" y="24" width="224" height="96" rx="12" style={{ fill: 'var(--hd-teal-bg)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" />
+                <text x="796" y="50" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
+                  {isEn ? '④ Real Result Return' : '④ 真实结果回传'}
+                </text>
+                <text x="796" y="78" fontSize="13.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'Get real count or receipt' : '拿到库存或抓取真实回执'}
+                </text>
+                <text x="796" y="102" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Loop next item or finish' : '决定继续下包或结束汇报'}
+                </text>
               </g>
 
-              {/* Zero-Crossing Orthogonal State Transition Edges */}
-              <g className="flow-edges">
-                {/* S0 Entry Chain: E1 -> E2 -> E3 -> S1_REASON */}
-                <path d="M 384 89 L 424 89" className="flow-edge" markerEnd="url(#fsmArrowMain)" />
-                <path d="M 752 89 L 792 89" className="flow-edge" markerEnd="url(#fsmArrowMain)" />
-                <path d="M 943 122 L 943 150 L 580 150 L 580 206" className="flow-edge edge-prompt" markerEnd="url(#fsmArrowPrompt)" />
+              {/* Dashed Multi-Round Return Loop */}
+              <path d="M 896 120 L 896 154 L 144 154 L 144 124" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2.2" strokeDasharray="6 4" markerEnd="url(#hdRTeal)" />
+              <rect x="190" y="141" width="408" height="24" rx="8" style={{ fill: 'var(--hd-pill-teal)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="1.2" />
+              <text x="394" y="158" textAnchor="middle" fontSize="12.5" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
+                {isEn
+                  ? `Multi-item orders loop to the next snack (≤${maxRounds} rounds · zero hidden traps)`
+                  : `多包任务按序进入下一轮决策（上限 ${maxRounds} 轮 · 直至清单清空）`}
+              </text>
+              <line x1="644" y1="120" x2="644" y2="196" style={{ stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="2.4" markerEnd="url(#hdRIndigo)" />
 
-                {/* Right Privileged E-Stop & Direct Bypass Bus (x=1136): Any State -> Hard Interrupt / Direct Hold */}
-                <path d="M 1092 89 L 1136 89 L 1136 836 L 1093 836" className="flow-edge edge-s0" markerEnd="url(#fsmArrowS0)" />
-
-                {/* S1_REASON -> S2_DISPATCH (tool_call) */}
-                <path d="M 580 326 L 580 356" className="flow-edge edge-prompt" markerEnd="url(#fsmArrowPrompt)" />
-
-                {/* S1_REASON -> Exit Convergence Bus (x=1084 -> y=784 -> 4 Exits) */}
-                <path d="M 970 267 L 1084 267 L 1084 784 L 165 784 L 165 798" className="flow-edge" markerEnd="url(#fsmArrowMain)" />
-                <path d="M 372 784 L 372 798" className="flow-edge edge-s0" markerEnd="url(#fsmArrowS0)" />
-                <path d="M 579 784 L 579 798" className="flow-edge" markerEnd="url(#fsmArrowMain)" />
-                <path d="M 786 784 L 786 798" className="flow-edge edge-s0" markerEnd="url(#fsmArrowS0)" />
-
-                {/* S2_DISPATCH -> S3 4 Registered Tools Fan-Out (y=446) */}
-                <path d="M 580 430 L 580 446" className="flow-edge" />
-                <path d="M 187 446 L 949 446" className="flow-edge" />
-                <path d="M 187 446 L 187 462" className="flow-edge" markerEnd="url(#fsmArrowMain)" />
-                <path d="M 441 446 L 441 462" className="flow-edge" markerEnd="url(#fsmArrowMain)" />
-                <path d="M 695 446 L 695 462" className="flow-edge" markerEnd="url(#fsmArrowMain)" />
-                <path d="M 949 446 L 949 462" className="flow-edge edge-s0" markerEnd="url(#fsmArrowS0)" />
-
-                {/* S3 4 Registered Tools -> S4_OBSERVE Fan-In (y=626) */}
-                <path d="M 187 612 L 187 626" className="flow-edge" />
-                <path d="M 441 612 L 441 626" className="flow-edge" />
-                <path d="M 695 612 L 695 626" className="flow-edge" />
-                <path d="M 949 612 L 949 626" className="flow-edge" />
-                <path d="M 187 626 L 949 626" className="flow-edge" />
-                <path d="M 580 626 L 580 638" className="flow-edge edge-cycle" markerEnd="url(#fsmArrowCycle)" />
-
-                {/* Left Multi-Round ReAct Loop Bus (x=26): S4_OBSERVE -> S1_REASON */}
-                <path
-                  d="M 190 675 L 26 675 L 26 267 L 188 267"
-                  className="flow-edge edge-cycle"
-                  strokeDasharray="6 4"
-                  markerEnd="url(#fsmArrowCycle)"
-                />
+              {/* Left Column: 3 Supporting Single-Purpose Tools */}
+              <g {...clickableProps('world_snapshot', 'get_arm_pose_status', false)}>
+                <rect x="32" y="204" width="330" height="142" rx="14" style={{ fill: 'var(--hd-blue-bg)', stroke: 'var(--hd-blue-stroke)' }} strokeWidth="2" />
+                <text x="48" y="232" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-blue-title)' }}>
+                  {isEn ? 'Tool 1 · Check Pose' : '工具 1 · 查姿态'}
+                </text>
+                <text x="346" y="232" textAnchor="end" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-blue-title)' }}>
+                  {isEn ? 'Details ↗' : '详情 ↗'}
+                </text>
+                <rect x="48" y="242" width="298" height="28" rx="6" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-blue-stroke)' }} strokeWidth="1" strokeOpacity="0.45" />
+                <text x="58" y="261" className="hd-mono" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                  get_arm_pose_status
+                </text>
+                <text x="48" y="296" fontSize="13.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? '• Reads all 6 live joint angles (<2 ms)' : '• 读取当前 6 个实测关节角度（<2 ms）'}
+                </text>
+                <text x="48" y="322" fontSize="13.5" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? '• Confirms parked pose (clear TOP view)' : '• 确认手臂是否在待机位，避免挡住顶视镜头'}
+                </text>
               </g>
 
-              {/* Band Header Pills */}
-              <g className="flow-lane-headers">
-                {renderLaneHeaderPill(
-                  66,
-                  24,
-                  isEn ? 536 : 454,
-                  isEn
-                    ? 'ENTRY GATES · Dual-Path Routing (Chat → ReAct · Direct/E-Stop → Fast Bus)'
-                    : 'ENTRY GATES · S0 双通道分流（自然语言入环 · 直控/急停旁路）',
-                  'ext',
-                )}
-                {renderLaneHeaderPill(
-                  66,
-                  174,
-                  isEn ? 598 : 516,
-                  isEn
-                    ? `REACT CORE LOOP · Minimalist Standard Tool-Calling (≤${maxRounds} Rounds · Zero Hidden Traps)`
-                    : `REACT CORE LOOP · 极简标准 Tool-Calling（上限 ${maxRounds} 轮 · 零隐藏拦截）`,
-                  's2',
-                )}
-                {renderLaneHeaderPill(
-                  66,
-                  754,
-                  isEn ? 554 : 476,
-                  isEn
-                    ? 'EXIT STATES · Clean Convergence, <35ms Preemption & SIGUSR1 Hard Interrupt'
-                    : 'EXIT STATES · 清晰终态收敛与 <35ms 热抢占 / 急停出口',
-                  'ext',
-                )}
+              <g {...clickableProps('vlm_planner', 'inspect_sorting_station', false)}>
+                <rect x="32" y="362" width="330" height="142" rx="14" style={{ fill: 'var(--hd-purple-bg)', stroke: 'var(--hd-purple-stroke)' }} strokeWidth="2" />
+                <text x="48" y="390" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-purple-title)' }}>
+                  {isEn ? 'Tool 2 · Inspect Mat' : '工具 2 · 看台面'}
+                </text>
+                <text x="346" y="390" textAnchor="end" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-purple-title)' }}>
+                  {isEn ? 'Details ↗' : '详情 ↗'}
+                </text>
+                <rect x="48" y="400" width="298" height="28" rx="6" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-purple-stroke)' }} strokeWidth="1" strokeOpacity="0.45" />
+                <text x="58" y="419" className="hd-mono" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                  inspect_sorting_station
+                </text>
+                <text x="48" y="454" fontSize="13.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? '• Grabs TOP + WRIST live frames only' : '• 拉取 TOP + WRIST 双摄实拍画面'}
+                </text>
+                <text x="48" y="480" fontSize="13.5" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? '• Counts snacks on mat & all 3 bins' : '• 数清绿垫与左、中、右三仓各有几包零食'}
+                </text>
               </g>
 
-              {/* Transition Condition Pills */}
-              <g className="flow-edge-labels">
-                {renderEdgePill(
-                  762,
-                  150,
-                  isEn ? 'Natural Language → Loop (No Key → Direct)' : '自然语言进入循环（无 Key 直接诚实提示用直控）',
-                  isEn ? 312 : 296,
-                  'prompt',
-                )}
-                {renderEdgePill(1042, 150, isEn ? 'E-Stop <1ms' : '急停旁路 <1ms', 110, 's0')}
-                {renderEdgePill(580, 342, isEn ? 'Emit function_call' : '发出 function_call', 136, 'prompt')}
-                {renderEdgePill(1036, 242, isEn ? 'Converge' : '收敛退出', 78, 'main')}
-                {renderEdgePill(108, 244, isEn ? 'round + 1 Reason' : 'round + 1 继续推理', 138, 'cycle')}
-                {renderEdgePill(
-                  956,
-                  734,
-                  isEn ? 'No tool_call / Cap / Preempt → Exit' : '无 tool_call / 满轮 / 抢占 → 退出',
-                  isEn ? 234 : 214,
-                  'main',
-                )}
+              <g {...clickableProps('system0_retract', 'return_arm_to_rest', activeLayer === 'system0_retract')}>
+                <rect x="32" y="520" width="330" height="142" rx="14" style={{ fill: 'var(--hd-slate-bg)', stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2" />
+                <text x="48" y="548" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'Tool 3 · Safe Retract' : '工具 3 · 安全归位'}
+                </text>
+                <text x="346" y="548" textAnchor="end" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Details ↗' : '详情 ↗'}
+                </text>
+                <rect x="48" y="558" width="298" height="28" rx="6" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-slate-stroke)' }} strokeWidth="1" strokeOpacity="0.45" />
+                <text x="58" y="577" className="hd-mono" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                  return_arm_to_rest
+                </text>
+                <text x="48" y="612" fontSize="13.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? '• Lifts over white bin walls, then parks' : '• 先抬高越过白色盒壁再平稳落回待机位'}
+                </text>
+                <text x="48" y="638" fontSize="13.5" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? '• Clears TOP camera while holding torque' : '• 释放顶视视野，全程保持力矩不砸桌'}
+                </text>
               </g>
 
-              {/* Band 1: S0 Entry Nodes */}
-              {renderCustomCard(
-                'api_entry',
-                68,
-                56,
-                316,
-                66,
-                isEn ? 'ENTRY · DUAL' : 'ENTRY · 双通道',
-                96,
-                isEn ? 'Details ↗' : '详情 ↗',
-                isEn ? 'Chat Input vs Zero-LLM Direct Bar' : '对话输入 vs 零 LLM 直控条',
-                [isEn ? 'Chat/Templates → ReAct · Direct buttons → REST' : '对话/模板入 ReAct · 按钮直控/回Rest走 REST'],
-                'layer-entry',
-                { compact: true },
-              )}
-              {renderCustomCard(
-                'intent_gate',
-                426,
-                56,
-                326,
-                66,
-                'S0 · PREEMPT',
-                104,
-                isEn ? 'Details ↗' : '详情 ↗',
-                isEn ? 'Busy-Session Preemption (<35 ms)' : '忙碌会话抢占前置 (<35 ms)',
-                [isEn ? 'cancel_turn + cancel_task hold immediately' : '会话忙碌先 cancel_turn + cancel_task 原地持位'],
-                'layer-s0',
-                { compact: true },
-              )}
-              {renderCustomCard(
-                'world_snapshot',
-                794,
-                56,
-                298,
-                66,
-                'S0 · INIT',
-                84,
-                isEn ? 'Details ↗' : '详情 ↗',
-                isEn ? 'Compile Prompt & Live Snapshot' : '编译极简 Prompt & 实时快照',
-                [isEn ? 'Sample 6-DOF + Rest envelope · round=1' : '采样 6 关节+Rest包络 · round=1 · 零隐式预算锁'],
-                'layer-s2',
-                { compact: true },
-              )}
+              {/* Right Hero Panel: Tool 4 VLA Sorting Expanded into 3 Real Snack Route Cards */}
+              <g {...clickableProps('vla_system1', 'execute_vla_pick_and_place', activeLayer === 'system1_vla')}>
+                <rect x="384" y="204" width="624" height="458" rx="16" style={{ fill: 'var(--hd-amber-bg)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2.4" />
+                <text x="404" y="234" fontSize="15.5" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn
+                    ? 'Tool 4 · VLA Sorting: execute_vla_pick_and_place(sku_id)'
+                    : '工具 4 · VLA 分拣执行：execute_vla_pick_and_place(sku_id)'}
+                </text>
+                <text x="404" y="258" fontSize="13" style={{ fill: 'var(--hd-amber-sub)' }}>
+                  {isEn
+                    ? 'Dispatches 1-of-3 canonical prompts to System 1 (30 Hz VLA · concurrent voice async_dispatch):'
+                    : '3 选 1 派发规范英文指令给 System 1（30 Hz 原生 VLA · 实时语音支持并发播报）：'}
+                </text>
 
-              {/* Band 2: S1_REASON Hero Node */}
-              {renderCustomCard(
-                'llm_round1',
-                190,
-                208,
-                780,
-                118,
-                isEn ? '★ S1 · REASON (System-2 VLM / LLM Decision Hub)' : '★ S1 · REASON (System 2 VLM / LLM 决策中枢)',
-                isEn ? 316 : 286,
-                isEn ? 'Inspect ↗' : '点击看详情 ↗',
-                isEn
-                  ? `Situational Reasoning & Single-Purpose Tool Orchestration (${activeModelShort} · Live WorldSnapshot)`
-                  : `态势推理与单职责工具编排（${activeModelShort} · 每轮头部刷新 WorldSnapshot）`,
-                isEn
-                  ? [
-                      '1. Occlusion check: if arm_in_rest_envelope=False may block TOP → call T4 return_arm_to_rest before T2 scan',
-                      `2. Native VLA pick: call T3 (30 Hz zero-clip LeRobot, ${maxDurS}s cap); explicitly call T2 verify or T4 retract if needed`,
-                      '3. Clean convergence: zero X1-X7 bureaucracy or retry locks; stop emitting tool_calls and report concise facts',
-                    ]
-                  : [
-                      '① 视觉先判遮挡：若 arm_in_rest_envelope=False 可能挡 TOP → 先调 T4 回 Rest，再显式调 T2 双摄盘点',
-                      `② 原生 VLA 抓放：调 T3 跑原生 30Hz 零限幅 LeRobot（默认 ${maxDurS}s）；结束后按需显式调 T2 复检或 T4 归位`,
-                      '③ 简洁收敛退出：移除 X1–X7 官僚状态机与重试硬封顶，确认结果后不再发 tool_call 直接口语汇报',
-                    ],
-                `layer-prompt is-hero-prompt ${isStreaming ? 'live' : ''}`,
-                { hero: true },
-              )}
+                {/* Call 1: Macadamia -> Left Bin */}
+                <rect x="400" y="276" width="592" height="112" rx="12" style={{ fill: 'var(--hd-brown-bg)', stroke: 'var(--hd-brown-stroke)' }} strokeWidth="2" />
+                <rect x="412" y="286" width="92" height="92" rx="10" fill="#ffffff" style={{ stroke: 'var(--hd-brown-stroke)' }} strokeWidth="1.6" />
+                <image href="/images/snacks/guoren.webp" x="412" y="286" width="92" height="92" clipPath="url(#tool-snack-0)" preserveAspectRatio="xMidYMid slice" />
+                <text x="520" y="304" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-brown-title)' }}>
+                  {isEn ? 'Call 1 · Macadamia Crisp (Brown)' : '调用 1 · 夏威夷果仁酥（棕包）'}
+                </text>
+                <rect x="836" y="286" width="142" height="28" rx="8" style={{ fill: 'var(--hd-brown-soft)', stroke: 'var(--hd-brown-stroke)' }} strokeWidth="1.4" />
+                <text x="907" y="305" textAnchor="middle" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-brown-title)' }}>
+                  {isEn ? '→ Bin 1 · left' : '→ 1 号左仓 left'}
+                </text>
+                <text x="520" y="330" className="hd-mono" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-body)' }}>
+                  sku_id = &quot;guoren&quot;
+                </text>
+                <rect x="520" y="342" width="458" height="32" rx="7" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-brown-stroke)' }} strokeWidth="1.2" strokeOpacity="0.5" />
+                <text x="532" y="363" className="hd-mono" fontSize="12.5" fontWeight="600" style={{ fill: 'var(--hd-text-strong)' }}>
+                  &quot;Put the brown macadamia snack into the left box.&quot;
+                </text>
 
-              {/* Band 2: S2_DISPATCH Gate */}
-              {renderCustomCard(
-                'tool_executor',
-                250,
-                358,
-                660,
-                72,
-                'S2 · DISPATCH GATE',
-                142,
-                isEn ? 'Details ↗' : '详情 ↗',
-                isEn
-                  ? 'ToolExecutor Non-Blocking Safety Gate (Schema + E-Stop Interlock + Exact call_id Dedup)'
-                  : 'ToolExecutor 非阻塞安全闸门（Schema 校验 + E-Stop 互锁 + 精确 call_id 去重）',
-                [
-                  isEn
-                    ? 'Removed 3s semantic dedup (repeated picks never swallowed) · Leaf-only lock · E-Stop blocks motion'
-                    : '已移除 3s 语义去重窗（连续抓同 SKU 不吞单） · 急停锁死拦截运动 · 非阻塞叶锁',
-                ],
-                'layer-tool',
-                { compact: true },
-              )}
+                {/* Call 2: Pumpkin -> Middle Bin */}
+                <rect x="400" y="400" width="592" height="112" rx="12" style={{ fill: 'var(--hd-green-bg)', stroke: 'var(--hd-green-stroke)' }} strokeWidth="2" />
+                <rect x="412" y="410" width="92" height="92" rx="10" fill="#ffffff" style={{ stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.6" />
+                <image href="/images/snacks/nangua.webp" x="412" y="410" width="92" height="92" clipPath="url(#tool-snack-1)" preserveAspectRatio="xMidYMid slice" />
+                <text x="520" y="428" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-green-title)' }}>
+                  {isEn ? 'Call 2 · Pumpkin Crisp (Green/White)' : '调用 2 · 南瓜仁酥（绿白包）'}
+                </text>
+                <rect x="836" y="410" width="142" height="28" rx="8" style={{ fill: 'var(--hd-green-soft)', stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.4" />
+                <text x="907" y="429" textAnchor="middle" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-green-title)' }}>
+                  {isEn ? '→ Bin 2 · middle' : '→ 2 号中仓 middle'}
+                </text>
+                <text x="520" y="454" className="hd-mono" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-body)' }}>
+                  sku_id = &quot;nangua&quot;
+                </text>
+                <rect x="520" y="466" width="458" height="32" rx="7" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.2" strokeOpacity="0.5" />
+                <text x="532" y="487" className="hd-mono" fontSize="12.5" fontWeight="600" style={{ fill: 'var(--hd-text-strong)' }}>
+                  &quot;Put the pumpkin seed crisp into the middle box.&quot;
+                </text>
 
-              {/* Band 2: S3_ACT — 4 Single-Purpose Registered Tools Cards */}
-              {renderCustomCard(
-                'world_snapshot',
-                68,
-                464,
-                238,
-                148,
-                isEn ? 'TOOL 1 · POSE' : 'TOOL 1 · 姿态感知',
-                122,
-                'Schema ↗',
-                'get_arm_pose_status',
-                isEn
-                  ? ['Role: Read-only pose check', 'Args: {} (<2 ms)', 'Exec: Read 6-DOF & Rest', 'Obs: in_rest, delta deg']
-                  : ['职责：只读自检当前姿态', '参数：{ }（无参 · <2 ms）', '执行：读取 6 关节与包络', '观测：in_rest_envelope, 误差°'],
-                'layer-s2',
-              )}
-              {renderCustomCard(
-                'vlm_planner',
-                322,
-                464,
-                238,
-                148,
-                isEn ? 'TOOL 2 · VISION' : 'TOOL 2 · 双摄视觉',
-                122,
-                'Schema ↗',
-                'inspect_sorting_station',
-                isEn
-                  ? ['Role: Explicit scan/verify', 'Args: { reason? }', 'Exec: TOP+WRIST VLM only', 'Obs: 3 SKUs + 3 bins + unk']
-                  : ['职责：显式扫台 / 抓后复检', '参数：{ reason? }', '执行：TOP+WRIST 双摄盘点', '观测：绿垫3料 + 三仓 + 异物'],
-                'layer-s2',
-              )}
-              {renderCustomCard(
-                'vla_system1',
-                576,
-                464,
-                238,
-                148,
-                isEn ? 'TOOL 3 · VLA' : 'TOOL 3 · 原生 VLA',
-                122,
-                'Schema ↗',
-                'execute_vla_pick_and_place',
-                isEn
-                  ? ['Role: One native 30Hz run', `Args: { sku_id, ${maxDurS}s }`, 'Exec: Zero-clip passthrough', 'Obs: dur/Hz/stop_reason']
-                  : ['职责：只跑一次原生 30Hz VLA', `参数：{ sku_id, ${maxDurS}s }`, '执行：零限幅透传（无隐藏VLM）', '观测：耗时/Hz/stop_reason/关节'],
-                `layer-s1 ${activeLayer === 'system1_vla' ? 'live' : ''}`,
-              )}
-              {renderCustomCard(
-                'system0_retract',
-                830,
-                464,
-                238,
-                148,
-                isEn ? 'TOOL 4 · RETRACT' : 'TOOL 4 · 3 路点归位',
-                126,
-                'Schema ↗',
-                'return_arm_to_rest',
-                isEn
-                  ? ['Role: Preempt & park Rest', 'Args: { reason? }', 'Exec: 3-WP + shoulder gate', 'Obs: reached_rest/lag_hold']
-                  : ['职责：抢占并安全归位 Rest', '参数：{ reason? }', '执行：3 路点防刮板+肩轴栅栏', '观测：reached_rest / lag_hold'],
-                `layer-s0 ${activeLayer === 'system0_retract' ? 'live' : ''}`,
-              )}
+                {/* Call 3: Yellow Twist -> Right Bin */}
+                <rect x="400" y="524" width="592" height="112" rx="12" style={{ fill: 'var(--hd-amber-bg)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2" />
+                <rect x="412" y="534" width="92" height="92" rx="10" fill="#ffffff" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.6" />
+                <image href="/images/snacks/mahua.webp" x="412" y="534" width="92" height="92" clipPath="url(#tool-snack-2)" preserveAspectRatio="xMidYMid slice" />
+                <text x="520" y="552" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn ? 'Call 3 · Yellow Twist (Mahua)' : '调用 3 · 小麻花（黄包）'}
+                </text>
+                <rect x="836" y="534" width="142" height="28" rx="8" style={{ fill: 'var(--hd-amber-soft)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.4" />
+                <text x="907" y="553" textAnchor="middle" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                  {isEn ? '→ Bin 3 · right' : '→ 3 号右仓 right'}
+                </text>
+                <text x="520" y="578" className="hd-mono" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-body)' }}>
+                  sku_id = &quot;mahua&quot;
+                </text>
+                <rect x="520" y="590" width="458" height="32" rx="7" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.2" strokeOpacity="0.5" />
+                <text x="532" y="611" className="hd-mono" fontSize="12.5" fontWeight="600" style={{ fill: 'var(--hd-text-strong)' }}>
+                  &quot;Put the yellow twist snack into the right box.&quot;
+                </text>
+              </g>
 
-              {/* Band 2: S4_OBSERVE Bus */}
-              {renderCustomCard(
-                'llm_round2',
-                190,
-                640,
-                780,
-                70,
-                'S4 · OBSERVE',
-                110,
-                isEn ? 'Details ↗' : '详情 ↗',
-                isEn
-                  ? 'Verbatim Single-Purpose Observation Loopback (role="tool" · Zero Hidden VLM Nesting)'
-                  : '单职责真实观测封装回流（追加 role="tool" / function_call_output · 无隐式 VLM 嵌套）',
-                [
-                  isEn
-                    ? 'No guessing: real joints, stop_reason, and explicit VLM JSON flow back into the next S1_REASON round'
-                    : '严禁空口猜测：将实测关节角、stop_reason 与显式双摄盘点 JSON 送回左侧闭环总线进入下一轮 S1_REASON',
-                ],
-                'layer-tool',
-                { compact: true },
-              )}
+              {/* Bottom 3 Outcomes */}
+              <g {...clickableProps('llm_round2', isEn ? 'Outcome A · Sorting Complete' : '结局 A · 正常分拣完成', false)}>
+                <rect x="32" y="688" width="312" height="76" rx="12" style={{ fill: 'var(--hd-green-bg)', stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.8" />
+                <text x="48" y="717" fontSize="14.5" fontWeight="800" style={{ fill: 'var(--hd-green-title)' }}>
+                  {isEn ? 'Outcome A · Sorting Complete' : '结局 A · 正常分拣完成'}
+                </text>
+                <text x="48" y="743" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Queue done; Alice speaks factual report' : '清单清空，Alice 语音/文字汇报每包结果'}
+                </text>
+              </g>
 
-              {/* Band 3: 5 Clean Exit Outcomes */}
-              {renderCustomCard(
-                'llm_round2',
-                68,
-                800,
-                195,
-                76,
-                isEn ? 'DONE · COMPLETE' : 'DONE · 自然完成',
-                112,
-                '',
-                isEn ? 'Goal Complete Exit' : '目标达成正常收敛',
-                isEn ? ['No tool_call emitted', 'Concise operator summary'] : ['无 tool_call 结束循环', '输出简洁口语结果汇报'],
-                'layer-exit-ok',
-                { compact: true },
-              )}
-              {renderCustomCard(
-                'system0_retract',
-                275,
-                800,
-                195,
-                76,
-                isEn ? 'REST · PARKED' : 'REST · 安全归位',
-                104,
-                '',
-                isEn ? '3-WP Retract Done' : '3 路点回 Rest 完成',
-                isEn ? ['T4 or Direct Return-Rest', 'Parked or lag-safe hover'] : ['T4 或直控 ↩回Rest 达成', '停泊 Rest 或肩滞后悬停'],
-                'layer-exit-warn',
-                { compact: true },
-              )}
-              {renderCustomCard(
-                'early_stop_guard',
-                482,
-                800,
-                195,
-                76,
-                isEn ? 'CAP · TIMEOUT' : 'CAP · 超时 / 满轮',
-                112,
-                '',
-                isEn ? `${maxDurS}s Cap / ${maxRounds} Rounds` : `满 ${maxDurS}s 或满 ${maxRounds} 轮`,
-                isEn ? ['Holds real pose cleanly', 'Zero mid-air heuristics'] : ['原生持位返回真实关节角', '不强行半空截停或注入'],
-                'layer-entry',
-                { compact: true },
-              )}
-              {renderCustomCard(
-                'safety_fastpath',
-                689,
-                800,
-                195,
-                76,
-                isEn ? 'HOT · PREEMPT' : 'HOT · 热切 / 暂停',
-                110,
-                '',
-                isEn ? '<35ms Hot-Switch' : '<35ms 抢占切任务',
-                isEn ? ['New SKU / Pause to IDLE', 'Generation-guarded state'] : ['直控换 SKU / ⏸ 暂停持位', '世代守卫杜绝状态污染'],
-                'layer-exit-warn',
-                { compact: true },
-              )}
-              {renderCustomCard(
-                'estop_hold',
-                896,
-                800,
-                195,
-                76,
-                isEn ? 'E-STOP · LOCK' : 'E-STOP · 硬中断',
-                104,
-                '',
-                isEn ? 'SIGUSR1 Hold Lock' : 'SIGUSR1 持位急停',
-                isEn ? ['Esc / Red Button (<1ms)', 'Holds pose · Freezes chat'] : ['Esc / 急停按钮 (<1 ms)', '原地锁死 · 冻结对话'],
-                'layer-exit-err',
-                { compact: true },
-              )}
+              <g {...clickableProps('early_stop_guard', isEn ? 'Outcome B · Timeout / Safe Park' : '结局 B · 超时或未抓到停稳', false)}>
+                <rect x="364" y="688" width="312" height="76" rx="12" style={{ fill: 'var(--hd-orange-bg)', stroke: 'var(--hd-orange-stroke)' }} strokeWidth="1.8" />
+                <text x="380" y="717" fontSize="14.5" fontWeight="800" style={{ fill: 'var(--hd-orange-title)' }}>
+                  {isEn ? 'Outcome B · Timeout / Safe Park' : '结局 B · 超时或未抓到停稳'}
+                </text>
+                <text x="380" y="743" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? `Stops cleanly at ${maxDurS}s cap, parks & reports` : `满 ${maxDurS}s 结束当前 VLA，安全归位如实告知`}
+                </text>
+              </g>
+
+              <g {...clickableProps('estop_hold', isEn ? 'Outcome C · E-Stop Hold Lock' : '结局 C · 急停原地锁死', activeLayer === 'estop_lock')}>
+                <rect x="696" y="688" width="312" height="76" rx="12" style={{ fill: 'var(--hd-red-bg)', stroke: 'var(--hd-red-stroke)' }} strokeWidth="1.8" />
+                <text x="712" y="717" fontSize="14.5" fontWeight="800" style={{ fill: 'var(--hd-red-title)' }}>
+                  {isEn ? 'Outcome C · E-Stop Hold Lock' : '结局 C · 急停原地锁死'}
+                </text>
+                <text x="712" y="743" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                  {isEn ? 'Freezes mid-air (<1 ms) until manual reset' : '毫秒级原地持位不砸桌，等待人工复位'}
+                </text>
+              </g>
             </svg>
           </div>
         </section>
 
-        {/* ── DIAGRAM 3: Restored & v1.3.1-Aligned Full 16-Node Engineering Orchestration Graph ── */}
+        {/* ── DIAGRAM 3: Course-Aligned EP17 Fig 5 — Complete ①→⑥ Harness Engineering Orchestration Map ── */}
         <section id="detailed-engineering-graph" className="eng-card eng-flow-graph-card">
           <div className="eng-card-hd">
             <span>
               {isEn
-                ? '③ Full 16-Node Harness Engineering & Concurrency Safety Graph (v1.3.1 · Click any node to inspect contracts)'
-                : '③ 完整 16 节点 Harness 工程编排与并发安全架构图（v1.3.1 原生透传实态 · 点击任意节点弹窗查看契约）'}
+                ? '③ Complete Harness Orchestration Map (Follow ①→⑥ Through One Sorting Run · Click any block)'
+                : '③ 完整 Harness 工程编排总图（按 ①→⑥ 顺序走通一趟分拣 · 点击任意卡片看契约）'}
             </span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button type="button" className="eng-mini-btn" onClick={() => setShowDetailedGraph((v) => !v)}>
-                {showDetailedGraph ? (isEn ? 'Collapse Graph' : '收起完整工程图') : isEn ? 'Expand Graph' : '展开完整工程图'}
+                {showDetailedGraph ? (isEn ? 'Collapse Map' : '收起工程总图') : isEn ? 'Expand Map' : '展开工程总图'}
               </button>
               <button type="button" className="eng-mini-btn active" onClick={() => setModalNodeId('system_prompt')}>
                 {isEn
@@ -1479,386 +1329,219 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
             <>
               <div className="eng-flow-svg-wrap">
                 <svg
-                  viewBox="0 0 1160 1196"
-                  className="eng-flow-svg detailed"
+                  viewBox="0 0 1040 856"
+                  className="eng-flow-svg course-eng hd-svg"
                   role="img"
                   aria-label={
-                    isEn ? 'Full 16-Node Engineering Orchestration Graph' : 'System 2/1/0 三层核心编排架构图'
+                    isEn
+                      ? 'Complete Harness Orchestration Map Follow 1 to 6'
+                      : '完整 Harness 工程编排总图（按 ①→⑥ 顺序走通一趟分拣）'
                   }
                 >
                   <defs>
-                    <marker id="arrowMain" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                      <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head" />
+                    <marker id="hdETeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-teal-stroke)' }} />
                     </marker>
-                    <marker id="arrowS0" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                      <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head-s0" />
+                    <marker id="hdEAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-amber-stroke)' }} />
                     </marker>
-                    <marker id="arrowCycle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                      <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head-cycle" />
+                    <marker id="hdESlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-slate-stroke)' }} />
                     </marker>
-                    <marker id="arrowPrompt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                      <path d="M 0 1 L 10 5 L 0 9 z" className="flow-arrow-head-prompt" />
+                    <marker id="hdEBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-blue-stroke)' }} />
+                    </marker>
+                    <marker id="hdEPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 1 1 L 9 5 L 1 9 z" style={{ fill: 'var(--hd-purple-stroke)' }} />
                     </marker>
                   </defs>
 
-                  <g className="flow-lanes">
-                    <rect x="44" y="10" width="1064" height="144" rx="14" className="flow-lane lane-external" strokeDasharray="6 4" />
-                    <rect x="44" y="186" width="1064" height="430" rx="16" className="flow-lane lane-core-s2" />
-                    <rect x="44" y="654" width="1064" height="172" rx="16" className="flow-lane lane-core-s1" />
-                    <rect x="44" y="862" width="1064" height="164" rx="16" className="flow-lane lane-core-s0" />
-                    <rect x="44" y="1064" width="1064" height="120" rx="14" className="flow-lane lane-external" strokeDasharray="6 4" />
+                  <rect x="2" y="2" width="1036" height="852" rx="16" style={{ fill: 'var(--hd-canvas-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1.8" />
+
+                  {/* 4 Clean Swimlanes */}
+                  <rect x="70" y="24" width="856" height="114" rx="14" style={{ fill: 'var(--hd-indigo-bg)', stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="1.8" strokeOpacity="0.72" />
+                  <text x="86" y="48" fontSize="13.5" fontWeight="800" style={{ fill: 'var(--hd-indigo-title)' }}>
+                    {isEn ? 'Lane 1 · Operator Entry, 16/16 Gate & Dual-Path Routing' : '泳道 1 · 交互入口、16/16 门禁与双通道分流'}
+                  </text>
+
+                  <rect x="70" y="154" width="856" height="186" rx="14" style={{ fill: 'var(--hd-teal-bg)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="1.8" strokeOpacity="0.72" />
+                  <text x="86" y="178" fontSize="13.5" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
+                    {isEn ? `Lane 2 · System 2 Brain & Dual-Cam Vision (≤${maxRounds} ReAct Rounds)` : `泳道 2 · System 2 大脑、并发语音与双摄盘点（≤${maxRounds} 轮）`}
+                  </text>
+
+                  <rect x="70" y="356" width="856" height="174" rx="14" style={{ fill: 'var(--hd-amber-bg)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.8" strokeOpacity="0.72" />
+                  <text x="86" y="380" fontSize="13.5" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                    {isEn ? `Lane 3 · System 1 Native 30 Hz VLA Execution (Cap ${maxDurS}s)` : `泳道 3 · System 1 原生 30 Hz VLA 执行（上限 ${maxDurS}s）`}
+                  </text>
+
+                  <rect x="70" y="546" width="856" height="174" rx="14" style={{ fill: 'var(--hd-slate-bg)', stroke: 'var(--hd-slate-stroke)' }} strokeWidth="1.8" strokeOpacity="0.72" />
+                  <text x="86" y="570" fontSize="13.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                    {isEn ? 'Lane 4 · System 0 Deterministic Safety Spine (<35 ms)' : '泳道 4 · System 0 确定性物理安全兜底（<35 ms）'}
+                  </text>
+
+                  {/* ① Entry Router */}
+                  <g {...clickableProps('intent_gate', isEn ? 'Entry Router' : '入口分流', false)}>
+                    <rect x="86" y="56" width="824" height="68" rx="10" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="2" />
+                    <text x="104" y="82" fontSize="15.5" fontWeight="800" style={{ fill: 'var(--hd-indigo-title)' }}>
+                      {isEn
+                        ? '① Entry Router (3D Realtime Voice / Chat vs Zero-LLM Direct & E-Stop)'
+                        : '① 入口分流（3D 实时语音 / 维修台对话 vs 按钮直控 & 急停）'}
+                    </text>
+                    <text x="104" y="108" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                      {isEn
+                        ? 'Voice & chat enter System 2 below; direct pick, retract, or E-Stop take the right fast lane (<35 ms); page refresh/close auto-disconnects'
+                        : '语音与对话进入下方 System 2；直抓、归位与急停直走右侧快车道（<35 ms）；刷新或关闭网页即刻安全断连返 Gate'}
+                    </text>
+                  </g>
+                  <line x1="326" y1="124" x2="326" y2="186" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2.5" markerEnd="url(#hdETeal)" />
+
+                  {/* ② Live Context Snapshot & Prompt */}
+                  <g {...clickableProps('system_prompt', isEn ? 'Live Context & System Prompt' : '拼装实时上下文与 Prompt', isNodeLive('system_prompt'))}>
+                    <rect x="86" y="190" width="260" height="132" rx="11" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" />
+                    <text x="100" y="220" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
+                      {isEn ? '② Live Context & Prompt' : '② 拼装实时上下文'}
+                    </text>
+                    <text x="100" y="250" fontSize="13" style={{ fill: 'var(--hd-text-body)' }}>
+                      {isEn ? 'Injects 6 joints, Rest state &' : '把实测 6 关节角、在位状态'}
+                    </text>
+                    <text x="100" y="274" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                      {isEn ? 'bin counts into live prompt' : '与三仓库存编译进实时提示词'}
+                    </text>
+                    <text x="100" y="304" className="hd-mono" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-teal-stroke)' }}>
+                      ★ {inspect?.system_prompt_chars ?? '—'} {isEn ? 'chars · Click ↗' : '字符 · 点击全文 ↗'}
+                    </text>
                   </g>
 
-                  <g className="flow-edges">
-                    <path d="M 358 95 L 400 95" className="flow-edge" markerEnd="url(#arrowMain)" />
-                    <path d="M 702 95 L 776 95" className="flow-edge edge-s0" markerEnd="url(#arrowS0)" />
-                    <path d="M 1090 95 L 1134 95 L 1134 959 L 1092 959" className="flow-edge edge-s0" markerEnd="url(#arrowS0)" />
-                    <path d="M 1134 755 L 1092 755" className="flow-edge edge-s0" markerEnd="url(#arrowS0)" />
-                    <path d="M 1090 543 L 1134 543" className="flow-edge edge-s0" />
-                    <path d="M 560 140 L 560 242" className="flow-edge edge-prompt" markerEnd="url(#arrowPrompt)" />
-                    <path d="M 560 231 L 194 231 L 194 242" className="flow-edge" markerEnd="url(#arrowMain)" />
-                    <path d="M 332 290 L 372 290" className="flow-edge edge-prompt" markerEnd="url(#arrowPrompt)" />
-                    <path d="M 332 394 L 372 394" className="flow-edge edge-prompt" markerEnd="url(#arrowPrompt)" />
-                    <path d="M 734 342 L 770 342" className="flow-edge edge-prompt" markerEnd="url(#arrowPrompt)" />
-                    <path d="M 930 440 L 930 484" className="flow-edge" markerEnd="url(#arrowMain)" />
-                    <path d="M 812 486 L 812 463 L 204 463 L 204 484" className="flow-edge edge-prompt" markerEnd="url(#arrowPrompt)" />
-                    <path d="M 772 543 L 736 543" className="flow-edge" markerEnd="url(#arrowMain)" />
-                    <path d="M 560 600 L 560 690 L 296 690 L 296 698" className="flow-edge" markerEnd="url(#arrowMain)" />
-                    <path d="M 542 755 L 590 755" className="flow-edge" markerEnd="url(#arrowMain)" />
-                    <path d="M 841 810 L 841 904" className="flow-edge edge-s0" markerEnd="url(#arrowS0)" />
-                    <path d="M 592 959 L 544 959" className="flow-edge edge-s0" markerEnd="url(#arrowS0)" markerStart="url(#arrowS0)" />
-                    <path
-                      d="M 841 1012 L 841 1045 L 20 1045 L 20 634 L 472 634 L 472 602"
-                      className="flow-edge edge-cycle"
-                      strokeDasharray="6 4"
-                      markerEnd="url(#arrowCycle)"
-                    />
+                  {/* ③ ReAct Brain & Safety Gate */}
+                  <g {...clickableProps('tool_executor', isEn ? 'ReAct Brain & Tool Safety Gate' : '大脑决策与安全闸门', isStreaming)}>
+                    <rect x="372" y="190" width="264" height="132" rx="11" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" />
+                    <text x="386" y="220" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
+                      {isEn ? '③ ReAct Brain & Tool Gate' : '③ 大脑决策 & 安全闸门'}
+                    </text>
+                    <text x="386" y="250" fontSize="13" style={{ fill: 'var(--hd-text-body)' }}>
+                      {isEn ? 'Picks next single-purpose tool' : '多轮 ReAct 挑选单职责工具'}
+                    </text>
+                    <text x="386" y="274" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                      {isEn ? 'Validates schema, E-Stop & async' : '校验白名单、急停锁与并发派发'}
+                    </text>
+                    <text x="386" y="304" className="hd-mono" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-text-subtle)' }}>
+                      {activeModelShort}
+                    </text>
                   </g>
 
-                  <g className="flow-lane-headers">
-                    {renderLaneHeaderPill(
-                      58,
-                      18,
-                      isEn ? 496 : 448,
-                      isEn
-                        ? 'EXTERNAL ENTRY & DIRECT ROUTING · Outside Core Layers (UI & REST)'
-                        : '外部接入与直控/抢占路由 · Outside Core Layers（Chatbot & REST）',
-                      'ext',
-                    )}
-                    {renderLaneHeaderPill(
-                      58,
-                      195,
-                      isEn ? 538 : 498,
-                      isEn
-                        ? `SYSTEM 2 · Minimalist Cognitive Planning & Tool-Calling (≤${maxRounds} Rounds · VLM)`
-                        : `SYSTEM 2 · 极简认知规划与标准 Tool-Calling（≤${maxRounds} 轮 · VLM）`,
-                      's2',
-                    )}
-                    {renderLaneHeaderPill(
-                      58,
-                      663,
-                      isEn ? 528 : 488,
-                      isEn
-                        ? `SYSTEM 1 · 30Hz Native Zero-Clip Cerebellum (LeRobot 0.6.1 · ${maxDurS}s Cap)`
-                        : `SYSTEM 1 · 30Hz 原生零限幅透传小脑（LeRobot 0.6.1 · 上限 ${maxDurS}s）`,
-                      's1',
-                    )}
-                    {renderLaneHeaderPill(
-                      58,
-                      871,
-                      isEn ? 538 : 488,
-                      isEn
-                        ? 'SYSTEM 0 · Zero-Drop Physical Safety Spine (3-WP Retract · SIGUSR1 E-Stop)'
-                        : 'SYSTEM 0 · 物理安全零掉臂兜底层（3 路点防刮板 · SIGUSR1 急停）',
-                      's0',
-                    )}
-                    {renderLaneHeaderPill(
-                      58,
-                      1072,
-                      isEn ? 428 : 386,
-                      isEn
-                        ? 'OBSERVABILITY & KEY ISOLATION · Outside Core Layers'
-                        : '外部可观测性与安全基建 · Outside Core Layers',
-                      'ext',
-                    )}
+                  {/* ④ Dual-Cam Vision */}
+                  <g {...clickableProps('vlm_planner', isEn ? 'Dual-Cam Vision Inspection' : '双摄视觉盘点', false)}>
+                    <rect x="662" y="190" width="248" height="132" rx="11" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-purple-stroke)' }} strokeWidth="2" />
+                    <text x="676" y="220" fontSize="15" fontWeight="800" style={{ fill: 'var(--hd-purple-title)' }}>
+                      {isEn ? '④ Dual-Cam Inspect' : '④ 双摄视觉盘点（按需）'}
+                    </text>
+                    <text x="676" y="250" fontSize="13" style={{ fill: 'var(--hd-text-body)' }}>
+                      {isEn ? 'Uses TOP + WRIST views only' : '仅看 TOP + WRIST 两路实拍'}
+                    </text>
+                    <text x="676" y="274" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
+                      {isEn ? '3rd-person MAIN is human-only' : '第三视角 MAIN 仅限人眼观察'}
+                    </text>
+                    <text x="676" y="304" className="hd-mono" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-purple-title)' }}>
+                      VLM: {activeVlmShort}
+                    </text>
                   </g>
 
-                  <g className="flow-edge-labels">
-                    {renderEdgePill(740, 72, isEn ? 'Direct' : '直控/急停', 70, 's0')}
-                    {renderEdgePill(560, 170, isEn ? 'Chat → ReAct' : '自然语言入 ReAct', 124, 'prompt')}
-                    {renderEdgePill(
-                      1018,
-                      170,
-                      isEn ? 'Zero-LLM Bus <35ms → S1/S0' : '零 LLM 直达总线 <35ms → S1/S0',
-                      214,
-                      's0',
-                    )}
-                    {renderEdgePill(930, 463, 'tool_calls', 78, 'main')}
-                    {renderEdgePill(
-                      495,
-                      463,
-                      isEn ? 'role=tool Verbatim Obs → Next REASON' : 'role=tool 真实观测回流下一轮 REASON',
-                      252,
-                      'prompt',
-                    )}
-                    {renderEdgePill(560, 634, isEn ? 'Canonical English Task' : '原生 30Hz 规范英文指令', 166, 'main')}
-                    {renderEdgePill(246, 634, isEn ? 'Explicit Dual-Cam VLM' : '显式双摄 VLM 复检回路', 176, 'cycle')}
-                    {renderEdgePill(
-                      841,
-                      844,
-                      isEn ? '<35ms Bidirectional Hot-Switch' : '双向 <35ms 热切 ↔ System 0 回 Rest',
-                      236,
-                      's0',
-                    )}
-                    {renderEdgePill(
-                      445,
-                      1045,
-                      isEn
-                        ? 'Feedback Loop: System 1/0 Real Joints & Stop Reason → System 2 Next Decision'
-                        : '闭环 Cycle：System 1/0 真实关节与结束原因 → System 2 显式复检或下一轮决策',
-                      isEn ? 548 : 526,
-                      'cycle',
-                    )}
+                  <line x1="346" y1="256" x2="368" y2="256" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2.4" markerEnd="url(#hdETeal)" />
+                  <line x1="636" y1="244" x2="658" y2="244" style={{ stroke: 'var(--hd-purple-stroke)' }} strokeWidth="2.2" markerEnd="url(#hdEPurple)" />
+                  <line x1="662" y1="270" x2="640" y2="270" style={{ stroke: 'var(--hd-purple-stroke)' }} strokeWidth="2.2" strokeDasharray="4 3" markerEnd="url(#hdEPurple)" />
+                  <line x1="504" y1="322" x2="504" y2="386" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2.6" markerEnd="url(#hdEAmber)" />
+
+                  {/* ⑤ Single-Owner 30 Hz Native VLA Runner */}
+                  <rect x="86" y="390" width="824" height="126" rx="12" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2.2" />
+                  <text x="104" y="418" fontSize="15.5" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                    {isEn ? '⑤ Single-Owner 30 Hz Native VLA Runner' : '⑤ 单线程独占原生 30 Hz VLA 执行器'}
+                  </text>
+                  <g {...clickableProps('vla_system1', isEn ? 'Native VLA Zero-Clip Runner' : '原生 VLA 零限幅执行', activeLayer === 'system1_vla')}>
+                    <rect x="104" y="432" width="494" height="70" rx="9" style={{ fill: 'var(--hd-amber-bg)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.4" />
+                    <text x="118" y="458" fontSize="14" fontWeight="700" style={{ fill: 'var(--hd-amber-title)' }}>
+                      {isEn ? 'Native VLA Dispatch (0 ms Torque-Drop Switch)' : '原生 VLA 零限幅执行（0 ms 不断力矩热切换）'}
+                    </text>
+                    <text x="118" y="484" fontSize="12.5" style={{ fill: 'var(--hd-text-muted)' }}>
+                      {isEn
+                        ? 'Single serial owner across all 3 sorting prompts (SmolVLA / π₀.₅ / GR00T)'
+                        : '独占串口与双摄运行 3 条规范分拣指令之一（SmolVLA / π₀.₅ / GR00T）'}
+                    </text>
+                  </g>
+                  <g {...clickableProps('early_stop_guard', isEn ? 'Auto Return-to-Rest Early Stop' : '自动回位早停监测', false)}>
+                    <rect x="614" y="432" width="280" height="70" rx="9" style={{ fill: 'var(--hd-green-bg)', stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.4" />
+                    <text x="628" y="458" fontSize="14" fontWeight="700" style={{ fill: 'var(--hd-green-title)' }}>
+                      {isEn ? `Rest Early Stop (${stopOnRestOn ? 'ON' : 'OFF'})` : `自动回位早停监测 (${stopOnRestOn ? 'ON' : 'OFF'})`}
+                    </text>
+                    <text x="628" y="484" fontSize="12.5" style={{ fill: 'var(--hd-text-muted)' }}>
+                      {isEn ? 'Ends once arm settles steadily at Rest' : '放完零食并回到待机位停稳即收尾'}
+                    </text>
+                  </g>
+                  <line x1="504" y1="516" x2="504" y2="576" style={{ stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2.6" markerEnd="url(#hdESlate)" />
+
+                  {/* ⑥ Zero-AI Safety Spine */}
+                  <rect x="86" y="580" width="824" height="126" rx="12" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2.2" />
+                  <text x="104" y="608" fontSize="15.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                    {isEn ? '⑥ Zero-AI Safety Spine (Hard Real-Time Fallback)' : '⑥ 零 AI 安全脊髓（硬实时物理兜底）'}
+                  </text>
+                  <g {...clickableProps('system0_retract', isEn ? '3-Waypoint Anti-Scrape Retract' : '三路点防刮板安全归位', activeLayer === 'system0_retract')}>
+                    <rect x="104" y="622" width="388" height="70" rx="9" style={{ fill: 'var(--hd-slate-soft)', stroke: 'var(--hd-slate-border)' }} strokeWidth="1.4" />
+                    <text x="118" y="648" fontSize="14" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                      {isEn ? '3-Waypoint Anti-Scrape Retract' : '三路点防刮板安全归位 + 肩轴栅栏'}
+                    </text>
+                    <text x="118" y="674" fontSize="12.5" style={{ fill: 'var(--hd-text-muted)' }}>
+                      {isEn ? 'Lifts straight above white bins before parking' : '先原地抬高越过白色货盒，确认肩轴收敛再落回 Rest'}
+                    </text>
+                  </g>
+                  <g {...clickableProps('estop_hold', isEn ? 'Hold-Position E-Stop Lock' : '毫秒级原地持位急停', activeLayer === 'estop_lock')}>
+                    <rect x="508" y="622" width="386" height="70" rx="9" style={{ fill: 'var(--hd-red-bg)', stroke: 'var(--hd-red-stroke)' }} strokeWidth="1.6" />
+                    <text x="522" y="648" fontSize="14" fontWeight="700" style={{ fill: 'var(--hd-red-title)' }}>
+                      {isEn ? 'SIGUSR1 Hold-Position E-Stop (<1 ms)' : 'SIGUSR1 毫秒级原地持位急停 (<1 ms)'}
+                    </text>
+                    <text x="522" y="674" fontSize="12.5" style={{ fill: 'var(--hd-text-muted)' }}>
+                      {isEn ? 'Locks mid-air; torque-off only on Disconnect / Unload' : '空中锁死防砸桌；断连或关页时安全归位并广播卸力'}
+                    </text>
                   </g>
 
-                  {renderSvgNode(
-                    'api_entry',
-                    60,
-                    50,
-                    298,
-                    90,
-                    isEn ? 'Console & Zero-LLM Direct Shell' : 'Chatbot & 零 LLM 直控外壳',
-                    isEn
-                      ? ['Direct SKU / Return-Rest / Pause / Scan', 'Gate VLM switcher + EN/ZH toggle']
-                      : ['直抓单品 / ↩回Rest / ⏸暂停 / 扫描', '门禁切换 VLM 模型 + 中英双语切换'],
-                  )}
-                  {renderSvgNode(
-                    'intent_gate',
-                    402,
-                    50,
-                    300,
-                    90,
-                    isEn ? 'E-Stop Bypass & Busy Preempt' : '急停旁路 & 忙碌抢占分流',
-                    isEn
-                      ? ['E-Stop <1ms · Busy → cancel_task hold', 'No offline regex router (honest missing key)']
-                      : ['纯急停 <1ms 穿透 · 忙碌先 cancel_task', '已删除离线正则路由器（缺 Key 诚实提示）'],
-                  )}
-                  {renderSvgNode(
-                    'safety_fastpath',
-                    778,
-                    50,
-                    312,
-                    90,
-                    isEn ? 'Direct REST & SIGUSR1 Fast Bus' : '零 LLM 直控 & SIGUSR1 快车道',
-                    isEn
-                      ? ['E-Stop <1ms SIGUSR1 holds live joints', 'SKU switch / Retract / Pause <35ms']
-                      : ['急停 <1ms SIGUSR1 锁死原地', '↩回Rest / ⏸暂停 / 换SKU <35ms 热切'],
-                  )}
+                  {/* Left Feedback Bus */}
+                  <path d="M 86 644 L 34 644 L 34 256 L 82 256" fill="none" style={{ stroke: 'var(--hd-blue-stroke)' }} strokeWidth="2.4" strokeDasharray="6 4" markerEnd="url(#hdEBlue)" />
+                  <line x1="86" y1="454" x2="34" y2="454" style={{ stroke: 'var(--hd-blue-stroke)' }} strokeWidth="2.4" strokeDasharray="6 4" />
+                  <g transform="translate(26, 456) rotate(-90)">
+                    <rect x="-108" y="-12" width="216" height="24" rx="7" style={{ fill: 'var(--hd-pill-blue)', stroke: 'var(--hd-blue-stroke)' }} strokeWidth="1.4" />
+                    <text x="0" y="5" textAnchor="middle" fontSize="12.5" fontWeight="700" style={{ fill: 'var(--hd-blue-title)' }}>
+                      {isEn ? 'Real Results & State Feedback' : '真实结果与状态回流'}
+                    </text>
+                  </g>
 
-                  {renderSvgNode(
-                    'world_snapshot',
-                    60,
-                    244,
-                    272,
-                    92,
-                    isEn ? 'WorldSnapshot Live Sampler' : 'WorldSnapshot 实时真机采样',
-                    [snapLine1, snapLine2],
-                  )}
-                  {renderSvgNode(
-                    'tools_schema',
-                    60,
-                    348,
-                    272,
-                    92,
-                    isEn ? '4 Single-Purpose Tool Schemas' : '4 大单职责原子工具 Schema',
-                    ['get_pose / inspect_station', `vla_pick(${maxDurS}s) / return_rest`],
-                  )}
-                  {renderSvgNode(
-                    'system_prompt',
-                    374,
-                    244,
-                    360,
-                    196,
-                    isEn ? 'Minimal Compiled System Prompt' : '极简实时 System Prompt',
-                    isEn
-                      ? [
-                          promptCharsLine,
-                          'Refreshes 6-DOF & Rest envelope every round',
-                          'Single-purpose tools · Zero X1-X7 bloat',
-                          'TOP + WRIST only (MAIN strictly excluded)',
-                        ]
-                      : [
-                          promptCharsLine,
-                          '每轮重采样 6 关节与 Rest 包络实况',
-                          '单职责工具调用 · 零 X1–X7 官僚条款',
-                          '仅 TOP+WRIST 可见（MAIN 严格隔离）',
-                        ],
-                    { heroPrompt: true },
-                  )}
-                  {renderSvgNode(
-                    'llm_round1',
-                    772,
-                    244,
-                    318,
-                    196,
-                    isEn ? 'ReAct S1 · REASON Hub' : 'ReAct S1 · REASON 多轮中枢',
-                    isEn
-                      ? [
-                          activeModelShort,
-                          `API: ${inspect?.active_api.api_mode ?? 'responses'} · effort: ${inspect?.active_api.reasoning_effort ?? 'low'}`,
-                          `Standard Tool-Calling · ≤${maxRounds} rounds`,
-                          'Checks Rest occlusion before TOP scan',
-                          'Zero retry ceiling / zero fake guardrails',
-                        ]
-                      : [
-                          activeModelShort,
-                          `协议: ${inspect?.active_api.api_mode ?? 'responses'} · 思考: ${inspect?.active_api.reasoning_effort ?? 'low'}`,
-                          `标准 Tool-Calling · 上限 ${maxRounds} 轮`,
-                          '拍照前自检 Rest 包络防遮挡镜头',
-                          '无隐藏重试锁 / 无伪造用户护栏注入',
-                        ],
-                  )}
+                  {/* Right Zero-LLM Fast Lane */}
+                  <path d="M 910 90 L 976 90 L 976 644 L 914 644" fill="none" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="3" markerEnd="url(#hdEAmber)" />
+                  <line x1="976" y1="454" x2="914" y2="454" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="3" markerEnd="url(#hdEAmber)" />
+                  <g transform="translate(978, 356) rotate(90)">
+                    <rect x="-118" y="-13" width="236" height="26" rx="7" style={{ fill: 'var(--hd-pill-amber)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.5" />
+                    <text x="0" y="5" textAnchor="middle" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>
+                      {isEn ? 'Zero-LLM Fast Lane (Direct / E-Stop)' : '零大模型快车道（直抓 / 急停）'}
+                    </text>
+                  </g>
 
-                  {renderSvgNode(
-                    'llm_round2',
-                    60,
-                    486,
-                    294,
-                    114,
-                    isEn ? 'S4 Observation & Clean Exit' : 'S4 观测回流 & 自然收敛',
-                    isEn
-                      ? ['Appends verbatim role=tool JSON', 'Natural exit when no tool_call', 'Writes full CoT to DebugTraceLedger']
-                      : ['原样封装 role=tool 真实物理/视觉结果', '支持自由多轮组合，无 tool_call 即结束', '完整步骤与 CoT 写入 DebugTraceLedger'],
-                  )}
-                  {renderSvgNode(
-                    'vlm_planner',
-                    384,
-                    486,
-                    350,
-                    114,
-                    isEn ? 'T2 Dual-Cam VLM (Explicit Only)' : 'T2 双摄 VLM 盘点（显式单职责）',
-                    isEn
-                      ? [`VLM: ${activeVlmShort} · TOP+WRIST only`, 'Called explicitly by S2 or Direct button', 'Counts 3 SKUs, 3 bins, foreign objects']
-                      : [`VLM: ${activeVlmShort} · 仅 TOP+WRIST`, '由 S2 显式调用或直控按钮触发（无隐式嵌套）', '自排除机械臂本体 · 返回绿垫/三仓/异物'],
-                  )}
-                  {renderSvgNode(
-                    'tool_executor',
-                    772,
-                    486,
-                    318,
-                    114,
-                    isEn ? 'S2 ToolExecutor Safety Gate' : 'S2 ToolExecutor 非阻塞闸门',
-                    isEn
-                      ? ['Pydantic strict schema · E-Stop gate', 'Exact call_id dedup & coalescing', 'No 3s semantic dedup swallow']
-                      : ['Pydantic 强校验 · E-Stop 互锁门禁', '精确 call_id 去重与并发合并', '已删除 3s 语义去重窗（连抓同料不吞单）'],
-                  )}
-
-                  {renderSvgNode(
-                    'vla_system1',
-                    60,
-                    700,
-                    482,
-                    110,
-                    isEn ? 'System 1 · Native 30Hz Zero-Clip Single-Owner Actor' : 'System 1 · 原生 30Hz 零限幅单主控 Actor',
-                    isEn
-                      ? [
-                          'Direct SOFollower.send_action (zero anti_whip clip, full PD pinch)',
-                          'Native STS3215 gripper HW protection · 4-state single thread (0 races)',
-                          '_active_op_id generation guard · 256KiB stderr drain · /dev/shm relay',
-                        ]
-                      : [
-                          '直通 SOFollower.send_action（零 anti_whip 限幅，完整夹紧预载）',
-                          '依赖原生夹爪硬件保护寄存器 · 4 态单线程 Actor（0 跨线程违例）',
-                          '_active_op_id 世代守卫防热切竞态 · 持续排空 stderr 防死锁',
-                        ],
-                  )}
-                  {renderSvgNode(
-                    'early_stop_guard',
-                    592,
-                    700,
-                    498,
-                    110,
-                    isEn ? 'PassiveRestWatcher Optional Auto-Finish (Zero False Stops)' : 'PassiveRestWatcher 被动回位早停（零误杀）',
-                    isEn
-                      ? [
-                          'Deleted grasp-attempt counter & 4s stall abort — never interrupts mid-air',
-                          `stop_on_rest=${stopOnRestOn ? 'true' : 'false'}: finishes only after excursion ≥20° & Rest settle 0.6s`,
-                          `${maxDurS}s cap (72-demo max 14.07s); set false for fixed-duration rollout`,
-                        ]
-                      : [
-                          '彻底删除抓空计数器与 4s 非 Rest 停滞拦截，永不半空误停',
-                          `stop_on_rest=${stopOnRestOn ? 'true' : 'false'}：离位 ≥20° 后回 Rest 静止 0.6s 才收尾`,
-                          `默认超时上限 ${maxDurS}s（覆盖 72 轨最大 14.07s），可一键纯固定时长裸跑`,
-                        ],
-                  )}
-
-                  {renderSvgNode(
-                    'estop_hold',
-                    60,
-                    906,
-                    482,
-                    106,
-                    isEn ? 'SIGUSR1 Hold-Position E-Stop & Broadcast Torque Release' : 'SIGUSR1 无锁自管道持位急停 & 断连卸力',
-                    isEn
-                      ? [
-                          'Async-signal-safe os.pipe wakeup (<1 ms) → Goal = Present mid-air lock',
-                          'Freezes chat (Resume / Disconnect); disconnect broadcasts Torque=0',
-                          'All-UI-tabs-closed grace auto-parks & releases serial + all V4L2 handles',
-                        ]
-                      : [
-                          '异步信号安全 pipe 唤醒（<1 ms）· 写入 Goal=Present 原地锁死',
-                          '急停冻结对话提供「恢复 / 断开卸力」；断连广播 Torque_Enable=0',
-                          '所有网页标签关闭超宽限期后自动归位/卸力并释放全部 V4L2 句柄',
-                        ],
-                  )}
-                  {renderSvgNode(
-                    'system0_retract',
-                    592,
-                    906,
-                    498,
-                    106,
-                    isEn ? 'System 0 · 3-Waypoint Anti-Scrape + Shoulder-Settle Barrier' : 'System 0 · 3 路点防刮板 + 肩轴收敛栅栏',
-                    isEn
-                      ? [
-                          'Zero URDF FK: opt. release → pan-locked lift → hover → park',
-                          'Closed-loop shoulder barrier at z=+98mm (lag >6° holds shoulder_lag_hold)',
-                          '1.2°/tick @ 30Hz · <35ms preemption by E-Stop / new VLA task / Pause',
-                        ]
-                      : [
-                          '删除 518 行 URDF 矩阵引擎：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕',
-                          '路点 2 (z=+98mm) 闭环等肩轴物理收敛，滞后 >6° 安全悬停 shoulder_lag_hold',
-                          '每 tick 1.2° @ 30Hz · <35 ms 随时响应急停/新任务/暂停热切换',
-                        ],
-                  )}
-
-                  {renderSvgNode(
-                    'trace_ledger',
-                    60,
-                    1102,
-                    498,
-                    68,
-                    isEn ? 'DebugTraceLedger Redacted Audit Trail (Isolated Test Logs)' : 'DebugTraceLedger 脱敏追踪账本（测试日志隔离）',
-                    [
-                      isEn
-                        ? 'Records tools, E-Stop & CoT · JSONL reload · Auto-redacts keys/paths'
-                        : '记录工具链、急停快车道与 CoT · JSONL 回载 · 自动脱敏路径与密钥',
-                    ],
-                    { compact: true },
-                  )}
-                  {renderSvgNode(
-                    'api_key_vault',
-                    592,
-                    1102,
-                    498,
-                    68,
-                    isEn ? 'Isolated API Key Vault (.api.key 0600 + Env)' : '共享风险隔离 API Key 管理系统（Phase 1 / 2 共用）',
-                    [
-                      isEn
-                        ? 'Memory-only load · Per-provider proxy cache · Never returned in plaintext'
-                        : '只读内存加载 (.api.key 0600) · 代理链路缓存 · 门禁实时探活',
-                    ],
-                    { compact: true },
-                  )}
+                  {/* Bottom Support Bar (2 Clickable Infra Cards + Version Strip) */}
+                  <rect x="32" y="738" width="976" height="96" rx="12" style={{ fill: 'var(--hd-slate-soft)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1.5" />
+                  <g {...clickableProps('trace_ledger', 'DebugTraceLedger', false)}>
+                    <rect x="48" y="750" width="462" height="40" rx="8" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-slate-border)' }} strokeWidth="1.2" />
+                    <text x="62" y="775" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                      {isEn ? '📋 DebugTraceLedger · Redacted Audit Trail ↗' : '📋 DebugTraceLedger · 全链路脱敏交互日志追踪 ↗'}
+                    </text>
+                  </g>
+                  <g {...clickableProps('api_key_vault', 'API Key Vault', false)}>
+                    <rect x="530" y="750" width="462" height="40" rx="8" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-slate-border)' }} strokeWidth="1.2" />
+                    <text x="544" y="775" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
+                      {isEn ? '🔐 Isolated API Key Vault · .api.key (0600, Zero Git) ↗' : '🔐 本地 API 密钥隔离库 · .api.key (0600 绝不入库) ↗'}
+                    </text>
+                  </g>
+                  <rect x="48" y="798" width="944" height="26" rx="6" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1" />
+                  <text x="60" y="815" className="hd-mono" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
+                    {isEn
+                      ? 'Baseline: Alice Sorting Factory Harness v1.4.0 · 3D GUI + Realtime Voice + Minimalist 3-Primitive Harness'
+                      : '基线版本：Alice Sorting Factory Harness v1.4.0 · 3D 车间 + 实时语音 + 极简三层具身 Harness'}
+                  </text>
                 </svg>
               </div>
 
@@ -1877,11 +1560,11 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                 </span>
                 <span className="eng-legend-item">
                   <i className="eng-legend-swatch sw-ext" />{' '}
-                  {isEn ? 'External · Zero-LLM Direct / Traces / Key Vault' : '外围层 · 零 LLM 直控 / 追踪 / 密钥库'}
+                  {isEn ? 'External · 3D GUI / Direct Bus / Traces / Key Vault' : '外围层 · 3D 车间 / 直控快车道 / 追踪 / 密钥库'}
                 </span>
                 <span className="eng-legend-item">
                   <i className="eng-legend-swatch sw-cycle" />{' '}
-                  {isEn ? 'Dashed Multi-Round Observation Loop' : '虚线多轮观测回路'}
+                  {isEn ? 'Dashed Multi-Round Observation Loop' : '虚线多轮真实观测回流'}
                 </span>
               </div>
             </>

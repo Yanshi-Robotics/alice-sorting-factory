@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from app.api.cameras import router as cameras_router, ws_router as cameras_ws_router
 from app.api.routes import router as core_router
@@ -29,7 +31,7 @@ from app.providers.vision.camera_hub import CameraHub
 from app.providers.vision.vlm_inspector import VlmInventoryService
 from app.robotics.supervisor import VlaSupervisorManager
 
-__version__ = "1.3.1"
+__version__ = "1.4.0"
 DEFAULT_FRONTEND_DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 mimetypes.add_type("model/gltf-binary", ".vrm")
@@ -39,18 +41,37 @@ mimetypes.add_type("application/wasm", ".wasm")
 mimetypes.add_type("application/javascript", ".mjs")
 
 
-def _mount_frontend_spa(app: FastAPI, dist_dir: Path) -> None:
+def _normalize_ui_mode(raw: str | None) -> Literal["gui", "debug"]:
+    val = (raw or "gui").strip().lower()
+    return "debug" if val == "debug" else "gui"
+
+
+def _render_spa_index(index_html: Path, default_ui_mode: Literal["gui", "debug"]) -> HTMLResponse:
+    raw = index_html.read_text(encoding="utf-8")
+    boot_script = f"<script>window.__ALICE_BOOT_MODE__={json.dumps(default_ui_mode)};</script>"
+    if "</head>" in raw:
+        html = raw.replace("</head>", f"  {boot_script}\n  </head>", 1)
+    else:
+        html = f"{boot_script}\n{raw}"
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
+
+
+def _mount_frontend_spa(
+    app: FastAPI,
+    dist_dir: Path,
+    default_ui_mode: Literal["gui", "debug"] = "gui",
+) -> None:
     resolved_root = dist_dir.resolve()
     index_html = resolved_root / "index.html"
     if not index_html.is_file():
         return
 
     @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
-    async def serve_spa_root() -> FileResponse:
-        return FileResponse(index_html, media_type="text/html")
+    async def serve_spa_root() -> HTMLResponse:
+        return _render_spa_index(index_html, default_ui_mode)
 
     @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
-    async def serve_spa_asset(full_path: str) -> FileResponse:
+    async def serve_spa_asset(full_path: str) -> Any:
         if full_path.startswith(("api/", "ws/")) or full_path in ("api", "ws"):
             raise HTTPException(status_code=404, detail="Not Found")
         candidate = (resolved_root / full_path).resolve()
@@ -63,7 +84,7 @@ def _mount_frontend_spa(app: FastAPI, dist_dir: Path) -> None:
             return FileResponse(candidate, media_type=media_type)
         if "." in Path(full_path).name:
             raise HTTPException(status_code=404, detail="Asset not found")
-        return FileResponse(index_html, media_type="text/html")
+        return _render_spa_index(index_html, default_ui_mode)
 
 
 def create_app(
@@ -75,6 +96,7 @@ def create_app(
     frontend_dist_dir: Path | None = None,
     serve_frontend: bool = True,
     client_disconnect_grace_s: float = 3.0,
+    default_ui_mode: Literal["gui", "debug"] | None = None,
 ) -> FastAPI:
     shutdown_event = asyncio.Event()
 
@@ -137,6 +159,7 @@ def create_app(
     tool_executor = ToolExecutor(
         event_bus=event_bus,
         estop_checker=lambda: robot_worker.estop_latched,
+        debug_tracer=debug_tracer,
     )
     register_factory_tools(
         tool_executor,
@@ -159,6 +182,8 @@ def create_app(
         event_bus=event_bus,
     )
 
+    resolved_ui_mode = _normalize_ui_mode(default_ui_mode or os.environ.get("ALICE_UI_MODE"))
+    app.state.default_ui_mode = resolved_ui_mode
     app.state.shutdown_event = shutdown_event
     app.state.settings_store = settings_store
     app.state.models_dir = resolved_models_dir
@@ -184,7 +209,7 @@ def create_app(
     app.include_router(core_router)
 
     if serve_frontend:
-        _mount_frontend_spa(app, frontend_dist_dir or DEFAULT_FRONTEND_DIST_DIR)
+        _mount_frontend_spa(app, frontend_dist_dir or DEFAULT_FRONTEND_DIST_DIR, default_ui_mode=resolved_ui_mode)
     return app
 
 

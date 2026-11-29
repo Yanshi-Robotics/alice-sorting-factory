@@ -122,7 +122,7 @@ export function ApiKeyManagerModal({ open, onClose, onKeysChanged }: ApiKeyManag
     setBusy(`del-${provider}`)
     setFeedback('')
     try {
-      const r = await fetch(`/api/keys/${provider}`, { method: 'DELETE' })
+      const r = await fetch(`/api/keys/${provider}?protect_active=true`, { method: 'DELETE' })
       const d = (await r.json()) as { keys?: Record<string, KeyReadinessEntry>; detail?: string }
       if (r.ok && d.keys) {
         setKeys(d.keys)

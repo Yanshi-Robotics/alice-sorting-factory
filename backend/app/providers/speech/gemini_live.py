@@ -304,6 +304,7 @@ class GeminiLiveRelaySession:
     conversation_hub: UnifiedConversationHub | None = None
     settings_store: SettingsStore | None = None
     harness: Any | None = None
+    debug_tracer: Any | None = None
     session_id: str = "default"
     billing: GeminiLiveBillingTracker = field(init=False)
     resumption_handle: str | None = None
@@ -329,15 +330,10 @@ class GeminiLiveRelaySession:
     def _compile_harness_bundle(self, *, drift_reinforcement: bool = False) -> Any | None:
         if self.harness is None or self.settings_store is None:
             return None
-        from app.core.harness_runtime import build_harness_world_snapshot
-
-        live = self._refresh_settings()
-        snap = build_harness_world_snapshot(self.settings_store, self.robot_worker)
         return self.harness.compile_prompt(
-            target="openai_realtime",
-            language_policy=live.language,
-            snapshot=snap,
-            session_id=self.session_id,
+            self.settings_store,
+            self.robot_worker,
+            target="gemini_live",
             drift_reinforcement=drift_reinforcement,
         )
 
@@ -437,6 +433,7 @@ class GeminiLiveRelaySession:
                     self.session_id,
                     role="user",
                     source="realtime",
+                    event_type="message",
                     text=text,
                 )
             await send_upstream({"realtimeInput": {"text": text}})
@@ -567,6 +564,7 @@ class GeminiLiveRelaySession:
                         session_id=self.session_id,
                         call_id=call_id,
                         source="realtime",
+                        async_dispatch=True,
                         send_client=send_client,
                     ),
                 )
@@ -604,11 +602,29 @@ class GeminiLiveRelaySession:
                 piece = str(in_tr.get("text") or "")
                 if piece:
                     self._input_transcript_parts.append(piece)
+                    acc_text = "".join(self._input_transcript_parts).strip()
+                    from factory_harness import is_estop_intent
+
+                    if acc_text and is_estop_intent(acc_text) and self.robot_worker is not None:
+                        await self.robot_worker.trigger_estop(reason="voice_estop_fastpath")
+                        if self.debug_tracer is not None:
+                            self.debug_tracer.record(
+                                kind="ws_event",
+                                title="Voice E-Stop Fast-Path (Gemini Live)",
+                                direction="voice -> system0",
+                                status="warning",
+                                summary=f"语音触发紧急持位急停：{acc_text}",
+                                provider="gemini_live",
+                                model=self.settings.gemini_live_model,
+                                session_id=self.session_id,
+                                payload={"transcript": acc_text},
+                            )
+                        await send_client({"type": "relay.estop_fastpath", "transcript": acc_text})
                     await send_client(
                         {
                             "type": "gemini.input_transcript",
                             "delta": piece,
-                            "text": "".join(self._input_transcript_parts).strip(),
+                            "text": acc_text,
                         }
                     )
 
@@ -668,7 +684,20 @@ class GeminiLiveRelaySession:
                         self.session_id,
                         role="user",
                         source="realtime",
+                        event_type="message",
                         text=user_text,
+                    )
+                if user_text and self.debug_tracer is not None:
+                    self.debug_tracer.record(
+                        kind="ws_event",
+                        title="Voice User Transcript (Gemini Live)",
+                        direction="user -> system2",
+                        status="ok",
+                        summary=user_text[:120],
+                        provider="gemini_live",
+                        model=self.settings.gemini_live_model,
+                        session_id=self.session_id,
+                        payload={"role": "user", "transcript": user_text},
                     )
                 if alice_text:
                     if not self._emitted_expression_this_turn:
@@ -681,21 +710,27 @@ class GeminiLiveRelaySession:
                             self.session_id,
                             role="assistant",
                             source="realtime",
+                            event_type="message",
                             text=alice_text,
                         )
-                    if self.harness is not None and self.settings_store is not None:
-                        from app.core.harness_runtime import build_harness_world_snapshot
-
-                        live = self._refresh_settings()
-                        snap = build_harness_world_snapshot(self.settings_store, self.robot_worker)
-                        insp = self.harness.inspect_assistant_turn(
+                    if self.debug_tracer is not None:
+                        self.debug_tracer.record(
+                            kind="ws_event",
+                            title="Voice Assistant Reply (Gemini Live)",
+                            direction="system2 -> user",
+                            status="ok",
+                            summary=alice_text[:120],
+                            provider="gemini_live",
+                            model=self.settings.gemini_live_model,
                             session_id=self.session_id,
+                            payload={"role": "assistant", "text": alice_text},
+                        )
+                    if self.harness is not None and self.settings_store is not None:
+                        insp = self.harness.inspect_assistant_turn(
+                            self.settings_store,
+                            self.robot_worker,
                             text=alice_text,
-                            language_policy=live.language,
-                            snapshot=snap,
-                            drift_policy=getattr(live, "language_drift_policy", "soft"),
                             target="gemini_live",
-                            count_as_turn=True,
                         )
                         if insp.drifted:
                             self.reconnect_requested_reason = "language_drift"
@@ -742,6 +777,7 @@ async def run_gemini_live_relay_websocket(websocket: WebSocket) -> None:
         return
 
     harness = getattr(websocket.app.state, "harness", None)
+    debug_tracer = getattr(websocket.app.state, "debug_tracer", None)
     session = GeminiLiveRelaySession(
         settings=settings,
         robot_worker=robot_worker,
@@ -749,6 +785,7 @@ async def run_gemini_live_relay_websocket(websocket: WebSocket) -> None:
         conversation_hub=conversation_hub,
         settings_store=store,
         harness=harness,
+        debug_tracer=debug_tracer,
         session_id=session_id,
     )
 
@@ -931,5 +968,5 @@ async def run_gemini_live_relay_websocket(websocket: WebSocket) -> None:
         finally:
             with contextlib.suppress(Exception):
                 await upstream.close()
-            if client_disconnected:
-                return
+        if client_disconnected:
+            return

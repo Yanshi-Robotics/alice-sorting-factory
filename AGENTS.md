@@ -28,9 +28,9 @@ Standalone open-source 3D Physical-AI **Cyber Sorting Factory** application pair
 - `scripts/` — Setup, policy pull/SHA-256 verification, OSS hygiene audit, and Blender 5.2 asset/bake pipelines.
 - `temp/` — Gitignored local secrets (`temp/local/.env.local`), local runtime config (`temp/local/settings.local.json`), rollout logs (`temp/rollout_logs/`), and build/test caches.
 
-## Minimalist Engineering & Safety Invariants (v1.3.0)
+## Minimalist Engineering & Safety Invariants (v1.4.0)
 
-1. **Zero hardware auto-motion**: Startup NEVER opens serial ports, enables motor torque, or runs rollouts. Real hardware activates ONLY after explicit operator click (`POST /api/vla/connect`).
+1. **Zero hardware auto-motion & Dual Launch Modes**: Startup NEVER opens serial ports, enables motor torque, or runs rollouts. Real hardware activates ONLY after `POST /api/config/check` returns `PASS` and explicit operator click (`POST /api/vla/connect`). Use `make run-gui` / `scripts/launch.py --mode gui` for the 3D Cyber Gate + Workshop GUI (`alice-wasteland-v1.vrm`, left 3-screen control-room bay `tri-monitor-console-v1.glb`, 4-tier real-time voice), or `make run-debug` / `scripts/launch.py --mode debug` for the lightweight 2D `EngineeringConsole` (strictly zero Three.js / R3F / VRM chunks loaded via `React.lazy`).
 2. **Native LeRobot `0.6.1` zero-clip passthrough**: NEVER re-introduce software `Goal_Position - Present_Position` slew clipping, heuristic grasp-attempt counters, non-rest stall interceptors, or hidden VLM callbacks inside tool handlers. Each tool does ONE job.
 3. **3 Physical Minimal Invariants**:
    - **Single-owner `SOFollower` handle (0 ms torque drop)**: Mode/task transitions (`IDLE ↔ VLA_RUN ↔ GO_REST ↔ ESTOP_HOLD`) NEVER call `robot.disconnect()`.

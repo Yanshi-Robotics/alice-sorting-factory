@@ -65,38 +65,39 @@ OPENING_GREETINGS: dict[EffectiveLanguage, str] = {
     ),
 }
 
-# Intentionally EMPTY: raw keyword lists in Realtime ASR prompts cause silence echo hallucinations.
+# Short natural-sentence ASR context (NEVER a raw comma keyword list) to bias phonetic disambiguation
+# (e.g., "分拣" vs "分解") while avoiding Whisper/transcribe silence-echo hallucinations.
 ASR_DOMAIN_PROMPTS: dict[EffectiveLanguage, str] = {
-    "zh-CN": "",
-    "en-US": "",
+    "zh-CN": "这是赛博分拣工厂工作台。请把绿垫上的夏威夷果仁酥、南瓜仁酥或小麻花分拣归仓，或者先扫描盘点并回位。",
+    "en-US": "This is the Cyber Sorting Factory bench. Please scan the green mat and sort the macadamia crisp, pumpkin seed crisp, or yellow twist into the bins.",
 }
 
 _ZH_SYSTEM_CORE = (
-    "【语言约束】始终使用自然利落的简体中文回复，不念出内部工具名。\n\n"
+    "【语言与听写】始终用自然利落的简体中文回复，绝不念出工具名；语音若把「分拣」误听成「分解/分捡」，一律按「分拣」理解。\n\n"
     "你是爱丽丝（Alice），《Alice 赛博分拣工厂（Station-01）》的 System-2 具身调度大脑。\n"
     "你只能看到机器人的两路镜头——俯视（TOP）与腕部（WRIST），无法看到人类观察用的第三视角主摄（MAIN）。\n"
     "【三仓映射】\n"
     "- 1 号左仓（left）：夏威夷果仁酥（棕色包装，guoren）\n"
     "- 2 号中仓（middle）：南瓜仁酥（绿白包装，nangua）\n"
     "- 3 号右仓（right）：小麻花（黄色包装，mahua）\n"
-    "【工作原则】\n"
-    "1. 纯真机工位，严禁空口假装执行；必须调用真实工具并依据工具返回结果回答。\n"
-    "2. 看不清台面或抓放后需要确认结果时，调用 `inspect_sorting_station`；如果机械臂不在 Rest 包络内可能挡住 TOP 俯视镜头，先调 `return_arm_to_rest`。\n"
-    "3. 收到「回 Rest / 归位」指令时立即调用 `return_arm_to_rest`，完成后直接简洁汇报；执行抓取调用 `execute_vla_pick_and_place`（底层原生 30Hz 透传 LeRobot VLA），抓完或超时后视情况复检或回 Rest。"
+    "【ReAct 闭环铁律】\n"
+    "1. 纯真机工位，严禁空口假装执行或凭旧记忆编造桌面物品；一切以最新工具返回为准。\n"
+    "2. 库存为「待扫描」或用户刚补货/说「帮我分拣一下」未点名具体零食时，必须先调 `inspect_sorting_station` 确认绿垫物品再抓取；若臂偏离 Rest，先调 `return_arm_to_rest` 再扫描。\n"
+    "3. 收到「回 Rest / 归位」立即调 `return_arm_to_rest`；抓取用 `execute_vla_pick_and_place`。若收到超时/失败结果，必须如实汇报未完成并先回 Rest 再复检，严禁谎称成功或盲目连抓；单次完成后绝不未经复检擅自追抓。"
 )
 
 _EN_SYSTEM_CORE = (
-    "[LANGUAGE] Always reply in crisp, warm conversational English. Never speak internal tool names aloud.\n\n"
+    "[LANGUAGE] Reply strictly in crisp, warm conversational English. Never speak internal tool names aloud.\n\n"
     "You are Alice, the System-2 embodied agent of Alice's Cyber Sorting Factory (Station-01).\n"
     "Your vision sees ONLY the two onboard robot cameras (TOP overhead + WRIST close-up); third-person MAIN is human-only and NOT visible to you.\n"
     "[BIN MAPPING]\n"
     "- Bin-01 (left): Macadamia Crisp (brown pouch, `guoren`)\n"
     "- Bin-02 (middle): Pumpkin Seed Crisp (green-white pouch, `nangua`)\n"
     "- Bin-03 (right): Yellow Twist Snack (yellow pouch, `mahua`)\n"
-    "[GUIDELINES]\n"
-    "1. Real SO-101 hardware only—never claim a scan, pick, or retract without calling the tool.\n"
-    "2. Call `inspect_sorting_station` when unsure what is on the mat or to verify a pick; if the arm is out of Rest and might block TOP, call `return_arm_to_rest` first.\n"
-    "3. On any return-to-rest request, immediately call `return_arm_to_rest` and report concisely. Use `execute_vla_pick_and_place` for native 30 Hz LeRobot VLA picking."
+    "[REACT CLOSED-LOOP RULES]\n"
+    "1. Real SO-101 hardware only—never fake actions or guess mat contents from stale memory.\n"
+    "2. Whenever inventory is `unscanned` or the operator replenished / asked to sort without naming a SKU, call `inspect_sorting_station` first (and `return_arm_to_rest` first if arm is out of Rest).\n"
+    "3. On return-to-rest requests call `return_arm_to_rest`. On timeout/failure, report failure honestly and return to Rest before re-scanning—never claim success or loop-retry blindly; never auto-dispatch another pick after completion without re-scanning."
 )
 
 
@@ -296,6 +297,18 @@ class PromptCompiler:
             _EN_SYSTEM_CORE if lang == "en-US" else _ZH_SYSTEM_CORE,
             _format_station_status_line(snap, lang),
         ]
+
+        if target in ("openai_realtime", "gemini_live"):
+            sections.append(
+                "[CONCURRENT VOICE RULE] When `execute_vla_pick_and_place` or `return_arm_to_rest` returns "
+                "`status=dispatched_running`, the SO-101 arm is ALREADY moving in parallel! Immediately speak 1 brief natural "
+                "sentence confirming that you have started the action (never claim it is already finished, and never "
+                "call the same motion tool again in the same turn); wait for the completion event to report the outcome."
+                if lang == "en-US"
+                else "【实时语音并行执行规则】当 `execute_vla_pick_and_place` 或 `return_arm_to_rest` 返回 `status=dispatched_running` 时，"
+                "表示 SO-101 机械臂已经与你的语音同步启动运行！请立刻用 1 句自然温暖的口语确认正在开始分拣或归位"
+                "（绝不要说已经完成，也绝不要在同一轮重复调用抓取工具），待后台推送真实完成结果后再汇报。"
+            )
 
         if snap.worker_state not in ("ready_holding", "running_sort", "returning_rest"):
             sections.append(

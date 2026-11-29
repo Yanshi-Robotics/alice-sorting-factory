@@ -23,10 +23,12 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes('vite/preload-helper') || id.includes('node_modules/react') || id.includes('node_modules/scheduler')) {
+            return 'vendor-react'
+          }
           if (id.includes('node_modules/three/')) return 'vendor-three'
           if (id.includes('node_modules/@pixiv/')) return 'vendor-vrm'
           if (id.includes('node_modules/@react-three/')) return 'vendor-r3f'
-          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'vendor-react'
           return undefined
         },
       },

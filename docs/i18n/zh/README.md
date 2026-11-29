@@ -4,10 +4,10 @@
 
 **面向 SO-101 真机 VLA 分拣的极简三层具身 Agent Harness**
 
-[![Version](https://img.shields.io/badge/version-v1.3.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.3.1)
+[![Version](https://img.shields.io/badge/version-v1.4.0-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square)](../../../LICENSE)
 [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1%20%E5%8E%9F%E7%94%9F%E9%9B%B6%E9%99%90%E5%B9%85%E9%80%8F%E4%BC%A0-059669?style=flat-square)](#系统架构)
-[![UI](https://img.shields.io/badge/%E6%8E%A7%E5%88%B6%E5%8F%B0-%E4%B8%AD%E8%8B%B1%E5%8F%8C%E8%AF%AD%E5%88%87%E6%8D%A2-7c3aed?style=flat-square)](#5-启动与操作说明)
+[![UI](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](#5-启动与操作说明)
 
 <a href="../../../README.md"><img src="https://img.shields.io/badge/Language-English-2f81f7?style=flat-square" alt="English"></a>
 <a href="README.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-e67e22?style=flat-square" alt="简体中文"></a>
@@ -128,9 +128,22 @@ startup:
   auto_enter_on_pass: false    # 保持 false，确保启动阶段绝不自动上电接管力矩
 
 ai:
-  provider: "openai"           # openai | deepseek | gemini | ollama
-  model: "gpt-6.2-sol"         # 也可直接在网页启动门禁与主控台实时切换
+  provider: "openai"           # 纯文字对话与 ReAct 规划：openai | deepseek | gemini | ollama
+  model: "gpt-6.2-sol"         # 也可在 3D 闸门、设置中心与 Debug 控制台实时切换
   reasoning_effort: "low"      # none (gpt-5.4) | low | medium | high
+
+vlm:
+  provider: "openai"           # 独立 TOP+WRIST 视觉理解模型（可与任意语音/对话模型自由混搭）
+  model: "gpt-6.2-astra"       # 如 gpt-6.2-astra | gpt-6.2-sol | gemini-3.8-flash | qwen3-vl:8b
+  reasoning_effort: "low"
+  max_image_dim: 768           # 384–1280 像素（更高分辨率显著降低三仓边界计数抖动）
+  detail: "high"               # low | auto | high（TOP 俯视镜头解析精度）
+
+voice:
+  interaction_mode: "voice"    # voice | text
+  voice_tier: "cloud_realtime" # cloud_realtime | gemini_live | hybrid_balanced | local_offline
+  realtime_model: "gpt-realtime"
+  realtime_voice: "marin"      # marin | shimmer | coral | sage | ballad | alloy | verse | cedar
 
 robot:
   follower_port: "/dev/serial/by-id/..."
@@ -147,32 +160,29 @@ robot:
 - **环境变量**：导出 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY` 或 `GEMINI_API_KEY`。
 - **100% 本地离线**：启动本地 `ollama serve` 并在启动门禁选择 `Ollama · qwen3-vl:8b`。
 
-### 5. 启动与操作说明
+### 5. 启动与操作说明（统一 3D GUI 入口 + 内置低调维修 / Debug 视图）
 
 ```bash
-# 编译前端并以单进程统一模式启动于 http://127.0.0.1:8178
-make start
+# 统一单入口启动（默认打开 3D 赛博分拣工厂 GUI：http://127.0.0.1:8178）
+make start        # 构建前端并启动统一服务
+make run          # 若 frontend/dist 已构建，直接启动
+make dev          # 开发者热更新模式（后端 :8179 + Vite :8178）
 
-# 若 frontend/dist 已构建，可直接启动
-make run
-
-# 开发者热更新模式（后端 :8179 + Vite :8178）
-make dev
+# 如需无 3D 渲染直接以纯 2D Debug 模式启动（命令行快捷参数）
+python3 scripts/launch.py --mode debug   # 或：make run-debug
 ```
 
 浏览器打开 **`http://127.0.0.1:8178`**：
 
-1. **一键中英双语切换（`🌐 EN / 中文`）**：
-   - 启动门禁与顶栏均提供双语切换按钮。点击后不仅整个控制台界面（主控台、3 张架构图、追踪日志）即时切换，还会同步 `PUT /api/settings`，令后端 System-2 Prompt 编译器与 Alice 回复语言无缝同步切换。
-2. **启动门禁（`PASS` / `SHALL NOT PASS`）**：
-   - 可在门禁页面直接切换 VLM/LLM 模型预设（`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-5.4`、`deepseek-v4-pro`、`deepseek-flash`、`gemini-3.8-flash`、`ollama qwen3-vl:8b`），自动写入 `config/config.yaml` 并实时重新探活。
-   - 在您确认桌面无障碍并手动点击 **✅ PASS · 进入主控台** 之前，机械臂保持**完全断连不使能力矩**。
-3. **主控台（`🏠 主控台`）**：
-   - **零 LLM 直控条**：点击 **🥜 直抓果仁 / 🎃 直抓南瓜 / 🥨 直抓麻花 / 🔍 扫描 / ⏸ 暂停持位 / ↩ 回 Rest / 🛑 急停**，不经过大模型直达底层 Actor（`<35 ms` 全向热切换）。
-   - **自然语言 ReAct 对话**：通过自然语言或 `⚡ 动作` 模板指挥 Alice 盘点台面、分拣单品或全自动分拣；可展开 `ReAct 闭环链` 查看每步工具入参、观测与推理链。
-   - **持位急停（`Esc` / 🛑 急停）**：原地锁死所有关节并冻结右侧对话，提供 **▶ 恢复**（保持力矩继续）或 **⏏ 断开连接**（广播 `Torque_Enable=0` 卸力并释放串口与全部相机句柄）。
-4. **架构图（`🗺 Harness 架构`）与追踪台（`📜 交互与追踪`）**：
-   - 点击任意架构节点可弹窗查看实时 System Prompt 与契约；在追踪台可按类型筛选或导出脱敏 JSON 日志。
+1. **3D 赛博入口闸门（语音/对话模型与 TOP+WRIST 视觉模型完全独立解耦）**：
+   - 身着废土工装服的 Alice（`alice-wasteland-v1.vrm`）驻守在雨夜装甲闸门前。
+   - 右侧玻璃面板支持选择交互模式（语音 + 文字 / 纯文字），并分别独立配置 **语音/对话模型**（`OpenAI Realtime`、`Gemini 3.8 Live`、`DeepSeek + 本地 SenseVoice/Kokoro`、`Ollama 100% 离线`）与 **TOP+WRIST 视觉理解模型（`vlm:`）**（支持跨厂商自由混搭，例如 Gemini Live 语音 + OpenAI `gpt-6.2-astra` VLM 或本地 `qwen3-vl:8b`）；支持入口内联直填 API Key 与 **🔑 密钥管理**，并通过 `POST /api/config/check` 双通道就绪核验后解锁闸门并连接 SO-101。
+2. **3D 分拣车间、左侧三屏安防监控台与加固 ReAct 闭环**：
+   - **左侧三块直显监控屏**：左侧上下叠放 `TOP` 俯视 + `WRIST` 腕部（内倾 `+10°`）与右侧 `MAIN` 主屏同框常显，直连 `/ws/cameras?roles=top,wrist,main&fps=12` 多路复用二进制流；点击屏幕即可切换 `monitor_inspector` 特写并显示顶部悬浮监控退出/切角控制条。
+   - **四档实时语音、WASM 唇形同步与闭环 ReAct 守卫**：集成 `wlipsync@1.3.1` 五元音口型、11 套单槽 `.vrma` 动画、可选本地 BlazeFace 视线追踪、WebRTC/SSE 完整工具调用状态机（抓取后库存自动标 `stale` 强制重盘点、超时未归位防盲重抓守卫、`tool_exec` 全链路追踪）、机械臂忙碌自动静音的主动陪聊引擎 + 60 秒离席退回闸门外节能守卫、纯展示模式（`H` 键），以及 `<1 ms` 语音 / `Esc` 急停快通道。
+   - **车间直控抽屉与草稿事务设置中心**：内置零 LLM 单品直抓 / 双摄盘点 / 暂停持位 / 回 Rest / 安全断开；设置中心采用显式 `取消`/`保存设置` 草稿事务，支持独立切换语音与 VLM 模型、逐音色试听（`POST /api/voice/test`）、Kokoro 语速/音量滑块、实时麦克风电平条、后端权威 6 槽激活链路与 GPU 显存遥测，以及用户摄像头切换。
+3. **左下角低调「🔧 维修」入口 ↔ 2D Debug 控制台（共享底层通道与全量记录）**：
+   - 在 3D 入口或 3D 车间点击左下角低调的 **`🔧 维修`** 按钮，可原地无缝切入 2D 工程 Debug 控制台（不断开真机、不掉力矩）。两侧共享同一 `station-01` 会话与底层通道，3D 页面里的文字 SSE 流式对话、WebRTC 实时语音转录、工具调用与急停记录均可在 Debug 对话栏与 **`📜 交互与追踪`** 实时查看；点右上角 **`🏭 返回 3D 界面`** 即可无缝回到 3D 车间。
 
 ---
 
@@ -215,8 +225,8 @@ python3 scripts/generate_readme_diagrams.py
 
 ## 版本路线图
 
-- **v1.3.1（当前版本 · Phase 1 Harness）**：极简 3 原语架构、原生 LeRobot `0.6.1` 零限幅透传、3 路点防刮板 + 肩轴收敛栅栏回 Rest、`<35 ms` 全向零掉臂热切换、零 LLM 直控条、启动门禁 VLM 切换器、控制台与 System-2 一键中英双语切换，以及出版级中英双语 SVG 架构文档。
-- **下一阶段（Phase 2）**：完整 3D 赛博分拣工厂舞台（Three.js / R3F + VRM 1.0 Alice 数字人）与多档实时语音交互。
+- **v1.4.0（当前版本 · Phase 2A 3D GUI、VLM/语音独立解耦与闭环 ReAct 加固）**：完整 3D 赛博入口闸门与分拣车间、废土工装服 Alice VRM 1.0（`alice-wasteland-v1.vrm`）与 11 套单槽 `.vrma` 动画、左侧三屏直显安防监控台（`tri-monitor-console-v1.glb` 直连 `/ws/cameras`）、独立 `vlm:` 视觉模型与四档实时语音（`OpenAI Realtime` / `Gemini 3.8 Live` / `DeepSeek + SenseVoice/Kokoro` / `Ollama 离线`）自由混搭 + WASM `wLipSync`、闭环 ReAct 防陈旧盘点与防盲重抓守卫 + SSE 流式对话、草稿事务设置中心（逐音色试听 + 6 槽链路与显存遥测）、纯展示模式（`H`），以及双模式启动脚本（`make run-gui` 与零 WebGL `make run-debug`）。
+- **v1.3.1（Phase 1 Harness）**：极简 3 原语架构、原生 LeRobot `0.6.1` 零限幅透传、3 路点防刮板 + 肩轴收敛栅栏回 Rest、`<35 ms` 全向零掉臂热切换、零 LLM 直控条、中英双语控制台，以及出版级中英双语 SVG 架构文档。
 
 ---
 

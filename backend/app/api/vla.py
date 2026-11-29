@@ -1,6 +1,7 @@
 """VLA lifecycle, preflight, direct deterministic robot controls (zero LLM), and E-Stop FastAPI routes."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -24,6 +25,7 @@ class ConnectVlaRequest(BaseModel):
 class DisconnectVlaRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = "operator_disconnect"
+    safe_park_first: bool = False
 
 
 class AutoSortRequest(BaseModel):
@@ -52,9 +54,9 @@ class ReasonRequest(BaseModel):
 
 @router.get("/api/vla/preflight")
 @router.get("/api/robot/vla/preflight")
-async def get_vla_preflight(request: Request) -> dict[str, Any]:
+async def get_vla_preflight(request: Request, deep: bool = True) -> dict[str, Any]:
     mgr: VlaSupervisorManager = request.app.state.robot_worker
-    return mgr.preflight()
+    return await asyncio.to_thread(mgr.preflight, deep_probe=deep)
 
 
 @router.get("/api/vla/policies")
@@ -80,11 +82,24 @@ async def post_vla_connect(
 
 
 @router.post("/api/vla/disconnect")
-async def post_vla_disconnect(
-    request: Request, payload: DisconnectVlaRequest | None = None
-) -> dict[str, Any]:
+async def post_vla_disconnect(request: Request) -> dict[str, Any]:
     mgr: VlaSupervisorManager = request.app.state.robot_worker
-    return await mgr.disconnect_vla_worker(reason=payload.reason if payload else "operator_disconnect")
+    reason = "operator_disconnect"
+    safe_park_first = False
+    raw_body = await request.body()
+    if raw_body and raw_body.strip():
+        from fastapi import HTTPException
+        from pydantic import ValidationError
+
+        try:
+            parsed = DisconnectVlaRequest.model_validate_json(raw_body)
+            reason = parsed.reason
+            safe_park_first = parsed.safe_park_first
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+    if safe_park_first:
+        return await mgr.safe_disconnect_for_page_unload(reason=reason)
+    return await mgr.disconnect_vla_worker(reason=reason)
 
 
 @router.post("/api/vla/auto-sort")

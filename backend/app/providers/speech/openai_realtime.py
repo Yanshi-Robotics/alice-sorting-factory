@@ -213,8 +213,13 @@ def build_realtime_ga_session_config(
     asr_prompt: str | None = None,
 ) -> dict[str, Any]:
     """Build exact OpenAI Realtime GA nested session payload (no flat beta keys)."""
-    from app.core.harness_runtime import create_default_harness
-    from factory_harness import ASR_DOMAIN_PROMPTS, LanguagePolicy, resolve_effective_language
+    from factory_harness import (
+        ASR_DOMAIN_PROMPTS,
+        LanguagePolicy,
+        PromptCompiler,
+        WorldSnapshot,
+        resolve_effective_language,
+    )
 
     turn_detection: dict[str, Any] | None
     if settings.full_duplex:
@@ -227,7 +232,11 @@ def build_realtime_ga_session_config(
     else:
         turn_detection = None
 
-    eff_lang = resolve_effective_language(LanguagePolicy(mode=settings.language))
+    lang_policy = LanguagePolicy(
+        mode=settings.language,
+        drift_policy=settings.language_drift_policy,
+    )
+    eff_lang = resolve_effective_language(lang_policy)
     resolved_asr_prompt = (asr_prompt if asr_prompt is not None else ASR_DOMAIN_PROMPTS[eff_lang]).strip()
     transcription: dict[str, Any] = {
         "model": settings.realtime_transcribe_model,
@@ -247,10 +256,11 @@ def build_realtime_ga_session_config(
     )
     resolved_tools = tools
     if resolved_tools is None:
-        resolved_tools = create_default_harness().prompt_compiler.compile(
+        snap = WorldSnapshot(inventory=inventory) if inventory is not None else WorldSnapshot()
+        resolved_tools = PromptCompiler().compile(
             target="openai_realtime",
-            language_policy=settings.language,
-            snapshot=None,
+            language_policy=lang_policy,
+            snapshot=snap,
         ).tools
 
     session: dict[str, Any] = {
@@ -467,6 +477,7 @@ class RealtimeRelaySession:
     conversation_hub: UnifiedConversationHub | None = None
     settings_store: SettingsStore | None = None
     harness: Any | None = None
+    debug_tracer: Any | None = None
     session_id: str = "default"
     billing: RealtimeBillingTracker = field(init=False)
     active_assistant_item_id: str | None = None
@@ -504,15 +515,10 @@ class RealtimeRelaySession:
     def _compile_harness_bundle(self, *, drift_reinforcement: bool = False) -> Any | None:
         if self.harness is None or self.settings_store is None:
             return None
-        from app.core.harness_runtime import build_harness_world_snapshot
-
-        live = self._live_settings()
-        snap = build_harness_world_snapshot(self.settings_store, self.robot_worker)
         return self.harness.compile_prompt(
+            self.settings_store,
+            self.robot_worker,
             target="openai_realtime",
-            language_policy=live.language,
-            snapshot=snap,
-            session_id=self.session_id,
             drift_reinforcement=drift_reinforcement,
         )
 
@@ -679,17 +685,21 @@ class RealtimeRelaySession:
         await send_client(build_expression_event("warm_smile", "wave"))
         self._response_emitted_expression = True
 
-        who = f"熟客「{guest_name.strip()}」" if guest_name and guest_name.strip() else "朋友"
-        greet_cue = (
-            custom_prompt.strip()
-            if custom_prompt and custom_prompt.strip()
+        live = self._live_settings()
+        who = f"操作员「{guest_name.strip()}」" if guest_name and guest_name.strip() else "操作员"
+        default_cue = (
+            "The operator just entered the Cyber Sorting Factory Bay and opened voice dispatch. "
+            "Greet them warmly in 1–2 concise natural English sentences as Alice, the Chief Dispatch Officer, "
+            "noting Station-01 and the 3-screen monitor bay are online and ready to sort items on the green mat."
+            if live.language == "en-US"
             else (
-                f"现在{who}刚刚推门走进爱丽丝的零食吧，打开了语音通话坐在吧台对面。"
-                "请用 1–2 句温暖、鲜活、带一点小俏皮的日常中文主动打招呼欢迎，"
-                "欢迎来到我的赛博分拣工厂！我是 Alice，我可以帮你视觉识别台面物品并指挥 SO-101 机械臂精准分拣归位。"
-                "严禁使用客服腔和“您”。"
+                f"现在{who}刚刚通过赛博工厂安检闸门进入分拣总控车间并接通了实时语音。"
+                "请用 1–2 句干脆温暖、带一点灵动感的自然中文主动打招呼欢迎："
+                "欢迎来到我的赛博分拣工厂！我是 Alice，左侧三联监控画面与 SO-101 机械臂已经就位，随时可以把绿垫上的物品精准分拣归位。"
+                "严禁使用僵硬客服腔和“您”。"
             )
         )
+        greet_cue = custom_prompt.strip() if custom_prompt and custom_prompt.strip() else default_cue
         base_instr = self._build_instructions()
         try:
             await send_upstream(
@@ -731,8 +741,8 @@ class RealtimeRelaySession:
         cue = (prompt or "").strip()
         if not cue:
             cue = (
-                "客人半天没有说话了，请用 1–2 句自然、轻松、俏皮的口语中文主动搭话，换个新角度关心一下或聊聊桌上的零食和机械臂。"
-                "严禁使用客服腔和“您”，也不要复读刚才说过的话。"
+                "操作员暂时没有发出指令，请用 1–2 句自然、温暖、有活力的口语中文做一次工位简短值守播报，"
+                "提醒绿垫与三联监控状态，或邀请对方把零食放上绿垫开始分拣。严禁复读刚才说过的话。"
             )
 
         self._response_create_in_flight = True
@@ -782,6 +792,7 @@ class RealtimeRelaySession:
             session_id=self.session_id,
             call_id=call_id,
             source="realtime",
+            async_dispatch=True,
             send_client=_tracking_send_client,
         )
         return await self.tool_executor.execute(name, raw_args, ctx)
@@ -1027,12 +1038,31 @@ class RealtimeRelaySession:
             self._response_create_in_flight = False
 
         elif ev_type == "conversation.item.input_audio_transcription.completed":
-            from factory_harness import is_asr_hallucination
+            from factory_harness import is_asr_hallucination, is_estop_intent
 
             transcript = str(event.get("transcript") or "").strip()
             if is_asr_hallucination(transcript):
                 # Drop silence hallucinations / prompt echoes before UI display or conversation mirroring
                 return
+            if transcript and is_estop_intent(transcript):
+                # <1 ms privileged voice E-Stop fast-path bypassing LLM response loop
+                await self.robot_worker.trigger_estop(reason="voice_estop_fastpath")
+                with contextlib.suppress(Exception):
+                    await send_upstream({"type": "response.cancel"})
+                    await send_upstream({"type": "output_audio_buffer.clear"})
+                if self.debug_tracer is not None:
+                    self.debug_tracer.record(
+                        kind="ws_event",
+                        title="Voice E-Stop Fast-Path (OpenAI Realtime)",
+                        direction="voice -> system0",
+                        status="warning",
+                        summary=f"语音触发紧急持位急停：{transcript}",
+                        provider="openai_realtime",
+                        model=self.settings.realtime_model,
+                        session_id=self.session_id,
+                        payload={"transcript": transcript},
+                    )
+                await send_client({"type": "relay.estop_fastpath", "transcript": transcript})
             if transcript and self.conversation_hub is not None:
                 self.conversation_hub.record_event(
                     self.session_id,
@@ -1040,6 +1070,18 @@ class RealtimeRelaySession:
                     role="user",
                     event_type="message",
                     text=transcript,
+                )
+            if transcript and self.debug_tracer is not None:
+                self.debug_tracer.record(
+                    kind="ws_event",
+                    title="Voice User Transcript (OpenAI Realtime)",
+                    direction="user -> system2",
+                    status="ok",
+                    summary=transcript[:120],
+                    provider="openai_realtime",
+                    model=self.settings.realtime_model,
+                    session_id=self.session_id,
+                    payload={"role": "user", "transcript": transcript},
                 )
 
         elif ev_type in ("conversation.item.created", "conversation.item.added"):
@@ -1157,20 +1199,25 @@ class RealtimeRelaySession:
                             event_type="message",
                             text=parsed.clean_text.strip(),
                         )
+                        if self.debug_tracer is not None:
+                            self.debug_tracer.record(
+                                kind="ws_event",
+                                title="Voice Assistant Reply (OpenAI Realtime)",
+                                direction="system2 -> user",
+                                status="ok",
+                                summary=parsed.clean_text.strip()[:120],
+                                provider="openai_realtime",
+                                model=self.settings.realtime_model,
+                                session_id=self.session_id,
+                                payload={"role": "assistant", "text": parsed.clean_text.strip()},
+                            )
                         # Inspect for language drift via core-harness and push recovery directive immediately
                         if self.harness is not None and self.settings_store is not None:
-                            from app.core.harness_runtime import build_harness_world_snapshot
-
-                            live = self._live_settings()
-                            snap = build_harness_world_snapshot(self.settings_store, self.robot_worker)
                             insp = self.harness.inspect_assistant_turn(
-                                session_id=self.session_id,
+                                self.settings_store,
+                                self.robot_worker,
                                 text=parsed.clean_text.strip(),
-                                language_policy=live.language,
-                                snapshot=snap,
-                                drift_policy=getattr(live, "language_drift_policy", "soft"),
                                 target="openai_realtime",
-                                count_as_turn=True,
                             )
                             if insp.drifted and insp.directive.instructions:
                                 await send_upstream(
@@ -1410,6 +1457,7 @@ async def run_realtime_relay_websocket(websocket: WebSocket) -> None:
     headers = {"Authorization": f"Bearer {api_key}"}
 
     harness = getattr(websocket.app.state, "harness", None)
+    debug_tracer = getattr(websocket.app.state, "debug_tracer", None)
     session = RealtimeRelaySession(
         settings=eff_settings,
         robot_worker=robot_worker,
@@ -1417,6 +1465,7 @@ async def run_realtime_relay_websocket(websocket: WebSocket) -> None:
         conversation_hub=conversation_hub,
         settings_store=store,
         harness=harness,
+        debug_tracer=debug_tracer,
         session_id=session_id,
     )
 
@@ -1587,7 +1636,14 @@ async def run_realtime_relay_websocket(websocket: WebSocket) -> None:
                         }
                         await send_upstream({"type": "session.update", "session": update_session})
                     continue
-                if ev_type in ("inventory_updated", "item_completed", "rollout_completed"):
+                if ev_type in (
+                    "inventory_updated",
+                    "item_completed",
+                    "item_updated",
+                    "rollout_completed",
+                    "vla_worker_state",
+                    "retract_completed",
+                ):
                     with contextlib.suppress(Exception):
                         await send_upstream(
                             {

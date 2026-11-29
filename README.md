@@ -4,10 +4,10 @@
 
 **Minimalist 3-Layer Embodied Agent Harness for Real-World SO-101 VLA Manipulation**
 
-[![Version](https://img.shields.io/badge/version-v1.3.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.3.1)
+[![Version](https://img.shields.io/badge/version-v1.4.0-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square)](LICENSE)
 [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1%20Native%20Passthrough-059669?style=flat-square)](#architecture)
-[![UI](https://img.shields.io/badge/Console-Bilingual%20EN%20%2F%20%E4%B8%AD%E6%96%87-7c3aed?style=flat-square)](#5-launch--operate)
+[![UI](https://img.shields.io/badge/UI-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](#5-launch--operate)
 
 <a href="README.md"><img src="https://img.shields.io/badge/Language-English-2f81f7?style=flat-square" alt="English"></a>
 <a href="docs/i18n/zh/README.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-e67e22?style=flat-square" alt="简体中文"></a>
@@ -128,9 +128,22 @@ startup:
   auto_enter_on_pass: false    # Keep false so startup NEVER auto-engages torque
 
 ai:
-  provider: "openai"           # openai | deepseek | gemini | ollama
-  model: "gpt-6.2-sol"         # Also switchable live in the UI Startup Gate & Cockpit
+  provider: "openai"           # Text dialogue & ReAct planner: openai | deepseek | gemini | ollama
+  model: "gpt-6.2-sol"         # Also switchable live in the UI Gate, Settings & Debug Console
   reasoning_effort: "low"      # none (gpt-5.4) | low | medium | high
+
+vlm:
+  provider: "openai"           # Decoupled TOP+WRIST vision model (mix freely with any voice/LLM tier)
+  model: "gpt-6.2-astra"       # e.g. gpt-6.2-astra | gpt-6.2-sol | gemini-3.8-flash | qwen3-vl:8b
+  reasoning_effort: "low"
+  max_image_dim: 768           # 384–1280 px (higher resolution improves 3-bin boundary accuracy)
+  detail: "high"               # low | auto | high (TOP overhead frame detail)
+
+voice:
+  interaction_mode: "voice"    # voice | text
+  voice_tier: "cloud_realtime" # cloud_realtime | gemini_live | hybrid_balanced | local_offline
+  realtime_model: "gpt-realtime"
+  realtime_voice: "marin"      # marin | shimmer | coral | sage | ballad | alloy | verse | cedar
 
 robot:
   follower_port: "/dev/serial/by-id/..."
@@ -147,32 +160,29 @@ Choose **any one** method (keys are never written to `config/config.yaml` or ret
 - **Environment variables**: Export `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `GEMINI_API_KEY`.
 - **100% Local Offline**: Select `Ollama · qwen3-vl:8b` on the Startup Gate with `ollama serve` running locally.
 
-### 5. Launch & Operate
+### 5. Launch & Operate (Unified 3D GUI + Built-in Maintenance / Debug View)
 
 ```bash
-# Build frontend & start unified single-process app on http://127.0.0.1:8178
-make start
+# Single unified entrypoint (opens the 3D Cyber Factory GUI on http://127.0.0.1:8178)
+make start        # Build frontend + start unified server
+make run          # Start immediately if frontend/dist is already built
+make dev          # Developer HMR mode (backend :8179 + Vite :8178)
 
-# Or launch directly if frontend/dist is already built
-make run
-
-# Developer HMR mode (backend :8179 + Vite :8178)
-make dev
+# Optional headless/CLI shortcut to boot directly into 2D Debug (zero Three.js chunks loaded)
+python3 scripts/launch.py --mode debug   # or: make run-debug
 ```
 
 Open **`http://127.0.0.1:8178`**:
 
-1. **Instant Bilingual Toggle (`🌐 EN / 中文`)**:
-   - Available on both the Startup Gate and top bar. Switching languages updates the entire web console (Cockpit, Architecture diagrams, Traces) **and** syncs `PUT /api/settings` so the System-2 Prompt Compiler immediately switches between English and Simplified Chinese.
-2. **Startup Gate (`PASS` / `SHALL NOT PASS`)**:
-   - Switch VLM/LLM presets (`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-5.4`, `deepseek-v4-pro`, `deepseek-flash`, `gemini-3.8-flash`, `ollama qwen3-vl:8b`) directly on the gate; selections auto-sync to `config/config.yaml` and re-probe live connectivity.
-   - Hardware remains **completely disconnected** until you verify the desk is clear and click **✅ PASS · Enter Cockpit**.
-3. **Cockpit (`🏠 Cockpit`)**:
-   - **Zero-LLM Direct Control Bar**: Click **Macad. / Pumpk. / Twist / Scan / Pause Hold / Return Rest / E-Stop** to command the actor directly (`<35 ms` hot-switch, zero LLM latency).
-   - **Natural-Language ReAct Chat**: Ask Alice to scan the station, sort a specific SKU, or run a full multi-item sorting pass; expand `ReAct Chain` to inspect every tool payload and reasoning trace.
-   - **Emergency Stop (`Esc` / E-Stop)**: Locks live joints mid-air and freezes chat until you choose **Resume** (keep torque) or **Disconnect** (broadcast `Torque_Enable=0` & release serial/cameras).
-4. **Interactive Architecture (`🗺 Architecture`) & Trace Debugger (`📜 Traces`)**:
-   - Click any diagram node to inspect live compiled prompts and contracts; inspect or export redacted JSONL interaction traces in the `Traces` tab.
+1. **3D Cyber Gate Entrance (Decoupled Voice/Dialogue vs. TOP+WRIST VLM)**:
+   - Wasteland Workwear Alice (`alice-wasteland-v1.vrm`) stands guard outside the rain-slick armored blast gate.
+   - Select interaction mode (`Voice + Text` or `Text Only`), independently choose **Voice / Dialogue tier** (`OpenAI Realtime WebRTC/WS`, `Gemini 3.8 Live`, `DeepSeek + Local SenseVoice/Kokoro`, `Ollama 100% Offline`) and **TOP+WRIST Vision Model (`vlm:`)** (mix any provider/model freely, e.g., Gemini Live voice + OpenAI `gpt-6.2-astra` VLM or local `qwen3-vl:8b`), paste API keys inline or via **🔑 API Key Manager**, and pass dual-lane `POST /api/config/check` readiness checks before unlocking the blast gate and connecting SO-101.
+2. **3D Sorting Workshop, Left 3-Screen Control-Room Bay & Hardened Closed-Loop ReAct**:
+   - **Left 3-Screen Control-Room Rig**: Three directly visible live 3D displays — left stacked `TOP` (overhead) & `WRIST` (eye-in-hand) canted inward + right hero `MAIN` display — driven by multiplexed `/ws/cameras?roles=top,wrist,main&fps=12`. Click the rig anytime to enter `monitor_inspector` close-up with top floating camera/exit controls.
+   - **Real-Time Voice + WASM Lip-Sync + Closed-Loop ReAct**: Full-duplex 4-tier speech with `wlipsync@1.3.1` 5-vowel visemes, 11 single-slot VRMA animations, optional local BlazeFace eye-gaze tracking, WebRTC/SSE tool-calling state machine with `stale` inventory rescan enforcement, post-timeout anti-ghost-pick guards, unified `tool_exec` tracing, Proactive Host Engine (auto-silenced while arm is busy) + 60s AFK waiting-outside power-saving guard, Pure Showcase Mode (`H`), and `<1 ms` voice/`Esc` E-Stop fast-path.
+   - **Quick Control Drawer & Draft-Transaction Settings Center**: Zero-LLM direct single-SKU pick / scan / pause / return-rest / disconnect controls; Settings Center with explicit `Cancel`/`Save` draft transactions, independent Voice & VLM selectors, per-voice audition (`POST /api/voice/test`), Kokoro speed/volume sliders, live mic level meter, backend-authoritative 6-slot active pipeline + GPU VRAM telemetry, and webcam selector.
+3. **Discreet Maintenance Switch (`🔧 维修`) ↔ 2D Debug Console (Shared Session & Traces)**:
+   - Click the subtle bottom-left **`🔧 维修`** button anywhere in the 3D GUI to switch seamlessly in-place into the 2D Engineering Debug Console (with zero hardware disconnect / zero torque drop). Both views share the exact same backend channel, `station-01` conversation history (including mirrored WebRTC voice turns and SSE streaming text turns), and `DebugTraceLedger` (`📜 Traces`) + 3 interactive Harness architecture diagrams. Click **`🏭 Back to 3D GUI`** to return anytime.
 
 ---
 
@@ -215,8 +225,8 @@ python3 scripts/generate_readme_diagrams.py
 
 ## Roadmap
 
-- **v1.3.1 (Current · Phase 1 Harness)**: Minimalist 3-primitive architecture, native LeRobot `0.6.1` zero-clip passthrough, 3-waypoint anti-scrape Return-to-Rest with closed-loop shoulder barrier, `<35 ms` bidirectional hot-switch, zero-LLM direct control bar, Startup Gate VLM switcher, live bilingual **EN / 中文** console & System-2 prompt toggle, and publication-grade EN/ZH SVG architecture docs.
-- **Next (Phase 2)**: Full 3D Cyber Sorting Control Bay (Three.js/R3F + VRM 1.0 Alice digital twin) and multi-tier real-time voice interaction.
+- **v1.4.0 (Current · Phase 2A 3D GUI, Decoupled VLM/Voice & Hardened ReAct)**: Full 3D Cyber Gate Entrance & Sorting Workshop (`cyber-gate-exterior-v2.glb`, `sorting-workshop-interior-v2.glb`), Wasteland Workwear Alice VRM 1.0 (`alice-wasteland-v1.vrm`) + 11 single-slot `.vrma` clips, Left 3-Screen Security Control-Room Bay (`tri-monitor-console-v1.glb` fed by `/ws/cameras`), decoupled `vlm:` vs. 4-tier real-time voice (`OpenAI Realtime` / `Gemini 3.8 Live` / `DeepSeek + SenseVoice/Kokoro` / `Ollama Offline`) + WASM `wLipSync`, hardened closed-loop ReAct (`stale` rescan, anti-ghost-pick, unified `tool_exec` traces, SSE streaming), draft-transaction Settings Center with per-voice audition & GPU VRAM telemetry, Pure Showcase Mode (`H`), and dual launch scripts (`make run-gui` vs. zero-WebGL `make run-debug`).
+- **v1.3.1 (Phase 1 Harness)**: Minimalist 3-primitive architecture, native LeRobot `0.6.1` zero-clip passthrough, 3-waypoint anti-scrape Return-to-Rest with closed-loop shoulder barrier, `<35 ms` bidirectional hot-switch, zero-LLM direct control bar, bilingual **EN / 中文** console, and EN/ZH SVG architecture docs.
 
 ---
 

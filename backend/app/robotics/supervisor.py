@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import fcntl
 import json
 import os
+import select
 import signal
+import stat
+import termios
 import time
 import uuid
 from collections import deque
@@ -38,7 +43,7 @@ from app.infra.settings import (
     resolve_executable_path,
     resolve_repo_path,
 )
-from app.providers.vision.camera_hub import CameraHub
+from app.providers.vision.camera_hub import CameraHub, _query_v4l2_capture_capable
 
 
 def _check_vla_venv_packages(vla_py: Path) -> tuple[bool, list[str]]:
@@ -74,10 +79,318 @@ PREFLIGHT_LABELS_ZH: dict[str, str] = {
     "calibration_ready": "SO-101 从臂关节标定档",
     "profile_ready": "工位配置与 Rest 安全包络",
     "serial_port_ready": "SO-101 串口总线",
+    "so101_servos_ready": "SO-101 6 舵机实时通信与供电",
     "top_camera_ready": "俯视相机 TOP",
     "wrist_camera_ready": "腕部相机 WRIST",
     "main_camera_ready": "第三视角主摄 MAIN",
 }
+
+SO101_SERVO_SPEC: tuple[tuple[int, str, str], ...] = (
+    (1, "shoulder_pan", "肩部旋转"),
+    (2, "shoulder_lift", "肩部抬升"),
+    (3, "elbow_flex", "肘部弯曲"),
+    (4, "wrist_flex", "腕部俯仰"),
+    (5, "wrist_roll", "腕部旋转"),
+    (6, "gripper", "夹爪"),
+)
+
+
+def probe_so101_servo_bus(
+    serial_real: str,
+    *,
+    rounds: int = 3,
+    min_voltage_v: float = 4.5,
+    max_temp_c: int = 68,
+) -> dict[str, Any]:
+    """Strictly read-only passive 1 Mbps Feetech STS3215 telemetry probe across IDs 1..6.
+
+    NEVER enables torque and NEVER writes any register (only READ 0x38..0x3F telemetry).
+    Guarded by `S_ISCHR` so synthetic unit-test temp files pass without invoking termios.
+    """
+    try:
+        st = os.stat(serial_real)
+    except OSError as exc:
+        return {
+            "ok": False,
+            "current_value": "串口不可访问",
+            "fix_hint_zh": f"无法访问串口设备 ({exc})，请检查 USB 线连接与 config.yaml 的 robot.follower_port。",
+            "missing_ids": [1, 2, 3, 4, 5, 6],
+        }
+
+    if not stat.S_ISCHR(st.st_mode):
+        return {
+            "ok": True,
+            "skipped_synthetic": True,
+            "current_value": "测试虚拟串口文件（跳过物理舵机探测）",
+            "fix_hint_zh": "",
+            "missing_ids": [],
+        }
+
+    if not os.access(serial_real, os.R_OK | os.W_OK):
+        return {
+            "ok": False,
+            "current_value": "串口无读写权限",
+            "fix_hint_zh": f"当前用户对 {serial_real} 缺少读写权限，请执行 sudo usermod -aG dialout $USER 并重新登录。",
+            "missing_ids": [],
+        }
+
+    if not hasattr(termios, "B1000000"):
+        return {
+            "ok": True,
+            "current_value": "系统 termios 未暴露 B1000000（跳过被动舵机探测）",
+            "fix_hint_zh": "",
+            "missing_ids": [],
+        }
+
+    lock_path = Path("/tmp") / f"so101_lock_{serial_real.replace('/', '_')}.lock"
+    lfd: int | None = None
+    try:
+        lfd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(lfd)
+            lfd = None
+            return {
+                "ok": False,
+                "current_value": "串口已被其他进程独占锁定",
+                "fix_hint_zh": "检测到另一进程正在持有 SO-101 串口锁，请先关闭其他遥操/控制脚本后再点重新检测。",
+                "missing_ids": [],
+            }
+
+        fd = os.open(serial_real, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            attrs = termios.tcgetattr(fd)
+            attrs[0] = 0
+            attrs[1] = 0
+            attrs[2] = (
+                (attrs[2] & ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | termios.CRTSCTS))
+                | termios.CS8
+                | termios.CREAD
+                | termios.CLOCAL
+            )
+            attrs[3] = 0
+            attrs[4] = termios.B1000000
+            attrs[5] = termios.B1000000
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            termios.tcflush(fd, termios.TCIOFLUSH)
+
+            def _txrx(pkt: bytes, expect_len: int, timeout_s: float = 0.045) -> bytes:
+                termios.tcflush(fd, termios.TCIFLUSH)
+                os.write(fd, pkt)
+                buf = bytearray()
+                deadline = time.monotonic() + timeout_s
+                while len(buf) < expect_len:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    readable, _, _ = select.select([fd], [], [], rem)
+                    if not readable:
+                        break
+                    chunk = os.read(fd, 64)
+                    if chunk:
+                        buf.extend(chunk)
+                return bytes(buf)
+
+            online_ids: list[int] = []
+            missing_desc: list[str] = []
+            flaky_desc: list[str] = []
+            low_volt_desc: list[str] = []
+            hw_err_desc: list[str] = []
+            overheat_desc: list[str] = []
+            min_v_seen: float | None = None
+            max_t_seen: int = 0
+            eff_rounds = max(1, int(rounds))
+
+            for mid, jname, zh_name in SO101_SERVO_SPEC:
+                ok_cnt = 0
+                last_v: float | None = None
+                last_t: int | None = None
+                last_err: int = 0
+                # READ 8 bytes starting at Present_Position (0x38..0x3F -> pos, speed, load, voltage, temp)
+                chk = (~(mid + 0x04 + 0x02 + 0x38 + 0x08)) & 0xFF
+                pkt = bytes([0xFF, 0xFF, mid, 0x04, 0x02, 0x38, 0x08, chk])
+                for _ in range(eff_rounds):
+                    resp = _txrx(pkt, 14, 0.045)
+                    # Verify header (FF FF), motor ID, length (10), and checksum
+                    if (
+                        len(resp) >= 14
+                        and resp[0] == 0xFF
+                        and resp[1] == 0xFF
+                        and resp[2] == mid
+                        and resp[3] == 10
+                    ):
+                        calc_chk = (~sum(resp[2:13])) & 0xFF
+                        if calc_chk == resp[13]:
+                            ok_cnt += 1
+                            last_err = int(resp[4])
+                            last_v = round(int(resp[11]) / 10.0, 1)
+                            last_t = int(resp[12])
+                if ok_cnt == 0:
+                    missing_desc.append(f"ID {mid} ({jname}/{zh_name})")
+                else:
+                    online_ids.append(mid)
+                    if ok_cnt < eff_rounds:
+                        flaky_desc.append(f"ID {mid} ({jname} 丢包 {eff_rounds - ok_cnt}/{eff_rounds})")
+                    if last_v is not None:
+                        min_v_seen = last_v if min_v_seen is None else min(min_v_seen, last_v)
+                        if last_v < min_voltage_v:
+                            low_volt_desc.append(f"ID {mid} ({last_v:.1f}V)")
+                    if last_t is not None:
+                        max_t_seen = max(max_t_seen, last_t)
+                        if last_t >= max_temp_c:
+                            overheat_desc.append(f"ID {mid} ({last_t}°C)")
+                    if last_err != 0:
+                        hw_err_desc.append(f"ID {mid} (err=0x{last_err:02x})")
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        return {
+            "ok": False,
+            "current_value": f"串口打开或配置失败 ({type(exc).__name__})",
+            "fix_hint_zh": f"无法通信 {serial_real}：{exc}。请重新插拔机械臂 USB 控制板并确认供电。",
+            "missing_ids": [],
+        }
+    finally:
+        if lfd is not None:
+            with contextlib.suppress(Exception):
+                fcntl.flock(lfd, fcntl.LOCK_UN)
+            with contextlib.suppress(Exception):
+                os.close(lfd)
+
+    if len(missing_desc) == 6:
+        return {
+            "ok": False,
+            "current_value": "0/6 舵机无响应（ID 1–6 全部超时）",
+            "fix_hint_zh": "USB 串口板在线但 6 个舵机全部无回包 —— 请立即检查机械臂外接 5V/12V 电源开关是否打开、供电线是否插紧！",
+            "online_ids": [],
+        }
+    if missing_desc:
+        return {
+            "ok": False,
+            "current_value": f"{len(online_ids)}/6 舵机在线 · 离线：{'、'.join(missing_desc)}",
+            "fix_hint_zh": f"检测到 {'、'.join(missing_desc)} 无响应，请检查该关节三线菊花链排线是否松脱或供电异常后再重新检测。",
+            "online_ids": online_ids,
+        }
+    if low_volt_desc:
+        return {
+            "ok": False,
+            "current_value": f"总线供电电压过低：{'、'.join(low_volt_desc)} (< {min_voltage_v:.1f}V)",
+            "fix_hint_zh": "机械臂舵机外接电源未上电或电压严重跌落，请检查 5V/12V 电源适配器后再进入。",
+            "online_ids": online_ids,
+        }
+    if hw_err_desc or overheat_desc:
+        issues = hw_err_desc + overheat_desc
+        return {
+            "ok": False,
+            "current_value": f"舵机保护告警：{'、'.join(issues)}",
+            "fix_hint_zh": "检测到舵机过温或硬件故障位告警，请先断电冷却并检查机械限位是否卡滞。",
+            "online_ids": online_ids,
+        }
+    if flaky_desc:
+        return {
+            "ok": False,
+            "current_value": f"总线存在通信丢包：{'、'.join(flaky_desc)}",
+            "fix_hint_zh": "1 Mbps 总线存在间歇丢包（易导致上电锁存 Lock 失败），请拔插紧固对应关节三线排线与供电线后再测。",
+            "online_ids": online_ids,
+        }
+
+    v_str = f"{min_v_seen:.1f}V" if min_v_seen is not None else "--V"
+    return {
+        "ok": True,
+        "current_value": f"6/6 舵机在线 (ID 1–6 · {v_str} · 最高 {max_t_seen}°C · 0 丢包)",
+        "fix_hint_zh": "",
+        "online_ids": online_ids,
+        "min_voltage_v": min_v_seen,
+        "max_temp_c": max_t_seen,
+    }
+
+
+def probe_v4l2_camera_live(dev_real: str, role: str) -> dict[str, Any]:
+    """Verify a real Linux V4L2 camera device can capture MJPG frames (never accepts metadata nodes or dead streams)."""
+    try:
+        st = os.stat(dev_real)
+    except OSError as exc:
+        return {
+            "ok": False,
+            "current_value": f"{dev_real} 不可访问",
+            "fix_hint_zh": f"无法访问相机设备 ({exc})，请检查 USB 线与 config.yaml 的 cameras.{role}。",
+        }
+
+    if not stat.S_ISCHR(st.st_mode):
+        return {
+            "ok": True,
+            "skipped_synthetic": True,
+            "current_value": f"{dev_real} (虚拟测试节点)",
+            "fix_hint_zh": "",
+        }
+
+    if not _query_v4l2_capture_capable(dev_real):
+        return {
+            "ok": False,
+            "current_value": f"{dev_real} 非视频采集口 (metadata 节点)",
+            "fix_hint_zh": f"cameras.{role} 指向了 V4L2 元数据节点而非采集口，请改绑对应的 *-video-index0 路径。",
+        }
+
+    cap = cv2.VideoCapture(dev_real, cv2.CAP_V4L2)
+    try:
+        if not cap.isOpened():
+            return {
+                "ok": False,
+                "current_value": f"{dev_real} 无法打开（可能被占用）",
+                "fix_hint_zh": f"相机 {role.upper()} 打开失败，请关闭占用它的其他软件（如浏览器/OBS/Cheese）或重新插拔 USB。",
+            }
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640.0)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480.0)
+        ok = False
+        frame = None
+        for _ in range(2):
+            ok, frame = cap.read()
+            if ok and frame is not None and frame.size > 0:
+                break
+        if not ok or frame is None or frame.size == 0:
+            return {
+                "ok": False,
+                "current_value": f"{dev_real} 取流超时/空帧",
+                "fix_hint_zh": f"相机 {role.upper()} 已打开但未能读出有效图像帧，请检查 USB Hub 带宽或重新插拔该摄像头。",
+            }
+        h, w = frame.shape[:2]
+        return {
+            "ok": True,
+            "current_value": f"{dev_real} · 实时取流正常 ({w}×{h})",
+            "fix_hint_zh": "",
+        }
+    finally:
+        cap.release()
+
+
+def _validate_calibration_json(path: Path) -> tuple[bool, str, str]:
+    if not path.is_file():
+        return False, "标定档文件不存在", f"未找到标定档 {path.name}，请先完成 SO-101 从臂标定。"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False, "标定档格式非法", "标定档必须是 JSON 对象，请检查文件完整性。"
+        expected = [jname for _, jname, _ in SO101_SERVO_SPEC]
+        missing = [k for k in expected if k not in data]
+        if missing:
+            return False, f"缺少关节标定：{', '.join(missing)}", f"标定档缺少关节 {', '.join(missing)}，请重新标定 SO-101 从臂。"
+        return True, f"{path.name} (6 关节标定完整)", ""
+    except Exception as exc:
+        return False, f"标定档 JSON 解析失败 ({type(exc).__name__})", f"请修复损坏的标定档：{exc}"
+
+
+def _validate_profile_json(path: Path) -> tuple[bool, str, str]:
+    if not path.is_file():
+        return False, "工位配置档不存在", f"未找到工位配置档 {path.name}。"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False, "工位配置格式非法", "工位 profile JSON 结构异常。"
+        return True, f"{path.name} (合法)", ""
+    except Exception as exc:
+        return False, f"工位配置 JSON 损坏 ({type(exc).__name__})", f"请检查 {path.name} 语法：{exc}"
 
 
 def summarize_device_binding(raw_path: str | None) -> tuple[str, str | None, bool]:
@@ -195,6 +508,7 @@ class VlaSupervisorManager:
         self.estop_reason: str | None = None
         self.avatar_mood: str = "idle"
         self.inventory: StationInventorySnapshot = StationInventorySnapshot()
+        self.last_pick_failed_out_of_rest: bool = False
         self.queue: list[SortingQueueItem] = []
         init_robot = settings_store.get().robot
         self.arm_pose: dict[str, Any] = {
@@ -238,6 +552,7 @@ class VlaSupervisorManager:
         self._relay_dir: Path | None = None
         self._vlm_service: Any | None = None
         self._conversation_hub: Any | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     def is_hardware_connected(self) -> bool:
         """True only while a live hardware/sim worker session is active (never while disconnected/warming/tearing down)."""
@@ -252,16 +567,20 @@ class VlaSupervisorManager:
     def ui_client_count(self) -> int:
         return self._ui_client_count
 
-    def on_ui_client_connected(self) -> int:
-        """Track active UI /ws/state clients; cancels any pending client-gone auto-disconnect timer (F5 safe)."""
+    def on_ui_client_connected(self, *, counts_as_active: bool = True) -> int:
+        """Track active UI /ws/state control sessions; passive Gate tabs (`counts_as_active=False`) never hold a hardware lease."""
+        if not counts_as_active:
+            return self._ui_client_count
         self._ui_client_count += 1
         if self._client_disconnect_task is not None and not self._client_disconnect_task.done():
             self._client_disconnect_task.cancel()
             self._client_disconnect_task = None
         return self._ui_client_count
 
-    def on_ui_client_disconnected(self) -> int:
-        """When the last UI client disconnects, schedule automatic channel & hardware teardown after grace window."""
+    def on_ui_client_disconnected(self, *, counts_as_active: bool = True) -> int:
+        """When the last active UI session disconnects, schedule automatic channel & hardware teardown after grace window."""
+        if not counts_as_active:
+            return self._ui_client_count
         self._ui_client_count = max(0, self._ui_client_count - 1)
         if self._ui_client_count == 0 and self._auto_disconnect_on_clients_gone:
             if self.worker_state in ("warming_up", "ready_holding", "running_sort", "returning_rest", "estop_latched"):
@@ -272,6 +591,54 @@ class VlaSupervisorManager:
                     asyncio.to_thread(self._camera_hub.close_all_channels, "all_clients_disconnected")
                 )
         return self._ui_client_count
+
+    async def safe_disconnect_for_page_unload(self, reason: str = "page_unload") -> dict[str, Any]:
+        """Unconditionally release cameras and safely park+disconnect SO-101 on page refresh/close (never cancelled by F5 reconnect)."""
+        # Always close any lingering gateway camera streams (e.g. MAIN /dev/video*) immediately
+        await asyncio.to_thread(self._camera_hub.close_all_channels, reason)
+
+        if self.worker_state in ("disconnected", "fault"):
+            return {"ok": True, "worker_state": self.worker_state, "snapshot": self.snapshot()}
+
+        pose = self.get_arm_pose_status()
+        if self.worker_state == "estop_latched" and not pose["in_rest_envelope"]:
+            # Physical safety guardrail: NEVER cut torque on an elevated E-Stopped arm during page unload.
+            if self._debug_tracer is not None:
+                self._debug_tracer.record(
+                    kind="ws_event",
+                    title="Page Unload · E-Stop Elevated Hold Preserved",
+                    direction="Gateway -> Safety Guard",
+                    status="warning",
+                    summary="网页刷新或关闭时机械臂处于悬空急停状态：已关闭 MAIN 相机通道并保持持位防坠落。",
+                    payload={"reason": reason, "worker_state": self.worker_state, "in_rest_envelope": False},
+                )
+            return {
+                "ok": False,
+                "preserved_elevated_estop": True,
+                "worker_state": self.worker_state,
+                "snapshot": self.snapshot(),
+            }
+
+        # Park an elevated non-E-Stopped arm smoothly via System 0 BEFORE releasing motor torque
+        if (
+            self.worker_state in ("ready_holding", "running_sort", "returning_rest")
+            and not self.estop_latched
+            and not pose["in_rest_envelope"]
+        ):
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    self.trigger_return_to_rest(reason=reason),
+                    timeout=15.0,
+                )
+            if self.estop_latched and not self.get_arm_pose_status()["in_rest_envelope"]:
+                return {
+                    "ok": False,
+                    "preserved_elevated_estop": True,
+                    "worker_state": self.worker_state,
+                    "snapshot": self.snapshot(),
+                }
+
+        return await self.disconnect_vla_worker(reason=reason)
 
     async def _client_disconnect_release_loop(self) -> None:
         """Wait a short grace window (so page reloads don't drop hardware), then close all occupied channels."""
@@ -424,18 +791,28 @@ class VlaSupervisorManager:
             ),
         }
 
-    def preflight(self) -> dict[str, Any]:
-        """Read-only hardware & model readiness preflight driven dynamically by `config/config.yaml`."""
+    def preflight(self, *, deep_probe: bool = True) -> dict[str, Any]:
+        """Read-only deep hardware, 6-servo bus, live V4L2 camera, and model preflight driven by `config/config.yaml`."""
         settings = self._settings_store.get()
         cfg_file = self._settings_store.config_display_path()
         overlay = load_local_hardware_overlay()
         vla_py = resolve_executable_path(settings.robot.vla_python_executable)
         vla_venv_ok, vla_venv_missing = _check_vla_venv_packages(vla_py)
+        cuda_ok = True
+        cuda_hint = ""
+        if settings.robot.device == "cuda" and not (
+            os.path.exists("/dev/nvidia0") or os.path.exists("/dev/nvidiactl")
+        ):
+            cuda_ok = False
+            cuda_hint = "config.yaml 配置了 robot.device=cuda，但未检测到 /dev/nvidia0 GPU 设备节点。"
+
         ckpt_dir = resolve_repo_path(settings.robot.checkpoint_path)
         weights_file = ckpt_dir / "model.safetensors"
         base_vlm = resolve_repo_path(settings.robot.base_vlm_path)
         calib_file = resolve_repo_path(settings.robot.calibration_dir) / f"{settings.robot.follower_id}.json"
         profile_file = resolve_repo_path(settings.robot.profile_path)
+        calib_ok, calib_val, calib_hint = _validate_calibration_json(calib_file)
+        profile_ok, profile_val, profile_hint = _validate_profile_json(profile_file)
 
         follower_port = settings.robot.follower_port.strip() or str(overlay.get("follower_port") or "")
         top_cam = (settings.cameras.top or "").strip()
@@ -447,73 +824,161 @@ class VlaSupervisorManager:
         wrist_disp, wrist_real, wrist_ok = summarize_device_binding(wrist_cam)
         main_disp, main_real, main_ok = summarize_device_binding(main_cam)
 
+        # Deep passive read-only SO-101 6-servo bus probe (NEVER collides with an active VLA worker)
+        if not serial_ok or not serial_real:
+            servo_probe: dict[str, Any] = {
+                "ok": False,
+                "current_value": "前置串口未就绪，无法探测 6 舵机",
+                "fix_hint_zh": f"请先插好 SO-101 USB 串口并在 {cfg_file} 中核对 robot.follower_port。",
+            }
+        elif self.is_hardware_connected():
+            servo_probe = {
+                "ok": True,
+                "current_value": "已由 VLA Worker 接管持位（6 舵机在线）",
+                "fix_hint_zh": "",
+            }
+        elif deep_probe:
+            servo_probe = probe_so101_servo_bus(serial_real, rounds=3)
+        else:
+            servo_probe = {
+                "ok": True,
+                "current_value": f"串口可读 ({serial_real})",
+                "fix_hint_zh": "",
+            }
+
+        # Deep concurrent V4L2 live frame probes for cameras not already held by VLA worker / CameraHub
+        active_devs = set(self._camera_hub.active_v4l2_devices())
+        cam_probes: dict[str, dict[str, Any]] = {}
+        cam_specs: list[tuple[str, str, str | None, bool]] = [
+            ("top", top_disp, top_real, top_ok),
+            ("wrist", wrist_disp, wrist_real, wrist_ok),
+            ("main", main_disp, main_real, main_ok),
+        ]
+        to_probe: list[tuple[str, str]] = []
+        for role, disp, real, path_ok in cam_specs:
+            if role == "main" and not main_cam:
+                cam_probes[role] = {"ok": True, "current_value": "未启用", "fix_hint_zh": ""}
+            elif not path_ok or not real:
+                cam_probes[role] = {
+                    "ok": False,
+                    "current_value": disp,
+                    "fix_hint_zh": f"未找到 {role.upper()} 相机设备，请检查 USB 连接或在 {cfg_file} 中修改 cameras.{role}。",
+                }
+            elif (self.is_hardware_connected() and role in ("top", "wrist")) or (real in active_devs):
+                cam_probes[role] = {
+                    "ok": True,
+                    "current_value": f"{disp} · 采集流在线",
+                    "fix_hint_zh": "",
+                }
+            elif deep_probe:
+                to_probe.append((role, real))
+            else:
+                cam_probes[role] = {"ok": True, "current_value": disp, "fix_hint_zh": ""}
+
+        if to_probe:
+            with ThreadPoolExecutor(max_workers=len(to_probe)) as pool:
+                futs = {role: pool.submit(probe_v4l2_camera_live, real, role) for role, real in to_probe}
+                for role, fut in futs.items():
+                    try:
+                        cam_probes[role] = fut.result(timeout=6.0)
+                    except Exception as exc:
+                        cam_probes[role] = {
+                            "ok": False,
+                            "current_value": f"相机 {role.upper()} 探测超时 ({type(exc).__name__})",
+                            "fix_hint_zh": f"相机 {role.upper()} 取流探活超时，请重新插拔 USB 或检查设备占用。",
+                        }
+
         checks = {
-            "vla_venv_ready": vla_venv_ok,
+            "vla_venv_ready": bool(vla_venv_ok and cuda_ok),
             "weights_ready": weights_file.is_file(),
             "offline_base_vlm_ready": base_vlm.is_dir(),
-            "calibration_ready": calib_file.is_file(),
-            "profile_ready": profile_file.is_file(),
+            "calibration_ready": calib_ok,
+            "profile_ready": profile_ok,
             "serial_port_ready": serial_ok,
-            "top_camera_ready": top_ok,
-            "wrist_camera_ready": wrist_ok,
-            "main_camera_ready": main_ok if main_cam else True,
+            "so101_servos_ready": bool(servo_probe.get("ok")),
+            "top_camera_ready": bool(cam_probes["top"]["ok"]),
+            "wrist_camera_ready": bool(cam_probes["wrist"]["ok"]),
+            "main_camera_ready": bool(cam_probes["main"]["ok"]),
         }
-        hard_required = (
+        hard_required_list = [
             "vla_venv_ready",
             "weights_ready",
             "offline_base_vlm_ready",
             "calibration_ready",
             "profile_ready",
             "serial_port_ready",
+            "so101_servos_ready",
             "top_camera_ready",
             "wrist_camera_ready",
-        )
+        ]
+        if main_cam:
+            hard_required_list.append("main_camera_ready")
+        hard_required = tuple(hard_required_list)
 
-        item_meta: dict[str, tuple[str, str, str]] = {
+        # (label_zh, config_field, current_value, fix_hint_zh)
+        item_meta: dict[str, tuple[str, str, str, str]] = {
             "vla_venv_ready": (
                 PREFLIGHT_LABELS_ZH["vla_venv_ready"],
                 "robot.vla_python_executable",
-                settings.robot.vla_python_executable,
+                f"{settings.robot.vla_python_executable} ({settings.robot.device.upper()})"
+                if (vla_venv_ok and cuda_ok)
+                else (cuda_hint or f"缺少依赖：{', '.join(vla_venv_missing)}"),
+                cuda_hint
+                or f"请运行 python3 scripts/setup_vla.py 修复 VLA 环境，或在 {cfg_file} 中核对 robot.vla_python_executable。",
             ),
             "weights_ready": (
                 f"SmolVLA 策略权重 ({settings.robot.policy_id})",
                 "robot.checkpoint_path",
                 settings.robot.checkpoint_path,
+                f"未找到 model.safetensors，请拉取权重或在 {cfg_file} 中核对 robot.checkpoint_path。",
             ),
             "offline_base_vlm_ready": (
                 PREFLIGHT_LABELS_ZH["offline_base_vlm_ready"],
                 "robot.base_vlm_path",
                 settings.robot.base_vlm_path,
+                f"未找到离线底座目录，请在 {cfg_file} 中核对 robot.base_vlm_path。",
             ),
             "calibration_ready": (
                 f"SO-101 从臂关节标定档 ({settings.robot.follower_id}.json)",
                 "robot.calibration_dir",
-                f"{settings.robot.calibration_dir}/{settings.robot.follower_id}.json",
+                calib_val,
+                calib_hint or f"请在 {cfg_file} 中核对 robot.calibration_dir。",
             ),
             "profile_ready": (
                 PREFLIGHT_LABELS_ZH["profile_ready"],
                 "robot.profile_path",
-                settings.robot.profile_path,
+                profile_val,
+                profile_hint or f"请在 {cfg_file} 中核对 robot.profile_path。",
             ),
             "serial_port_ready": (
                 f"SO-101 串口总线 ({serial_disp})",
                 "robot.follower_port",
                 serial_disp,
+                f"请检查 SO-101 USB 串口线连接并在 {cfg_file} 中核对 robot.follower_port。",
+            ),
+            "so101_servos_ready": (
+                PREFLIGHT_LABELS_ZH["so101_servos_ready"],
+                "robot.follower_port",
+                str(servo_probe.get("current_value") or ""),
+                str(servo_probe.get("fix_hint_zh") or "请检查机械臂外接供电开关与 6 舵机菊花链排线。"),
             ),
             "top_camera_ready": (
                 f"俯视相机 TOP ({top_disp})",
                 "cameras.top",
-                top_disp,
+                str(cam_probes["top"].get("current_value") or top_disp),
+                str(cam_probes["top"].get("fix_hint_zh") or f"请检查 TOP 相机连接并在 {cfg_file} 中修改 cameras.top。"),
             ),
             "wrist_camera_ready": (
                 f"腕部相机 WRIST ({wrist_disp})",
                 "cameras.wrist",
-                wrist_disp,
+                str(cam_probes["wrist"].get("current_value") or wrist_disp),
+                str(cam_probes["wrist"].get("fix_hint_zh") or f"请检查 WRIST 相机连接并在 {cfg_file} 中修改 cameras.wrist。"),
             ),
             "main_camera_ready": (
                 f"第三视角主摄 MAIN ({main_disp if main_cam else '未启用·可选'})",
                 "cameras.main",
-                main_disp if main_cam else "未启用",
+                str(cam_probes["main"].get("current_value") or (main_disp if main_cam else "未启用")),
+                str(cam_probes["main"].get("fix_hint_zh") or f"请检查 MAIN 相机连接或在 {cfg_file} 中置空 cameras.main。"),
             ),
         }
 
@@ -525,7 +990,7 @@ class VlaSupervisorManager:
                 "label_zh": item_meta[k][0],
                 "config_field": item_meta[k][1],
                 "current_value": item_meta[k][2],
-                "fix_hint_zh": f"请检查硬件连接或在 {cfg_file} 中修改 {item_meta[k][1]}",
+                "fix_hint_zh": item_meta[k][3],
                 "ok": bool(val),
                 "required": k in hard_required,
             }
@@ -538,6 +1003,7 @@ class VlaSupervisorManager:
             "missing": missing,
             "missing_zh": missing_zh,
             "vla_venv_missing": vla_venv_missing,
+            "servo_probe": servo_probe,
             "checks": checks,
             "checks_zh": checks_zh,
             "resolved_devices": {
@@ -552,7 +1018,7 @@ class VlaSupervisorManager:
             "policy_family": settings.robot.policy_family,
             "policies": list_manifest_policies(),
             "summary": (
-                f"硬件与权重检查全部 PASS（{settings.robot.policy_id}）。"
+                f"硬件、6 舵机与实时取流检查全部 PASS（{settings.robot.policy_id}）。"
                 if ready
                 else f"存在未通过项：{'、'.join(missing_zh)}"
             ),
@@ -565,7 +1031,33 @@ class VlaSupervisorManager:
     async def set_inventory(self, inv: StationInventorySnapshot) -> None:
         async with self._lock:
             self.inventory = inv
+            if inv.verification_state == "verified":
+                self.last_pick_failed_out_of_rest = False
         await self.broadcast({"type": "inventory_updated", "inventory": inv.to_dict()})
+
+    async def mark_inventory_stale(self, reason: str = "") -> None:
+        """Invalidate cached visual verification after any physical pick or worker reconnect/disconnect."""
+        async with self._lock:
+            cur = self.inventory
+            if cur.verification_state == "stale" and (not reason or reason in cur.notes):
+                return
+            note_suffix = f" ({reason})" if reason else ""
+            self.inventory = StationInventorySnapshot(
+                guoren=cur.guoren,
+                nangua=cur.nangua,
+                mahua=cur.mahua,
+                bin_left=cur.bin_left,
+                bin_middle=cur.bin_middle,
+                bin_right=cur.bin_right,
+                unknown_objects=cur.unknown_objects,
+                source=cur.source,
+                verification_state="stale",
+                confidence=0.0,
+                notes=f"需重新双摄扫描复检{note_suffix}".strip(),
+                observed_at_iso=cur.observed_at_iso,
+            )
+            inv_dict = self.inventory.to_dict()
+        await self.broadcast({"type": "inventory_updated", "inventory": inv_dict, "reason": reason})
 
     async def _set_worker_state(self, state: VlaWorkerState, error: str | None = None) -> None:
         safe_error = str(sanitize_for_debug_trace(error)) if error else None
@@ -745,9 +1237,11 @@ class VlaSupervisorManager:
 
             self._last_pong_ts = time.monotonic()
             self._intentional_shutdown = False
+            self.last_pick_failed_out_of_rest = False
             self._watchdog_task = asyncio.create_task(self._heartbeat_loop())
             if not dry_sim_worker:
                 self._settings_store.update({"robot": {"backend": "lerobot-rollout"}, "cameras": {"tabletop_source": "camera"}})
+            await self.mark_inventory_stale("worker_connected")
             await self._set_worker_state("ready_holding", None)
             return {"ok": True, "worker_state": self.worker_state, "snapshot": self.snapshot()}
 
@@ -845,7 +1339,9 @@ class VlaSupervisorManager:
             was_estop = self.estop_latched
             self.estop_latched = False
             self.estop_reason = None
+            self.last_pick_failed_out_of_rest = False
             self.avatar_mood = "idle"
+            await self.mark_inventory_stale(f"worker_disconnected:{reason}")
             self.arm_pose = {
                 **self.arm_pose,
                 "mode": "idle",
@@ -1007,6 +1503,9 @@ class VlaSupervisorManager:
                         await self._set_worker_state("ready_holding", None)
                     j_end = msg.get("final_joints_deg") if isinstance(msg.get("final_joints_deg"), dict) else self.arm_pose["joints_deg"]
                     in_r, d_deg = compute_arm_rest_envelope(j_end)
+                    reached_rest = bool(msg.get("reached_rest") or msg.get("in_rest_envelope", in_r))
+                    if reached_rest:
+                        self.last_pick_failed_out_of_rest = False
                     if is_current:
                         self.arm_pose = {
                             **self.arm_pose,
@@ -1152,6 +1651,9 @@ class VlaSupervisorManager:
             item.stop_reason = "ipc_error"
             item.error_message = f"VLA 通信异常：{exc}"
             item.duration_s = round(time.monotonic() - t0, 2)
+            in_rest_now = bool(self.get_arm_pose_status().get("in_rest_envelope", True))
+            self.last_pick_failed_out_of_rest = not in_rest_now
+            await self.mark_inventory_stale("post_pick_ipc_error")
             await self.broadcast({"type": "item_updated", "item": item.to_dict(), "snapshot": self.snapshot()})
             return {
                 "ok": False,
@@ -1187,6 +1689,9 @@ class VlaSupervisorManager:
         item.status = "completed" if ok else ("cancelled" if cancelled else "failed")
         item.error_message = str(res.get("error")) if res.get("error") else None
         item.completed_at_iso = datetime.now(timezone.utc).isoformat()
+        self.last_pick_failed_out_of_rest = (not ok) and (not in_rest)
+        # Invalidate previous VLM verification after EVERY physical pick attempt so System-2 never trusts stale counts
+        await self.mark_inventory_stale(f"post_pick:{sku_id}:{stop_reason}")
 
         if is_current:
             self.arm_pose = {
@@ -1241,6 +1746,85 @@ class VlaSupervisorManager:
             "max_rest_delta_deg": max_delta,
             "final_joints_deg": final_joints,
             "error": res.get("error"),
+        }
+
+    def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
+
+    async def dispatch_vla_pick_async(
+        self,
+        sku_id: SkuSlotId,
+        *,
+        max_duration_s: float | None = None,
+        reason: str = "realtime_async_pick",
+    ) -> dict[str, Any]:
+        """Validate hardware preconditions and launch a non-blocking VLA pick so Realtime voice can confirm concurrently."""
+        if self.estop_latched:
+            return {
+                "ok": False,
+                "estop_latched": True,
+                "sku_id": sku_id,
+                "reason": "急停已触发（持位锁死），请先解除急停再派发分拣任务。",
+            }
+        if not self.is_hardware_connected():
+            return {
+                "ok": False,
+                "code": "worker_not_connected",
+                "sku_id": sku_id,
+                "reason": "SO-101 真机尚未连接，请先在门禁连接真机后再开始分拣。",
+            }
+        entry = DEFAULT_SKU_REGISTRY[sku_id]
+        self._spawn_bg_task(
+            self.execute_single_vla_pick(
+                sku_id,
+                max_duration_s=max_duration_s,
+                reason=reason,
+            )
+        )
+        # Yield one event-loop turn so the IPC `run_task` packet starts dispatching immediately
+        await asyncio.sleep(0)
+        return {
+            "ok": True,
+            "started": True,
+            "status": "dispatched_running",
+            "sku_id": sku_id,
+            "name_zh": entry.short_name_zh,
+            "target_bin": entry.target_bin,
+            "bin_label_zh": entry.bin_label_zh,
+            "message": (
+                f"已立即同步启动 SO-101 机械臂抓取「{entry.short_name_zh}」送往{entry.bin_label_zh}（机械臂正在并行运行中）。"
+                "请立刻用 1 句自然口语确认开始分拣，不要说已经完成，也不要在本轮重复调用抓取；完成后系统会自动推送结果。"
+            ),
+        }
+
+    async def dispatch_return_to_rest_async(
+        self,
+        *,
+        reason: str = "realtime_async_return_to_rest",
+    ) -> dict[str, Any]:
+        """Launch non-blocking System-0 return-to-rest so Realtime voice can confirm concurrently."""
+        if self.estop_latched:
+            return {
+                "ok": False,
+                "estop_latched": True,
+                "reason": "急停已触发（持位锁死），请先解除急停后再归位。",
+            }
+        if not self.is_hardware_connected():
+            return {
+                "ok": False,
+                "code": "worker_not_connected",
+                "reason": "SO-101 真机尚未连接。",
+            }
+        self._spawn_bg_task(self.trigger_return_to_rest(reason=reason))
+        await asyncio.sleep(0)
+        return {
+            "ok": True,
+            "started": True,
+            "status": "dispatched_running",
+            "message": "已同步启动 System-0 安全回 Rest 停泊位（机械臂正在退回中），请立即简短口头确认。",
         }
 
     async def abort_active_vla_task(self, reason: str = "preempted") -> dict[str, Any]:

@@ -6,23 +6,30 @@ import base64
 import contextlib
 import json
 import time
-from typing import Any
+from typing import Any, Literal
 
 import httpx
+import numpy as np
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from factory_harness import DEFAULT_SKU_REGISTRY, OPENING_GREETINGS, is_asr_hallucination
 from app.core.conversation_hub import (
     MAX_REACT_ROUNDS,
+    TurnCancelledError,
     UnifiedConversationHub,
     split_sentences_for_tts,
 )
 from app.core.debug_tracer import DebugTraceLedger, sanitize_for_debug_trace
-from app.core.harness_runtime import FactoryHarnessRuntime, ProactiveHostEngine
+from app.core.expression_tags import build_expression_event
+from app.core.harness_runtime import (
+    FactoryHarnessRuntime,
+    ProactiveHostEngine,
+    broadcast_harness_session_update,
+)
 from app.core.tool_executor import ToolExecutionContext, ToolExecutor
-from app.infra.health import collect_health_status
+from app.infra.health import collect_health_status, detect_sherpa_models, query_ollama_status
 from app.infra.secrets import (
     DOT_KEY_PRIMARY_FILES,
     check_all_keys_readiness,
@@ -41,15 +48,27 @@ from app.infra.settings import (
     KOKORO_MANDARIN_FEMALE_RANGE,
     KOKORO_V1_1_CURATED_VOICES,
     LOCAL_TTS_ENGINE_CATALOG,
+    LocalTtsEngine,
     OPENAI_TTS_VOICE_CATALOG,
     REALTIME_MODEL_CATALOG,
     REALTIME_VOICE_CATALOG,
+    SUPPORTED_GEMINI_VOICES,
+    SUPPORTED_OPENAI_TTS_VOICES,
     SettingsStore,
+    VoiceTier,
     active_ai_provider_and_model,
+    active_vlm_provider_and_model,
+    active_voice_provider_and_model,
     list_manifest_policies,
 )
 from app.providers.speech.gemini_live import run_gemini_live_relay_websocket
-from app.providers.speech.local_sherpa import LocalSpeechEngine, synthesize_active_voice_wav
+from app.providers.speech.local_sherpa import (
+    LocalSpeechEngine,
+    MAX_NO_VAD_SAMPLES,
+    NORMAL_VAD_THRESHOLD,
+    PLAYBACK_VAD_THRESHOLD,
+    synthesize_active_voice_wav,
+)
 from app.providers.speech.openai_realtime import (
     ClientSecretRequest,
     mint_realtime_client_secret,
@@ -58,6 +77,53 @@ from app.providers.speech.openai_realtime import (
 from app.robotics.supervisor import VlaSupervisorManager
 
 router = APIRouter(tags=["settings", "voice", "chat", "ws"])
+
+VoiceTestEngine = Literal["openai", "realtime", "gemini", "kokoro_v1_1", "kokoro", "matcha"]
+_GEMINI_VOICE_LOOKUP = {v.lower(): v for v in SUPPORTED_GEMINI_VOICES}
+
+
+class VoiceTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(
+        default="嗨，欢迎来到爱丽丝分拣车间！今天的麻花、南瓜仁酥和夏威夷果我都帮你盯紧啦。",
+        min_length=1,
+        max_length=300,
+    )
+    voice: str | None = None
+    engine: VoiceTestEngine | None = None
+    kokoro_speaker_id: int | None = Field(default=None, ge=0, le=102)
+    tts_speed: float | None = Field(default=None, ge=0.80, le=1.20)
+    tts_pitch_semitones: float | None = Field(default=None, ge=-3.0, le=3.0)
+    kokoro_blend_speaker_id: int | None = Field(default=None, ge=3, le=57)
+    kokoro_blend_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    tier_override: VoiceTier | None = None
+    local_engine_override: LocalTtsEngine | None = None
+    language: str | None = Field(default=None, max_length=16)
+
+    @field_validator("text")
+    @classmethod
+    def _validate_non_empty_text(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            raise ValueError("Voice test text must not be empty or whitespace-only")
+        return clean
+
+    @field_validator("voice")
+    @classmethod
+    def _validate_voice(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip()
+        lower = clean.lower()
+        if lower in SUPPORTED_OPENAI_TTS_VOICES:
+            return lower
+        if lower in _GEMINI_VOICE_LOOKUP:
+            return _GEMINI_VOICE_LOOKUP[lower]
+        raise ValueError(
+            f"Unsupported voice '{value}'; supported OpenAI: {', '.join(SUPPORTED_OPENAI_TTS_VOICES)}; "
+            f"Gemini: {', '.join(SUPPORTED_GEMINI_VOICES)}"
+        )
 
 
 class SaveApiKeyRequest(BaseModel):
@@ -86,6 +152,7 @@ class ToolExecuteRequest(BaseModel):
     call_id: str | None = None
     name: str
     arguments: dict[str, Any] | str = Field(default_factory=dict)
+    async_dispatch: bool = False
 
 
 class ChatCancelRequest(BaseModel):
@@ -110,6 +177,72 @@ class MirrorEventRequest(BaseModel):
     source: str = "realtime"
 
 
+class HarnessTurnInspectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(default="default", max_length=128)
+    text: str = Field(default="", max_length=8000)
+    target: Literal["openai_realtime", "gemini_live", "chat_sse", "chat_json"] = "openai_realtime"
+    count_as_turn: bool = True
+    user_text: str | None = Field(default=None, max_length=4000)
+
+
+_TIER_REQUIRED_KEY: dict[str, str | None] = {
+    "cloud_realtime": "openai",
+    "gemini_live": "gemini",
+    "hybrid_balanced": "deepseek",
+    "local_offline": None,
+}
+
+_VLM_REQUIRED_KEY: dict[str, str | None] = {
+    "openai": "openai",
+    "gemini": "gemini",
+    "deepseek": "deepseek",
+    "ollama": None,
+}
+
+
+async def _validate_settings_readiness(
+    settings: Any,
+    *,
+    models_dir: Any,
+    client_factory: Any,
+) -> str | None:
+    keys = check_all_keys_readiness()
+    is_text = settings.interaction_mode == "text"
+    tier = settings.voice_tier
+    vlm_backend = settings.vlm.backend
+    ollama_info: dict[str, Any] | None = None
+
+    async def _ensure_ollama() -> dict[str, Any]:
+        nonlocal ollama_info
+        if ollama_info is None:
+            ollama_info = await query_ollama_status(settings.ollama.base_url, client_factory=client_factory)
+        return ollama_info
+
+    # 1. Validate Voice / Dialogue lane
+    req_voice_key = _TIER_REQUIRED_KEY.get(tier)
+    if req_voice_key and not bool((keys.get(req_voice_key) or {}).get("ready")):
+        return f"缺少 {req_voice_key.upper()}_API_KEY，无法启用所选语音/对话系列；请先录入并保存该密钥。"
+    if tier in ("hybrid_balanced", "local_offline") and not is_text:
+        sherpa = detect_sherpa_models(models_dir)
+        if not bool(sherpa.get("all_local_speech_ready")):
+            return "当前实时语音档位缺少本机 CPU 语音模型（Silero VAD / SenseVoice / Kokoro），请先下载模型或切换为「纯文字模式」。"
+    if tier == "local_offline":
+        ol = await _ensure_ollama()
+        if not bool(ol.get("online")):
+            return f"本机 Ollama 未启动或不可达 ({settings.ollama.base_url})，请先运行 ollama serve。"
+
+    # 2. Validate independent VLM Vision lane
+    req_vlm_key = _VLM_REQUIRED_KEY.get(vlm_backend)
+    if req_vlm_key and not bool((keys.get(req_vlm_key) or {}).get("ready")):
+        return f"双摄 VLM 视觉模型选择了 {vlm_backend}，但缺少 {req_vlm_key.upper()}_API_KEY；请先录入密钥或切换 VLM 厂商。"
+    if vlm_backend == "ollama":
+        ol = await _ensure_ollama()
+        if not bool(ol.get("online")):
+            return f"双摄 VLM 选择了本机 Ollama，但 Ollama 未启动或不可达 ({settings.ollama.base_url})。"
+    return None
+
+
 @router.get("/api/health")
 async def get_health(request: Request) -> dict[str, Any]:
     store: SettingsStore = request.app.state.settings_store
@@ -123,7 +256,8 @@ async def get_health(request: Request) -> dict[str, Any]:
     return {
         **base,
         "app": "alice-sorting-factory",
-        "version": "1.3.1",
+        "version": "1.4.0",
+        "default_ui_mode": getattr(request.app.state, "default_ui_mode", "gui"),
         "worker_state": mgr.worker_state,
         "config_status": store.get_config_status(),
         "policies": list_manifest_policies(),
@@ -139,10 +273,35 @@ async def get_settings(request: Request) -> dict[str, Any]:
 
 @router.put("/api/settings")
 @router.patch("/api/settings")
-async def put_settings(patch: dict[str, Any], request: Request) -> dict[str, Any]:
+async def put_settings(
+    patch: dict[str, Any],
+    request: Request,
+    validate_readiness: bool = False,
+) -> dict[str, Any]:
     store: SettingsStore = request.app.state.settings_store
     prev_settings = store.get()
     prev_source = prev_settings.cameras.tabletop_source
+    if validate_readiness:
+        # Validate candidate merged settings BEFORE committing to disk
+        merged = prev_settings.model_dump(mode="json")
+        for k, v in patch.items():
+            if isinstance(v, dict) and isinstance(merged.get(k), dict):
+                merged[k] = {**merged[k], **v}
+            else:
+                merged[k] = v
+        try:
+            from app.infra.settings import AppRuntimeSettings
+
+            candidate = AppRuntimeSettings.model_validate(merged)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        err_msg = await _validate_settings_readiness(
+            candidate,
+            models_dir=request.app.state.models_dir,
+            client_factory=getattr(request.app.state, "http_client_factory", httpx.AsyncClient),
+        )
+        if err_msg is not None:
+            raise HTTPException(status_code=409, detail=err_msg)
     try:
         updated = store.update(patch)
     except Exception as exc:
@@ -151,10 +310,21 @@ async def put_settings(patch: dict[str, Any], request: Request) -> dict[str, Any
         hub = getattr(request.app.state, "camera_hub", None)
         if hub is not None:
             await asyncio.to_thread(hub.close_all_channels, "switched_to_simulation")
+    if (
+        updated.language != prev_settings.language
+        or updated.language_drift_policy != prev_settings.language_drift_policy
+        or updated.proactive_mode != prev_settings.proactive_mode
+        or updated.voice_tier != prev_settings.voice_tier
+        or updated.realtime_transcribe_model != prev_settings.realtime_transcribe_model
+        or updated.robot.task_protocol != prev_settings.robot.task_protocol
+    ):
+        reason = "language_switched" if updated.language != prev_settings.language else "settings_updated"
+        await broadcast_harness_session_update(request.app.state, reason=reason)
     return {"ok": True, "settings": updated.model_dump(mode="json")}
 
 
 @router.post("/api/keys")
+@router.put("/api/keys")
 async def post_save_key(payload: SaveApiKeyRequest) -> dict[str, Any]:
     try:
         keys = save_local_api_keys({payload.provider: payload.api_key})
@@ -164,9 +334,24 @@ async def post_save_key(payload: SaveApiKeyRequest) -> dict[str, Any]:
 
 
 @router.delete("/api/keys/{provider}")
-async def delete_key(provider: str) -> dict[str, Any]:
+async def delete_key(provider: str, request: Request, protect_active: bool = False) -> dict[str, Any]:
+    clean_provider = provider.strip().lower()
+    if protect_active:
+        store: SettingsStore = request.app.state.settings_store
+        active = store.get()
+        used_by: list[str] = []
+        if _TIER_REQUIRED_KEY.get(active.voice_tier) == clean_provider:
+            used_by.append("语音/对话系列")
+        if _VLM_REQUIRED_KEY.get(active.vlm.backend) == clean_provider:
+            used_by.append("VLM 视觉理解模型")
+        cur_status = check_key_readiness(clean_provider)
+        if used_by and cur_status.get("source") in ("env_local", "dot_api_key", "env_and_dot_key", "process_env", "env"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"当前「{' + '.join(used_by)}」正在使用 {clean_provider.upper()} API Key，请先切换为其他模型并保存后再清除。",
+            )
     try:
-        keys = delete_local_api_key(provider)
+        keys = delete_local_api_key(clean_provider)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "keys": keys}
@@ -388,10 +573,13 @@ async def post_config_check(request: Request) -> dict[str, Any]:
     settings, cfg_status = store.reload_from_config()
     cfg_file = cfg_status["config_file"]
     provider, model = active_ai_provider_and_model(settings)
+    vlm_provider, vlm_model = active_vlm_provider_and_model(settings)
+    voice_provider, voice_model = active_voice_provider_and_model(settings)
 
     all_items: list[dict[str, Any]] = [
         {
             "key": "config_yaml_valid",
+            "group": "config",
             "label_zh": f"参数配置文件语法校验 ({cfg_file})",
             "config_field": cfg_file,
             "current_value": "合法" if cfg_status["valid"] else (cfg_status["error"] or "文件异常"),
@@ -401,6 +589,7 @@ async def post_config_check(request: Request) -> dict[str, Any]:
         }
     ]
 
+    # --- Lane 1: Dialogue / Planning LLM ---
     if provider == "ollama":
         key_ok = True
         key_src = "ollama_local_no_key"
@@ -414,11 +603,13 @@ async def post_config_check(request: Request) -> dict[str, Any]:
     all_items.append(
         {
             "key": "ai_api_key_ready",
-            "label_zh": f"AI 密钥就绪 ({provider})",
+            "group": "voice",
+            "provider": provider,
+            "label_zh": f"对话/语音 API 密钥 ({provider})",
             "config_field": key_file_hint,
             "current_value": f"已加载 ({key_src})" if key_ok else "未配置",
             "fix_hint_zh": (
-                f"请在项目根 {key_file_hint} 中填入密钥，或点击下方「录入 API Key」直接写入系统环境。"
+                f"请在项目根 {key_file_hint} 中填入密钥，或直接在此录入 {provider.upper()} API Key。"
             ),
             "ok": key_ok,
             "required": True,
@@ -440,7 +631,9 @@ async def post_config_check(request: Request) -> dict[str, Any]:
     all_items.append(
         {
             "key": "ai_model_reachable",
-            "label_zh": f"System 2 大脑连通性 ({provider} · {model})",
+            "group": "voice",
+            "provider": provider,
+            "label_zh": f"对话大脑连通性 ({provider} · {model})",
             "config_field": "ai.provider / ai.model",
             "current_value": (
                 f"连通 ({probe_res.get('latency_ms', 0)} ms)"
@@ -455,9 +648,164 @@ async def post_config_check(request: Request) -> dict[str, Any]:
         }
     )
 
-    pf = mgr.preflight()
+    # --- Lane 2: Independent VLM Vision Understanding Model (TOP + WRIST) ---
+    if vlm_provider == "ollama":
+        vlm_key_ok = True
+        vlm_key_src = "ollama_local_no_key"
+        vlm_key_hint = "ai.ollama_base_url"
+    else:
+        vk_info = check_key_readiness(vlm_provider)
+        vlm_key_ok = bool(vk_info.get("ready"))
+        vlm_key_src = str(vk_info.get("source") or "missing")
+        vlm_key_hint = f".api.key/{DOT_KEY_PRIMARY_FILES.get(vlm_provider, vlm_provider + '.key')}"
+
+    all_items.append(
+        {
+            "key": "vlm_api_key_ready",
+            "group": "vlm",
+            "provider": vlm_provider,
+            "label_zh": f"VLM 视觉理解 API 密钥 ({vlm_provider})",
+            "config_field": vlm_key_hint,
+            "current_value": f"已加载 ({vlm_key_src})" if vlm_key_ok else "未配置",
+            "fix_hint_zh": (
+                f"双摄识物 VLM ({vlm_provider}) 需要有效 API Key：请在 {vlm_key_hint} 填入密钥或切换 VLM 厂商。"
+            ),
+            "ok": vlm_key_ok,
+            "required": True,
+        }
+    )
+
+    same_as_chat = vlm_provider == provider and vlm_model == model
+    if same_as_chat:
+        vlm_probe_res = dict(probe_res)
+    elif cfg_status["valid"] and vlm_key_ok:
+        vlm_probe_res = await post_llm_probe(
+            request,
+            LlmProbeRequest(
+                provider=vlm_provider,
+                model=vlm_model,
+                reasoning_effort=settings.vlm.reasoning_effort if vlm_provider == "openai" else None,
+            ),
+        )
+    else:
+        vlm_probe_res = {
+            "ok": False,
+            "provider": vlm_provider,
+            "model": vlm_model,
+            "reasoning_effort": settings.vlm.reasoning_effort,
+            "latency_ms": 0.0,
+            "error": "前置配置文件或 VLM API Key 未通过，已跳过 VLM 联网探活。",
+        }
+
+    all_items.append(
+        {
+            "key": "vlm_model_reachable",
+            "group": "vlm",
+            "provider": vlm_provider,
+            "label_zh": f"VLM 视觉理解连通性 ({vlm_provider} · {vlm_model})",
+            "config_field": "vlm.provider / vlm.model",
+            "current_value": (
+                f"连通 ({vlm_probe_res.get('latency_ms', 0)} ms · TOP:{settings.vlm.detail}/{settings.vlm.max_image_dim}px)"
+                if vlm_probe_res.get("ok")
+                else str(vlm_probe_res.get("error") or "连接失败")
+            ),
+            "fix_hint_zh": (
+                f"{vlm_probe_res.get('error') or 'VLM 模型不可达'} —— 请检查网络代理或在 {cfg_file} 中修改 vlm.provider / vlm.model。"
+            ),
+            "ok": bool(vlm_probe_res.get("ok")),
+            "required": True,
+        }
+    )
+
+    pf = await asyncio.to_thread(mgr.preflight, deep_probe=True)
     for hw_item in pf.get("checks_zh", []):
-        all_items.append(dict(hw_item))
+        all_items.append({**dict(hw_item), "group": "hardware"})
+
+    sherpa_info = detect_sherpa_models(request.app.state.models_dir)
+
+    voice_ok = True
+    voice_required = False
+    voice_val = "纯文字模式（无需实时语音通道）"
+    voice_hint = ""
+    if settings.interaction_mode == "voice":
+        if settings.voice_tier == "cloud_realtime":
+            voice_required = True
+            oai_ready = bool(check_key_readiness("openai").get("ready"))
+            if not oai_ready:
+                voice_ok = False
+                voice_val = "缺少 OpenAI API Key"
+                voice_hint = "OpenAI Realtime 语音需要有效 OPENAI_API_KEY（请录入 API Key 或切换其他档位）。"
+            else:
+                try:
+                    from app.providers.speech.openai_realtime import build_realtime_ga_session_config
+
+                    rt_cfg = build_realtime_ga_session_config(
+                        settings, include_model=True, inventory=mgr.inventory
+                    )
+                    voice_ok = bool(rt_cfg.get("type") == "realtime" and rt_cfg.get("audio"))
+                    voice_val = f"就绪 (OpenAI Realtime · {settings.realtime_model} / {settings.realtime_voice})"
+                except Exception as exc:
+                    voice_ok = False
+                    voice_val = f"Realtime 会话配置异常 ({type(exc).__name__})"
+                    voice_hint = f"OpenAI Realtime 语音配置构建失败：{exc}"
+        elif settings.voice_tier == "gemini_live":
+            voice_required = True
+            gem_ready = bool(check_key_readiness("gemini").get("ready"))
+            if not gem_ready:
+                voice_ok = False
+                voice_val = "缺少 Gemini API Key"
+                voice_hint = "Gemini 3.8 Live 语音需要有效 GEMINI_API_KEY（请录入 API Key 或切换其他档位）。"
+            else:
+                try:
+                    from app.providers.speech.gemini_live import build_gemini_live_setup_message
+
+                    gem_cfg = build_gemini_live_setup_message(settings, instructions="preflight")
+                    voice_ok = bool(isinstance(gem_cfg.get("setup"), dict))
+                    voice_val = f"就绪 (Gemini Live · {settings.gemini_live_model} / {settings.gemini_voice})"
+                except Exception as exc:
+                    voice_ok = False
+                    voice_val = f"Gemini Live 会话配置异常 ({type(exc).__name__})"
+                    voice_hint = f"Gemini Live 语音配置构建失败：{exc}"
+        else:
+            voice_required = True
+            voice_ok = bool(sherpa_info["all_local_speech_ready"])
+            voice_val = (
+                f"就绪 ({settings.voice_tier} · SenseVoice + Kokoro CPU)"
+                if voice_ok
+                else "缺少本地 sherpa-onnx 语音模型（请下载至 backend/models/）"
+            )
+            voice_hint = (
+                ""
+                if voice_ok
+                else "混合/离线实时语音需要 backend/models/ 下的 Silero VAD + SenseVoice + Kokoro v1.1 模型（或切换为纯文字模式）。"
+            )
+
+    all_items.append(
+        {
+            "key": "voice_channel_ready",
+            "group": "voice",
+            "provider": voice_provider,
+            "label_zh": f"实时语音模型通道 ({settings.voice_tier})",
+            "config_field": "voice.voice_tier",
+            "current_value": voice_val,
+            "fix_hint_zh": voice_hint,
+            "ok": voice_ok,
+            "required": voice_required,
+        }
+    )
+
+    all_items.append(
+        {
+            "key": "local_speech_ready",
+            "group": "voice",
+            "label_zh": "本地离线语音引擎 (Silero VAD + SenseVoice + Kokoro v1.1)",
+            "config_field": "voice.local_tts_engine",
+            "current_value": "已就绪 (CPU 0 GB VRAM)" if sherpa_info["all_local_speech_ready"] else "未完整下载（仅 DeepSeek/Ollama 语音模式需要）",
+            "fix_hint_zh": "如需使用 DeepSeek 混合或 Ollama 离线实时语音，请下载 sherpa-onnx 模型至 backend/models/；OpenAI / Gemini 实时语音或纯文字模式不受影响。",
+            "ok": bool(sherpa_info["all_local_speech_ready"]),
+            "required": False,
+        }
+    )
 
     required_items = [it for it in all_items if it.get("required", True)]
     failed_items = [it for it in required_items if not it.get("ok")]
@@ -475,6 +823,7 @@ async def post_config_check(request: Request) -> dict[str, Any]:
         "all_items": all_items,
         "config_status": cfg_status,
         "ai_probe": probe_res,
+        "vlm_probe": vlm_probe_res,
         "preflight": pf,
         "worker_state": mgr.worker_state,
         "active_summary": {
@@ -484,6 +833,26 @@ async def post_config_check(request: Request) -> dict[str, Any]:
             "ai_model": model,
             "reasoning_effort": str(probe_res.get("reasoning_effort") or settings.openai_reasoning_effort),
             "ai_latency_ms": probe_res.get("latency_ms"),
+            "vlm_provider": vlm_provider,
+            "vlm_model": vlm_model,
+            "vlm_reasoning_effort": str(vlm_probe_res.get("reasoning_effort") or settings.vlm.reasoning_effort),
+            "vlm_detail": settings.vlm.detail,
+            "vlm_max_image_dim": int(settings.vlm.max_image_dim),
+            "vlm_latency_ms": vlm_probe_res.get("latency_ms"),
+            "voice_provider": voice_provider,
+            "voice_model": voice_model,
+            "interaction_mode": settings.interaction_mode,
+            "voice_tier": settings.voice_tier,
+            "realtime_model": settings.realtime_model,
+            "realtime_voice": settings.realtime_voice,
+            "gemini_live_model": settings.gemini_live_model,
+            "gemini_voice": settings.gemini_voice,
+            "local_tts_engine": settings.local_tts_engine,
+            "kokoro_speaker_id": settings.kokoro_speaker_id,
+            "full_duplex": bool(settings.full_duplex),
+            "speak_on_text": bool(settings.speak_on_text),
+            "language": settings.language,
+            "local_speech_ready": bool(sherpa_info["all_local_speech_ready"]),
             "policy_id": settings.robot.policy_id,
             "max_duration_s": float(settings.robot.rollout_duration_s),
             "stop_on_rest": bool(settings.robot.stop_on_rest),
@@ -508,9 +877,15 @@ async def get_voices(request: Request) -> dict[str, Any]:
             "realtime_voice": settings.realtime_voice,
             "gemini_live_model": settings.gemini_live_model,
             "gemini_voice": settings.gemini_voice,
+            "openai_tts_model": settings.openai_tts_model,
+            "openai_tts_voice": settings.openai_tts_voice,
             "local_tts_engine": settings.local_tts_engine,
             "kokoro_speaker_id": settings.kokoro_speaker_id,
             "kokoro_speaker_name": KOKORO_ID_TO_NAME.get(settings.kokoro_speaker_id, f"sid_{settings.kokoro_speaker_id}"),
+            "tts_speed": settings.tts_speed,
+            "tts_pitch_semitones": settings.tts_pitch_semitones,
+            "kokoro_blend_speaker_id": settings.kokoro_blend_speaker_id,
+            "kokoro_blend_weight": settings.kokoro_blend_weight,
         },
         "realtime_models": [dict(m) for m in REALTIME_MODEL_CATALOG],
         "realtime_voices": [dict(v) for v in REALTIME_VOICE_CATALOG],
@@ -520,6 +895,54 @@ async def get_voices(request: Request) -> dict[str, Any]:
         "kokoro_voices": [dict(v) for v in KOKORO_V1_1_CURATED_VOICES],
         "kokoro_range": dict(KOKORO_MANDARIN_FEMALE_RANGE),
         "local_engines": [dict(e) for e in LOCAL_TTS_ENGINE_CATALOG],
+    }
+
+
+@router.post("/api/voice/test")
+async def post_voice_test(
+    request: Request, payload: VoiceTestRequest | None = None
+) -> dict[str, Any]:
+    req = payload or VoiceTestRequest()
+    store: SettingsStore = request.app.state.settings_store
+    settings = store.get()
+    speech_engine: LocalSpeechEngine = request.app.state.speech_engine
+    client_factory = getattr(request.app.state, "http_client_factory", httpx.AsyncClient)
+
+    res, tier, mode_label = await synthesize_active_voice_wav(
+        req.text,
+        settings,
+        speech_engine,
+        client_factory=client_factory,
+        tier_override=req.tier_override,
+        engine_override=req.engine,
+        local_engine_override=req.local_engine_override,
+        voice_override=req.voice,
+        kokoro_speaker_id=req.kokoro_speaker_id,
+        tts_speed=req.tts_speed,
+        tts_pitch_semitones=req.tts_pitch_semitones,
+        kokoro_blend_speaker_id=req.kokoro_blend_speaker_id,
+        kokoro_blend_weight=req.kokoro_blend_weight,
+    )
+
+    return {
+        "ok": True,
+        "tier": tier,
+        "mode_label": mode_label,
+        "engine": res["engine"],
+        "voice": res.get("voice"),
+        "kokoro_speaker_id": res.get("kokoro_speaker_id"),
+        "speaker_name": res.get("speaker_name"),
+        "tts_speed": res.get("tts_speed"),
+        "tts_pitch_semitones": res.get("tts_pitch_semitones"),
+        "kokoro_blend_speaker_id": res.get("kokoro_blend_speaker_id"),
+        "kokoro_blend_weight": res.get("kokoro_blend_weight"),
+        "blend_applied": res.get("blend_applied"),
+        "text": req.text,
+        "sample_rate": res["sample_rate"],
+        "duration_ms": res["duration_ms"],
+        "latency_ms": res["latency_ms"],
+        "rtf": res["rtf"],
+        "audio_wav_b64": base64.b64encode(res["wav_bytes"]).decode("ascii"),
     }
 
 
@@ -715,7 +1138,7 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
         },
         "canonical_tasks": canonical_tasks,
         "safety_contracts": {
-            "version": "1.3.1",
+            "version": "1.4.0",
             "architecture": "Minimalist 3-Primitive Harness + Native LeRobot 0.6.1 Passthrough",
             "actor_model": "single_owner_thread (so101-control-actor · 4 states: IDLE / VLA_RUN / GO_REST / ESTOP_HOLD)",
             "vla_passthrough": "Native SOFollower.send_action (zero software slew clipping; hardware gripper torque protection via SOFollower.configure)",
@@ -776,12 +1199,93 @@ async def clear_harness_traces(request: Request) -> dict[str, Any]:
     return {"ok": True, "cleared": cleared}
 
 
+@router.post("/api/harness/turn/inspect")
+async def post_harness_turn_inspect(payload: HarnessTurnInspectRequest, request: Request) -> dict[str, Any]:
+    """Inspect a realtime/voice assistant turn for language drift and return soft/hard recovery directives."""
+    harness: FactoryHarnessRuntime = request.app.state.harness
+    store: SettingsStore = request.app.state.settings_store
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    insp = harness.inspect_assistant_turn(
+        store,
+        mgr,
+        text=payload.text,
+        target=payload.target,
+    )
+    return {
+        "ok": True,
+        "session_id": payload.session_id,
+        "drifted": insp.drifted,
+        "target_language": insp.target_language,
+        "directive": {
+            "kind": insp.directive.kind,
+            "instructions": insp.directive.instructions,
+            "tools": insp.directive.tools,
+            "retry_cue": insp.directive.retry_cue,
+        },
+    }
+
+
+@router.get("/api/harness/session/{session_id}/instructions")
+async def get_harness_session_instructions(
+    session_id: str,
+    request: Request,
+    target: Literal["openai_realtime", "gemini_live", "chat_sse", "chat_json"] = "openai_realtime",
+) -> dict[str, Any]:
+    """Return freshly compiled instructions, tools, and ASR hints for live WebRTC session.update syncing."""
+    harness: FactoryHarnessRuntime = request.app.state.harness
+    store: SettingsStore = request.app.state.settings_store
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    settings = store.get()
+    bundle = harness.compile_prompt(store, mgr, target=target)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "language_policy": settings.language,
+        "drift_policy": settings.language_drift_policy,
+        "transcribe_model": settings.realtime_transcribe_model,
+        "target": bundle.target,
+        "language": bundle.language,
+        "instructions": bundle.instructions,
+        "tools": bundle.tools,
+        "asr_language": bundle.asr_language,
+        "asr_prompt": bundle.asr_prompt,
+        "fingerprint": bundle.fingerprint,
+    }
+
+
+@router.post("/api/harness/session/{session_id}/reset")
+async def post_harness_session_reset(session_id: str, request: Request) -> dict[str, Any]:
+    request.app.state.conversation_hub.reset_session(session_id)
+    request.app.state.proactive_host.reset_session(session_id)
+    await broadcast_harness_session_update(request.app.state, reason="session_reset", session_id=session_id)
+    return {"ok": True, "session_id": session_id}
+
+
+@router.get("/api/conversation/{session_id}/history")
+async def get_conversation_history(session_id: str, request: Request, max_turns: int = 8) -> dict[str, Any]:
+    """Return recent user/assistant turns for WebRTC session rotation/reconnect context hydration."""
+    hub: UnifiedConversationHub = request.app.state.conversation_hub
+    msgs = hub.get_hydration_messages(session_id, max_turns=max(1, min(20, int(max_turns))))
+    return {"ok": True, "session_id": session_id, "messages": msgs}
+
+
 @router.post("/api/conversation/{session_id}/events")
 async def post_mirror_event(session_id: str, payload: MirrorEventRequest, request: Request) -> dict[str, Any]:
     if payload.role == "user" and is_asr_hallucination(payload.text):
         return {"ok": True, "ignored": True, "reason": "asr_silence_hallucination"}
     hub: UnifiedConversationHub = request.app.state.conversation_hub
     ev = hub.record_event(session_id, source=payload.source, role=payload.role, event_type="message", text=payload.text)
+    tracer: DebugTraceLedger | None = getattr(request.app.state, "debug_tracer", None)
+    if tracer is not None:
+        tracer.record(
+            kind="llm_turn",
+            title=f"3D 实时语音 ({payload.source}) · {'用户' if payload.role == 'user' else 'Alice'}",
+            direction="browser->gateway" if payload.role == "user" else "realtime->browser",
+            summary=ev.text[:220],
+            provider=payload.source,
+            session_id=session_id,
+            payload={"role": payload.role, "source": payload.source, "text": ev.text},
+        )
     return {"ok": True, "seq": ev.seq, "text": ev.text}
 
 
@@ -795,7 +1299,12 @@ async def delete_conversation(session_id: str, request: Request) -> dict[str, An
 @router.post("/api/tools/execute")
 async def post_tools_execute(payload: ToolExecuteRequest, request: Request) -> dict[str, Any]:
     executor: ToolExecutor = request.app.state.tool_executor
-    ctx = ToolExecutionContext(session_id=payload.session_id or "default", call_id=payload.call_id, source="api")
+    ctx = ToolExecutionContext(
+        session_id=payload.session_id or "default",
+        call_id=payload.call_id,
+        source="realtime" if payload.async_dispatch else "api",
+        async_dispatch=bool(payload.async_dispatch),
+    )
     result = await executor.execute(payload.name, payload.arguments, ctx)
     return {"ok": bool(result.get("ok")), "name": payload.name, "result": result}
 
@@ -825,7 +1334,9 @@ async def ws_state(websocket: WebSocket) -> None:
     await websocket.accept()
     mgr: VlaSupervisorManager = websocket.app.state.robot_worker
     shutdown_event: asyncio.Event | None = getattr(websocket.app.state, "shutdown_event", None)
-    mgr.on_ui_client_connected()
+    client_role = (websocket.query_params.get("role") or "active").strip().lower()
+    counts_as_active = client_role != "gate"
+    mgr.on_ui_client_connected(counts_as_active=counts_as_active)
     q = mgr.subscribe()
     client_disconnected = asyncio.Event()
 
@@ -876,7 +1387,608 @@ async def ws_state(websocket: WebSocket) -> None:
         with contextlib.suppress(BaseException):
             await watcher
         mgr.unsubscribe(q)
-        mgr.on_ui_client_disconnected()
+        mgr.on_ui_client_disconnected(counts_as_active=counts_as_active)
+
+
+@router.websocket("/ws/voice")
+async def ws_voice_local(websocket: WebSocket) -> None:
+    """Local sherpa-onnx VAD + SenseVoice ASR + UnifiedConversationHub + Kokoro/Matcha TTS voice WebSocket."""
+    await websocket.accept()
+    store: SettingsStore = websocket.app.state.settings_store
+    robot_worker: VlaSupervisorManager = websocket.app.state.robot_worker
+    speech_engine: LocalSpeechEngine = websocket.app.state.speech_engine
+    hub: UnifiedConversationHub = websocket.app.state.conversation_hub
+    debug_tracer: DebugTraceLedger | None = getattr(websocket.app.state, "debug_tracer", None)
+    client_factory = getattr(websocket.app.state, "http_client_factory", httpx.AsyncClient)
+
+    session_id = (websocket.query_params.get("session_id") or "default").strip() or "default"
+    send_lock = asyncio.Lock()
+
+    async def send_json(payload: dict[str, Any]) -> None:
+        async with send_lock:
+            await websocket.send_json(payload)
+
+    initial_settings = store.get()
+    if initial_settings.voice_tier == "local_offline":
+        ollama_status = await query_ollama_status(
+            initial_settings.ollama.base_url, client_factory=client_factory
+        )
+        if not ollama_status.get("online"):
+            await send_json(
+                {
+                    "type": "voice.error",
+                    "stage": "preflight",
+                    "code": "ollama_offline",
+                    "base_url": initial_settings.ollama.base_url,
+                    "error": (
+                        f"本地 Ollama 服务未启动或不可达（{initial_settings.ollama.base_url}），"
+                        "请先启动 Ollama 或切换至 OpenAI / Gemini / DeepSeek 系列。"
+                    ),
+                }
+            )
+            await websocket.close(code=1011)
+            return
+
+    vad_normal = None
+    vad_playback = None
+    with contextlib.suppress(Exception):
+        vad_normal = speech_engine.create_vad(
+            threshold=NORMAL_VAD_THRESHOLD,
+            min_speech_duration=0.20,
+            min_silence_duration=0.40,
+        )
+        vad_playback = speech_engine.create_vad(
+            threshold=PLAYBACK_VAD_THRESHOLD,
+            min_speech_duration=0.35,
+            min_silence_duration=0.40,
+        )
+
+    active_turn: asyncio.Task[None] | None = None
+    active_turn_id: str | None = None
+    active_cancel_event: asyncio.Event | None = None
+    pcm_buffer = np.zeros(0, dtype=np.float32)
+    pcm_remainder = b""
+    playback_active: bool = False
+    interrupted_for_playback: bool = False
+    drain_playback_vad: bool = False
+
+    def _current_vad() -> Any | None:
+        if (playback_active or drain_playback_vad) and vad_playback is not None:
+            return vad_playback
+        return vad_normal
+
+    async def _synthesize_sentence_dynamic(sentence: str) -> dict[str, Any]:
+        live = store.get()
+        return await asyncio.to_thread(
+            speech_engine.synthesize,
+            sentence,
+            engine=live.local_tts_engine,
+            kokoro_sid=live.kokoro_speaker_id,
+            speed=live.tts_speed,
+            pitch_semitones=live.tts_pitch_semitones,
+            blend_speaker_id=live.kokoro_blend_speaker_id,
+            blend_weight=live.kokoro_blend_weight,
+        )
+
+    async def cancel_active_turn(
+        reason: str = "barge_in",
+        *,
+        emit_if_idle: bool = False,
+        turn_id: str | None = None,
+    ) -> bool:
+        nonlocal active_turn, active_turn_id, active_cancel_event
+        was_running = bool(active_turn and not active_turn.done())
+        if (
+            turn_id is not None
+            and was_running
+            and active_turn_id is not None
+            and turn_id != active_turn_id
+        ):
+            return False
+        cancelled_tid = active_turn_id
+        hub.cancel_turn(session_id, turn_id=turn_id)
+        if active_cancel_event is not None:
+            active_cancel_event.set()
+        if was_running and active_turn is not None:
+            active_turn.cancel()
+            with contextlib.suppress(asyncio.CancelledError, TurnCancelledError):
+                await active_turn
+        active_turn = None
+        active_turn_id = None
+        active_cancel_event = None
+        if was_running or emit_if_idle:
+            payload: dict[str, Any] = {
+                "type": "voice.interrupted",
+                "reason": reason,
+                "session_id": session_id,
+            }
+            if cancelled_tid:
+                payload["turn_id"] = cancelled_tid
+            await send_json(payload)
+        return True
+
+    def _start_turn(user_text: str, asr_ms: float = 0.0) -> asyncio.Task[None]:
+        nonlocal active_turn, active_turn_id, active_cancel_event
+        tid = hub.allocate_turn_id()
+        cancel_ev = asyncio.Event()
+        active_turn_id = tid
+        active_cancel_event = cancel_ev
+        task = asyncio.create_task(run_turn(user_text, asr_ms=asr_ms, turn_id=tid, cancel_ev=cancel_ev))
+        active_turn = task
+        return task
+
+    async def run_turn(
+        user_text: str,
+        *,
+        asr_ms: float = 0.0,
+        turn_id: str,
+        cancel_ev: asyncio.Event,
+    ) -> None:
+        nonlocal interrupted_for_playback, active_turn_id, active_cancel_event
+        interrupted_for_playback = False
+        settings_at_start = store.get()
+        turn_start_t = time.monotonic()
+        first_audio_sent_ms: float | None = None
+        first_tts_ms: float | None = None
+
+        async def send_turn_json(payload: dict[str, Any]) -> None:
+            if not cancel_ev.is_set():
+                await send_json(payload)
+
+        try:
+            await send_turn_json(
+                {
+                    "type": "voice.transcript",
+                    "turn_id": turn_id,
+                    "role": "customer",
+                    "session_id": session_id,
+                    "text": user_text,
+                    "asr_ms": asr_ms,
+                }
+            )
+
+            streamed_chunks_sent = 0
+            deferred_final_sentence: str | None = None
+            emitted_exprs: list[dict[str, str]] = []
+            tts_queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+            async def _emit_audio_sentence(
+                sentence: str,
+                *,
+                is_final: bool,
+                total_chunks: int | None = None,
+            ) -> None:
+                nonlocal streamed_chunks_sent, first_audio_sent_ms, first_tts_ms
+                if cancel_ev.is_set():
+                    raise TurnCancelledError("Cancelled before TTS chunk")
+                try:
+                    tts_res = await _synthesize_sentence_dynamic(sentence)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    await send_turn_json(
+                        {"type": "voice.error", "turn_id": turn_id, "stage": "tts", "error": str(exc)}
+                    )
+                    return
+                if cancel_ev.is_set():
+                    raise TurnCancelledError("Cancelled after TTS chunk")
+                if first_audio_sent_ms is None:
+                    first_audio_sent_ms = round((time.monotonic() - turn_start_t) * 1000.0, 1)
+                    first_tts_ms = float(tts_res["latency_ms"])
+                audio_payload: dict[str, Any] = {
+                    "type": "voice.audio",
+                    "turn_id": turn_id,
+                    "chunk_index": streamed_chunks_sent,
+                    "is_final": is_final,
+                    "text": sentence,
+                    "engine": tts_res["engine"],
+                    "kokoro_speaker_id": tts_res.get("kokoro_speaker_id"),
+                    "sample_rate": tts_res["sample_rate"],
+                    "duration_ms": tts_res["duration_ms"],
+                    "tts_ms": tts_res["latency_ms"],
+                    "rtf": tts_res["rtf"],
+                    "audio_wav_b64": base64.b64encode(tts_res["wav_bytes"]).decode("ascii"),
+                }
+                if total_chunks is not None:
+                    audio_payload["total_chunks"] = total_chunks
+                await send_turn_json(audio_payload)
+                streamed_chunks_sent += 1
+
+            async def _tts_consumer() -> None:
+                while True:
+                    sent = await tts_queue.get()
+                    if sent is None:
+                        return
+                    if cancel_ev.is_set():
+                        return
+                    await _emit_audio_sentence(sent, is_final=False)
+
+            tts_consumer_task = asyncio.create_task(_tts_consumer())
+
+            async def _on_text_delta(chunk: str) -> None:
+                await send_turn_json({"type": "voice.text_delta", "turn_id": turn_id, "delta": chunk})
+
+            async def _on_expression(expr_ev: dict[str, str]) -> None:
+                emitted_exprs.append(expr_ev)
+                await send_turn_json(expr_ev)
+
+            async def _on_tool_event(tool_ev: dict[str, Any]) -> None:
+                await send_turn_json({"type": "voice.tool_result", "turn_id": turn_id, **tool_ev})
+
+            async def _on_stream_sentence(sentence: str, idx: int, is_last: bool) -> None:
+                nonlocal deferred_final_sentence
+                if cancel_ev.is_set():
+                    raise TurnCancelledError("Cancelled before TTS chunk")
+                if deferred_final_sentence is not None:
+                    prev_deferred = deferred_final_sentence
+                    deferred_final_sentence = None
+                    await tts_queue.put(prev_deferred)
+                if is_last:
+                    deferred_final_sentence = sentence
+                    return
+                await tts_queue.put(sentence)
+
+            try:
+                turn_res = await hub.stream_turn(
+                    session_id,
+                    user_text,
+                    source="voice_local",
+                    turn_id=turn_id,
+                    cancel_event=cancel_ev,
+                    on_sentence=_on_stream_sentence,
+                    on_tool_event=_on_tool_event,
+                    on_text_delta=_on_text_delta,
+                    on_expression=_on_expression,
+                    allow_offline_fallback=False,
+                    send_client=send_turn_json,
+                )
+            except (asyncio.CancelledError, TurnCancelledError):
+                tts_consumer_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await tts_consumer_task
+                raise
+            except Exception as exc:
+                tts_consumer_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await tts_consumer_task
+                err_payload: dict[str, Any] = {
+                    "type": "voice.error",
+                    "turn_id": turn_id,
+                    "stage": "llm",
+                    "error": sanitize_for_debug_trace(str(exc)),
+                }
+                if settings_at_start.voice_tier == "local_offline" and isinstance(
+                    exc, (httpx.ConnectError, httpx.TimeoutException, OSError)
+                ):
+                    err_payload["code"] = "ollama_offline"
+                await send_turn_json(err_payload)
+                return
+
+            await tts_queue.put(None)
+            await tts_consumer_task
+
+            if cancel_ev.is_set():
+                return
+
+            reply_zh = str(turn_res["reply"])
+            emotion = turn_res["emotion"]
+            gesture = turn_res["gesture"]
+            mood = turn_res["mood"]
+
+            if not emitted_exprs:
+                await send_turn_json(build_expression_event(emotion, gesture))
+
+            await send_turn_json(
+                {
+                    "type": "voice.reply",
+                    "turn_id": turn_id,
+                    "session_id": session_id,
+                    "text": reply_zh,
+                    "mood": mood,
+                    "emotion": emotion,
+                    "gesture": gesture,
+                    "action": turn_res["action"],
+                    "order_result": turn_res["order_result"],
+                    "tool_result": turn_res["tool_result"],
+                    "llm_meta": turn_res["llm_meta"],
+                }
+            )
+
+            try:
+                emitted_turn_done = False
+                if streamed_chunks_sent > 0 or deferred_final_sentence is not None:
+                    if deferred_final_sentence is not None:
+                        total = streamed_chunks_sent + 1
+                        await _emit_audio_sentence(
+                            deferred_final_sentence, is_final=True, total_chunks=total
+                        )
+                    else:
+                        emitted_turn_done = True
+                else:
+                    sentences = split_sentences_for_tts(reply_zh)
+                    total_chunks = len(sentences)
+                    for idx, sentence in enumerate(sentences):
+                        if cancel_ev.is_set():
+                            return
+                        tts_res = await _synthesize_sentence_dynamic(sentence)
+                        if cancel_ev.is_set():
+                            return
+                        if first_audio_sent_ms is None:
+                            first_audio_sent_ms = round((time.monotonic() - turn_start_t) * 1000.0, 1)
+                            first_tts_ms = float(tts_res["latency_ms"])
+                        await send_turn_json(
+                            {
+                                "type": "voice.audio",
+                                "turn_id": turn_id,
+                                "chunk_index": idx,
+                                "total_chunks": total_chunks,
+                                "is_final": idx == total_chunks - 1,
+                                "text": sentence,
+                                "engine": tts_res["engine"],
+                                "kokoro_speaker_id": tts_res.get("kokoro_speaker_id"),
+                                "sample_rate": tts_res["sample_rate"],
+                                "duration_ms": tts_res["duration_ms"],
+                                "tts_ms": tts_res["latency_ms"],
+                                "rtf": tts_res["rtf"],
+                                "audio_wav_b64": base64.b64encode(tts_res["wav_bytes"]).decode("ascii"),
+                            }
+                        )
+                llm_meta = turn_res.get("llm_meta") or {}
+                await send_turn_json(
+                    {
+                        "type": "voice.telemetry",
+                        "turn_id": turn_id,
+                        "asr_ms": round(float(asr_ms), 1),
+                        "llm_ttft_ms": llm_meta.get("ttft_ms"),
+                        "llm_total_ms": llm_meta.get("latency_ms"),
+                        "tts_ms": first_tts_ms,
+                        "e2e_ttfa_ms": round(float(asr_ms) + float(first_audio_sent_ms or 0.0), 1),
+                        "provider": llm_meta.get("provider"),
+                        "model": llm_meta.get("model"),
+                    }
+                )
+                if debug_tracer is not None:
+                    debug_tracer.record(
+                        kind="llm_turn",
+                        title=f"Local Voice Turn · {llm_meta.get('provider') or settings_at_start.voice_tier}",
+                        direction="Voice WS → Local TTS",
+                        status="ok",
+                        summary=reply_zh[:120],
+                        latency_ms=round((time.monotonic() - turn_start_t) * 1000.0, 1),
+                        provider=str(llm_meta.get("provider") or settings_at_start.voice_tier),
+                        model=str(llm_meta.get("model") or ""),
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        payload={"user_text": user_text, "asr_ms": round(float(asr_ms), 1), "tts_ms": first_tts_ms},
+                    )
+                if emitted_turn_done:
+                    await send_turn_json(
+                        {
+                            "type": "voice.turn_done",
+                            "turn_id": turn_id,
+                            "total_chunks": streamed_chunks_sent,
+                            "is_final": True,
+                        }
+                    )
+            except (asyncio.CancelledError, TurnCancelledError):
+                raise
+            except Exception as exc:
+                await send_turn_json(
+                    {"type": "voice.error", "turn_id": turn_id, "stage": "tts", "error": str(exc)}
+                )
+        finally:
+            if active_turn_id == turn_id:
+                active_turn_id = None
+            if active_cancel_event is cancel_ev:
+                active_cancel_event = None
+
+    state_queue = robot_worker.subscribe()
+
+    async def _robot_completion_watcher() -> None:
+        while True:
+            ev = await state_queue.get()
+            ev_type = ev.get("type")
+            order_done = ev_type == "rollout_completed" or (
+                ev_type == "item_completed" and bool(ev.get("order_complete", True))
+            )
+            if order_done:
+                with contextlib.suppress(Exception):
+                    await send_json(build_expression_event("celebrating", "celebrate"))
+
+    watcher_task = asyncio.create_task(_robot_completion_watcher())
+    shutdown_event: asyncio.Event | None = getattr(websocket.app.state, "shutdown_event", None)
+
+    try:
+        await send_json(
+            {
+                "type": "voice.ready",
+                "session_id": session_id,
+                "vad_enabled": vad_normal is not None,
+                "tier": initial_settings.voice_tier,
+                "local_tts_engine": initial_settings.local_tts_engine,
+                "kokoro_speaker_id": initial_settings.kokoro_speaker_id,
+                "vad_threshold_normal": NORMAL_VAD_THRESHOLD,
+                "vad_threshold_playback": PLAYBACK_VAD_THRESHOLD,
+            }
+        )
+        while True:
+            if shutdown_event is not None and shutdown_event.is_set():
+                with contextlib.suppress(Exception):
+                    await websocket.close(code=1001)
+                break
+            recv_task = asyncio.create_task(websocket.receive())
+            if shutdown_event is None:
+                msg = await recv_task
+            else:
+                stop_task = asyncio.create_task(shutdown_event.wait())
+                done, pending = await asyncio.wait(
+                    {recv_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for p in pending:
+                    p.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await p
+                if stop_task in done:
+                    with contextlib.suppress(Exception):
+                        await websocket.close(code=1001)
+                    break
+                msg = recv_task.result()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if msg.get("bytes") is not None:
+                raw_pcm = pcm_remainder + msg["bytes"]
+                usable_len = len(raw_pcm) - (len(raw_pcm) % 2)
+                pcm_remainder = raw_pcm[usable_len:]
+                if usable_len == 0:
+                    continue
+                samples = np.frombuffer(raw_pcm[:usable_len], dtype=np.int16).astype(np.float32) / 32768.0
+                if _current_vad() is None:
+                    pcm_buffer = np.concatenate([pcm_buffer, samples])
+                    if len(pcm_buffer) > MAX_NO_VAD_SAMPLES:
+                        pcm_buffer = pcm_buffer[-MAX_NO_VAD_SAMPLES:]
+                    continue
+                pcm_buffer = np.concatenate([pcm_buffer, samples])
+                while len(pcm_buffer) >= 512:
+                    active_vad = _current_vad()
+                    if active_vad is None:
+                        break
+                    chunk = pcm_buffer[:512]
+                    pcm_buffer = pcm_buffer[512:]
+                    active_vad.accept_waveform(chunk)
+                    if active_vad.is_speech_detected():
+                        turn_running = bool(active_turn and not active_turn.done())
+                        if turn_running or (playback_active and not interrupted_for_playback):
+                            if playback_active:
+                                interrupted_for_playback = True
+                            await cancel_active_turn("vad_speech_started", emit_if_idle=True)
+                    while not active_vad.empty():
+                        seg = np.asarray(active_vad.front.samples, dtype=np.float32)
+                        active_vad.pop()
+                        if drain_playback_vad and active_vad is vad_playback and vad_playback.empty():
+                            drain_playback_vad = False
+                            if vad_normal is not None:
+                                vad_normal.reset()
+                        asr_res = await asyncio.to_thread(
+                            speech_engine.transcribe_16k, seg, language=store.get().language
+                        )
+                        asr_text = str(asr_res.get("text") or "").strip()
+                        if asr_text and not is_asr_hallucination(asr_text):
+                            need_interrupt_evt = playback_active and not interrupted_for_playback
+                            playback_active = False
+                            interrupted_for_playback = False
+                            drain_playback_vad = False
+                            if vad_normal is not None and active_vad is vad_playback:
+                                vad_normal.reset()
+                            await cancel_active_turn("new_utterance", emit_if_idle=need_interrupt_evt)
+                            _start_turn(asr_text, asr_ms=asr_res["latency_ms"])
+                    if (
+                        drain_playback_vad
+                        and vad_playback is not None
+                        and not vad_playback.is_speech_detected()
+                        and vad_playback.empty()
+                    ):
+                        drain_playback_vad = False
+                        if vad_normal is not None:
+                            vad_normal.reset()
+            elif msg.get("text") is not None:
+                try:
+                    data = json.loads(msg["text"])
+                except json.JSONDecodeError as exc:
+                    await send_json(
+                        {"type": "voice.error", "stage": "protocol", "error": f"Invalid JSON: {exc}"}
+                    )
+                    continue
+                if not isinstance(data, dict):
+                    await send_json(
+                        {"type": "voice.error", "stage": "protocol", "error": "Expected JSON object"}
+                    )
+                    continue
+                ev_type = data.get("type", "")
+                if ev_type == "playback_state":
+                    next_active = bool(data.get("active", False))
+                    if next_active != playback_active:
+                        playback_active = next_active
+                        interrupted_for_playback = False
+                        if next_active:
+                            drain_playback_vad = False
+                            if vad_playback is not None:
+                                vad_playback.reset()
+                        else:
+                            if vad_playback is not None and (
+                                vad_playback.is_speech_detected() or not vad_playback.empty()
+                            ):
+                                drain_playback_vad = True
+                            else:
+                                drain_playback_vad = False
+                                if vad_normal is not None:
+                                    vad_normal.reset()
+                elif ev_type in ("turn.cancel", "barge_in", "interrupt"):
+                    reason = "turn_cancel" if ev_type == "turn.cancel" else "client_barge_in"
+                    accepted = await cancel_active_turn(
+                        reason,
+                        emit_if_idle=True,
+                        turn_id=data.get("turn_id"),
+                    )
+                    if accepted:
+                        playback_active = False
+                        interrupted_for_playback = False
+                        drain_playback_vad = False
+                elif ev_type == "text":
+                    txt = str(data.get("text") or "").strip()
+                    if txt:
+                        need_interrupt_evt = playback_active and not interrupted_for_playback
+                        playback_active = False
+                        interrupted_for_playback = False
+                        drain_playback_vad = False
+                        await cancel_active_turn("new_text_turn", emit_if_idle=need_interrupt_evt)
+                        _start_turn(txt)
+                elif ev_type == "audio_commit":
+                    active_vad = _current_vad()
+                    if active_vad is not None:
+                        was_playback_vad = active_vad is vad_playback
+                        active_vad.flush()
+                        while not active_vad.empty():
+                            seg = np.asarray(active_vad.front.samples, dtype=np.float32)
+                            active_vad.pop()
+                            asr_res = await asyncio.to_thread(
+                                speech_engine.transcribe_16k, seg, language=store.get().language
+                            )
+                            asr_text = str(asr_res.get("text") or "").strip()
+                            if asr_text and not is_asr_hallucination(asr_text):
+                                need_interrupt_evt = playback_active and not interrupted_for_playback
+                                playback_active = False
+                                interrupted_for_playback = False
+                                drain_playback_vad = False
+                                await cancel_active_turn("audio_commit", emit_if_idle=need_interrupt_evt)
+                                _start_turn(asr_text, asr_ms=asr_res["latency_ms"])
+                        drain_playback_vad = False
+                        if was_playback_vad and not playback_active and vad_normal is not None:
+                            vad_normal.reset()
+                    elif len(pcm_buffer) > 0:
+                        seg = pcm_buffer
+                        pcm_buffer = np.zeros(0, dtype=np.float32)
+                        asr_res = await asyncio.to_thread(
+                            speech_engine.transcribe_16k, seg, language=store.get().language
+                        )
+                        asr_text = str(asr_res.get("text") or "").strip()
+                        if asr_text and not is_asr_hallucination(asr_text):
+                            need_interrupt_evt = playback_active and not interrupted_for_playback
+                            playback_active = False
+                            interrupted_for_playback = False
+                            await cancel_active_turn("audio_commit", emit_if_idle=need_interrupt_evt)
+                            _start_turn(asr_text, asr_ms=asr_res["latency_ms"])
+    except WebSocketDisconnect:
+        pass
+    finally:
+        watcher_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher_task
+        robot_worker.unsubscribe(state_queue)
+        hub.cancel_turn(session_id)
+        if active_turn and not active_turn.done():
+            active_turn.cancel()
+            with contextlib.suppress(asyncio.CancelledError, TurnCancelledError):
+                await active_turn
 
 
 @router.websocket("/ws/realtime-relay")
