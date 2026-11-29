@@ -1,0 +1,53 @@
+{
+  "schema_version": "2.0.0",
+  "profile_id": "so101-sort-en3",
+  "protocol_id": "dual-snack-sorting-sort-v1",
+  "robot_type": "so101_follower",
+  "use_degrees": true,
+  "fps": 30,
+  "joint_names": [
+    "shoulder_pan.pos",
+    "shoulder_lift.pos",
+    "elbow_flex.pos",
+    "wrist_flex.pos",
+    "wrist_roll.pos",
+    "gripper.pos"
+  ],
+  "canonical_tasks": {
+    "guoren": {
+      "bin": "left",
+      "instruction": "Put the brown macadamia snack into the left box."
+    },
+    "nangua": {
+      "bin": "middle",
+      "instruction": "Put the pumpkin seed crisp into the middle box."
+    },
+    "mahua": {
+      "bin": "right",
+      "instruction": "Put the yellow twist snack into the right box."
+    }
+  },
+  "measured_rest_pose_deg": {
+    "shoulder_pan.pos": 0.9,
+    "shoulder_lift.pos": -103.5,
+    "elbow_flex.pos": 93.9,
+    "wrist_flex.pos": 74.1,
+    "wrist_roll.pos": 14.3,
+    "gripper.pos": 1.0
+  },
+  "rollout": {
+    "default_max_duration_s": 20.0,
+    "stop_on_rest": true
+  },
+  "retract": {
+    "max_step_deg_per_tick": 1.2,
+    "clearance_lift_deg": -35.0,
+    "clearance_elbow_deg": 25.0,
+    "tucked_wrist_flex_deg": 25.0,
+    "folded_shoulder_lift_threshold_deg": -50.0,
+    "release_before_lift": true,
+    "release_gripper_open_deg": 38.0,
+    "release_gripper_closed_threshold_deg": 25.0,
+    "release_hold_ticks": 8
+  }
+}

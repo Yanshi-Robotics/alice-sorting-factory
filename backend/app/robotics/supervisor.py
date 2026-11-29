@@ -1,0 +1,1404 @@
+"""Real-hardware VlaSupervisorManager for alice-sorting-factory (v1.1.0 · Zero-Mock Pure ReAct)."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import signal
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from factory_harness import (
+    DEFAULT_SKU_REGISTRY,
+    BinId,
+    SkuSlotId,
+    StationInventorySnapshot,
+    VlaCapabilities,
+    VlaWorkerState,
+    decode_ipc_line,
+    encode_ipc_message,
+)
+
+from app.core.debug_tracer import sanitize_for_debug_trace
+from app.core.event_bus import EventBus
+from app.infra.settings import (
+    REPO_ROOT,
+    SettingsStore,
+    list_manifest_policies,
+    load_local_hardware_overlay,
+    resolve_executable_path,
+    resolve_repo_path,
+)
+from app.providers.vision.camera_hub import CameraHub
+
+
+def _check_vla_venv_packages(vla_py: Path) -> tuple[bool, list[str]]:
+    """Fast filesystem verification that vla_py is an executable venv containing torch & lerobot."""
+    if not (vla_py.is_file() and os.access(vla_py, os.X_OK)):
+        return False, ["python_executable"]
+    venv_root = vla_py.parent.parent
+    if not (venv_root / "pyvenv.cfg").is_file():
+        return False, ["pyvenv.cfg"]
+    site_dirs = list((venv_root / "lib").glob("python*/site-packages"))
+    if not site_dirs:
+        return False, ["site-packages"]
+    missing: list[str] = []
+    for pkg in ("torch", "lerobot"):
+        if not any((sd / pkg).exists() for sd in site_dirs):
+            missing.append(pkg)
+    return len(missing) == 0, missing
+
+
+MEASURED_REST_JOINTS_DEG: dict[str, float] = {
+    "shoulder_pan.pos": 0.9,
+    "shoulder_lift.pos": -103.5,
+    "elbow_flex.pos": 93.9,
+    "wrist_flex.pos": 74.1,
+    "wrist_roll.pos": 14.3,
+    "gripper.pos": 1.0,
+}
+
+PREFLIGHT_LABELS_ZH: dict[str, str] = {
+    "vla_venv_ready": "VLA 独立环境 (torch + lerobot)",
+    "weights_ready": "SmolVLA 策略权重",
+    "offline_base_vlm_ready": "SmolVLM2-500M 离线底座",
+    "calibration_ready": "SO-101 从臂关节标定档",
+    "profile_ready": "工位配置与 Rest 安全包络",
+    "serial_port_ready": "SO-101 串口总线",
+    "top_camera_ready": "俯视相机 TOP",
+    "wrist_camera_ready": "腕部相机 WRIST",
+    "main_camera_ready": "第三视角主摄 MAIN",
+}
+
+
+def summarize_device_binding(raw_path: str | None) -> tuple[str, str | None, bool]:
+    """Return `(safe_display_text, resolved_dev_node, exists_and_readable)` without leaking USB serials."""
+    val = (raw_path or "").strip()
+    if not val:
+        return "未填写", None, False
+    exists = os.path.exists(val)
+    real = os.path.realpath(val) if exists else None
+    readable = bool(exists and os.access(real or val, os.R_OK))
+    tag = "by-id" if "/by-id/" in val else ("by-path" if "/by-path/" in val else "")
+    if exists and real:
+        disp = f"{real} ({tag} 固定绑定)" if tag else real
+        return disp, real, readable
+    short_raw = f"…/{os.path.basename(val)}" if ("/by-id/" in val or "/by-path/" in val) else val
+    return f"{short_raw} (未找到设备)", None, False
+
+
+def compute_arm_rest_envelope(joints: dict[str, float]) -> tuple[bool, float]:
+    """Evaluate whether `joints` lies inside the calibrated SO-101 Rest safety envelope."""
+    in_rest = (
+        float(joints.get("shoulder_lift.pos", MEASURED_REST_JOINTS_DEG["shoulder_lift.pos"])) <= -95.0
+        and float(joints.get("elbow_flex.pos", MEASURED_REST_JOINTS_DEG["elbow_flex.pos"])) >= 85.0
+        and float(joints.get("wrist_flex.pos", MEASURED_REST_JOINTS_DEG["wrist_flex.pos"])) >= 65.0
+    )
+    arm_keys = list(MEASURED_REST_JOINTS_DEG.keys())[:-1]
+    delta = round(
+        max(abs(float(joints.get(k, MEASURED_REST_JOINTS_DEG[k])) - MEASURED_REST_JOINTS_DEG[k]) for k in arm_keys),
+        2,
+    )
+    return in_rest, delta
+
+
+@dataclass
+class SortingQueueItem:
+    id: str
+    sku_id: SkuSlotId
+    target_bin: BinId
+    instruction: str
+    label_zh: str
+    sequence_index: int
+    total_in_batch: int
+    status: str = "sorting"  # sorting | completed | failed | cancelled
+    attempt: int = 1
+    verification_status: str = "pending"
+    error_message: str | None = None
+    hz: float | None = None
+    duration_s: float | None = None
+    stop_reason: str | None = None
+    created_at_iso: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    completed_at_iso: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "sku_id": self.sku_id,
+            "target_bin": self.target_bin,
+            "instruction": self.instruction,
+            "label_zh": self.label_zh,
+            "sequence_index": self.sequence_index,
+            "total_in_batch": self.total_in_batch,
+            "status": self.status,
+            "attempt": self.attempt,
+            "verification_status": self.verification_status,
+            "error_message": self.error_message,
+            "hz": self.hz,
+            "duration_s": self.duration_s,
+            "stop_reason": self.stop_reason,
+            "created_at_iso": self.created_at_iso,
+            "completed_at_iso": self.completed_at_iso,
+        }
+
+
+def _read_shared_jpeg(path: Path) -> np.ndarray | None:
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()
+        if not raw:
+            return None
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+
+class VlaSupervisorManager:
+    """Real-hardware supervisor coordinating System-2 ReAct atomic actions with warm-loaded System-1/0 vla-runtime."""
+
+    def __init__(
+        self,
+        settings_store: SettingsStore,
+        *,
+        camera_hub: CameraHub,
+        event_bus: EventBus | None = None,
+        debug_tracer: Any | None = None,
+        rollout_log_dir: Path | None = None,
+        auto_disconnect_on_clients_gone: bool = True,
+        client_disconnect_grace_s: float = 3.0,
+    ) -> None:
+        self._settings_store = settings_store
+        self._camera_hub = camera_hub
+        self.event_bus = event_bus or EventBus()
+        self._debug_tracer = debug_tracer
+        self._rollout_log_dir = rollout_log_dir
+        self._auto_disconnect_on_clients_gone = bool(auto_disconnect_on_clients_gone)
+        self._client_disconnect_grace_s = max(0.0, float(client_disconnect_grace_s))
+        self._lock = asyncio.Lock()
+
+        self.worker_state: VlaWorkerState = "disconnected"
+        self.worker_error: str | None = None
+        self.warmup_stage: dict[str, Any] | None = None
+        self.vla_capabilities: VlaCapabilities | None = None
+        self.estop_latched: bool = False
+        self.estop_reason: str | None = None
+        self.avatar_mood: str = "idle"
+        self.inventory: StationInventorySnapshot = StationInventorySnapshot()
+        self.queue: list[SortingQueueItem] = []
+        init_robot = settings_store.get().robot
+        self.arm_pose: dict[str, Any] = {
+            "mode": "idle",
+            "layer": "idle",
+            "phase": "rest",
+            "retract_phase": None,
+            "sim_phase": "idle",
+            "target_sku": None,
+            "target_bin": None,
+            "grasped_sku": None,
+            "gripper_open": 0.02,
+            "progress": 0.0,
+            "elapsed_s": 0.0,
+            "max_duration_s": float(init_robot.rollout_duration_s),
+            "stop_on_rest": bool(init_robot.stop_on_rest),
+            "estop_held": False,
+            "in_rest_envelope": True,
+            "max_rest_delta_deg": 0.0,
+            "joints_deg": dict(MEASURED_REST_JOINTS_DEG),
+            "control_hz": 0.0,
+        }
+
+        self._proc: asyncio.subprocess.Process | None = None
+        self._reader_task: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=60)
+        self._watchdog_task: asyncio.Task[None] | None = None
+        self._client_disconnect_task: asyncio.Task[None] | None = None
+        self._ui_client_count: int = 0
+        self._hello_future: asyncio.Future[dict[str, Any]] | None = None
+        self._task_futures: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._retract_futures: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._active_op_id: str | None = None
+        self._lifecycle_lock = asyncio.Lock()
+        self._ipc_write_lock = asyncio.Lock()
+        self._last_pong_ts: float = 0.0
+        self._last_actor_tick_age_ms: float = 0.0
+        self._intentional_shutdown: bool = False
+        self._disconnecting: bool = False
+        self._relay_dir: Path | None = None
+        self._vlm_service: Any | None = None
+        self._conversation_hub: Any | None = None
+
+    def is_hardware_connected(self) -> bool:
+        """True only while a live hardware/sim worker session is active (never while disconnected/warming/tearing down)."""
+        return not self._disconnecting and self.worker_state in (
+            "ready_holding",
+            "running_sort",
+            "returning_rest",
+            "estop_latched",
+        )
+
+    @property
+    def ui_client_count(self) -> int:
+        return self._ui_client_count
+
+    def on_ui_client_connected(self) -> int:
+        """Track active UI /ws/state clients; cancels any pending client-gone auto-disconnect timer (F5 safe)."""
+        self._ui_client_count += 1
+        if self._client_disconnect_task is not None and not self._client_disconnect_task.done():
+            self._client_disconnect_task.cancel()
+            self._client_disconnect_task = None
+        return self._ui_client_count
+
+    def on_ui_client_disconnected(self) -> int:
+        """When the last UI client disconnects, schedule automatic channel & hardware teardown after grace window."""
+        self._ui_client_count = max(0, self._ui_client_count - 1)
+        if self._ui_client_count == 0 and self._auto_disconnect_on_clients_gone:
+            if self.worker_state in ("warming_up", "ready_holding", "running_sort", "returning_rest", "estop_latched"):
+                if self._client_disconnect_task is None or self._client_disconnect_task.done():
+                    self._client_disconnect_task = asyncio.create_task(self._client_disconnect_release_loop())
+            elif self._camera_hub.active_v4l2_devices() or self._camera_hub.active_channel_count() > 0:
+                asyncio.create_task(
+                    asyncio.to_thread(self._camera_hub.close_all_channels, "all_clients_disconnected")
+                )
+        return self._ui_client_count
+
+    async def _client_disconnect_release_loop(self) -> None:
+        """Wait a short grace window (so page reloads don't drop hardware), then close all occupied channels."""
+        try:
+            if self._client_disconnect_grace_s > 0:
+                await asyncio.sleep(self._client_disconnect_grace_s)
+            if self._ui_client_count > 0:
+                return
+
+            # Always close any lingering gateway camera streams (e.g. MAIN /dev/video*) immediately
+            await asyncio.to_thread(self._camera_hub.close_all_channels, "all_clients_disconnected")
+
+            if self.worker_state in ("disconnected", "fault"):
+                return
+
+            pose = self.get_arm_pose_status()
+            if self.worker_state == "estop_latched" and not pose["in_rest_envelope"]:
+                # Physical safety guardrail: NEVER silently cut torque on an elevated E-Stopped arm
+                # without human confirmation. Non-worker cameras (MAIN) are already closed above.
+                if self._debug_tracer is not None:
+                    self._debug_tracer.record(
+                        kind="ws_event",
+                        title="Client Disconnect · E-Stop Elevated Hold Preserved",
+                        direction="Gateway -> Safety Guard",
+                        status="warning",
+                        summary="所有前端已断开，但机械臂处于悬空急停持位状态：已关闭 MAIN 相机通道并保持持位防坠落。",
+                        payload={"worker_state": self.worker_state, "in_rest_envelope": False},
+                    )
+                return
+
+            # Park an elevated non-E-Stopped arm smoothly via System 0 before releasing motor torque
+            if (
+                self.worker_state in ("ready_holding", "running_sort", "returning_rest")
+                and not self.estop_latched
+                and not pose["in_rest_envelope"]
+            ):
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(
+                        self.trigger_return_to_rest(reason="all_clients_disconnected"),
+                        timeout=15.0,
+                    )
+                if self._ui_client_count > 0:
+                    return
+                if self.estop_latched and not self.get_arm_pose_status()["in_rest_envelope"]:
+                    return
+
+            if self._ui_client_count > 0:
+                return
+
+            await self.disconnect_vla_worker(reason="all_clients_disconnected")
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._client_disconnect_task is asyncio.current_task():
+                self._client_disconnect_task = None
+
+    def set_conversation_hub(self, hub: Any) -> None:
+        self._conversation_hub = hub
+
+    def set_vlm_service(self, vlm: Any) -> None:
+        self._vlm_service = vlm
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        return self.event_bus.subscribe()
+
+    def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        self.event_bus.unsubscribe(q)
+
+    async def broadcast(self, event: dict[str, Any]) -> None:
+        await self.event_bus.publish(event)
+        if self._debug_tracer is not None:
+            etype = str(event.get("type") or "")
+            if etype in (
+                "item_updated",
+                "item_completed",
+                "retract_started",
+                "retract_completed",
+                "estop_latched",
+                "estop_cleared",
+                "vla_worker_state",
+            ):
+                is_ipc = etype in ("retract_started", "retract_completed", "vla_worker_state", "item_completed")
+                status = "error" if etype == "estop_latched" else ("warning" if etype == "retract_started" else "ok")
+                compact_payload = {k: v for k, v in event.items() if k != "snapshot"}
+                self._debug_tracer.record(
+                    kind="vla_ipc" if is_ipc else "ws_event",
+                    title=f"{'VLA IPC' if is_ipc else 'WS'} · {etype}",
+                    direction="VlaSupervisor ↔ vla-runtime" if is_ipc else "Gateway → WS /ws/state",
+                    status=status,
+                    summary=str(
+                        event.get("reason")
+                        or event.get("worker_state")
+                        or (event.get("item") or {}).get("label_zh")
+                        or etype
+                    ),
+                    payload=compact_payload,
+                )
+
+    def get_arm_pose_status(self) -> dict[str, Any]:
+        joints = dict(self.arm_pose.get("joints_deg") or MEASURED_REST_JOINTS_DEG)
+        in_rest, max_delta = compute_arm_rest_envelope(joints)
+        return {
+            "ok": True,
+            "worker_state": self.worker_state,
+            "estop_latched": self.estop_latched,
+            "layer": str(self.arm_pose.get("layer") or "idle"),
+            "phase": str(self.arm_pose.get("phase") or "rest"),
+            "in_rest_envelope": in_rest,
+            "max_rest_delta_deg": max_delta,
+            "joints_deg": joints,
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        settings = self._settings_store.get()
+        pose_now = self.get_arm_pose_status()
+        arm_pose_out = {
+            **self.arm_pose,
+            "in_rest_envelope": pose_now["in_rest_envelope"],
+            "max_rest_delta_deg": pose_now["max_rest_delta_deg"],
+        }
+        return {
+            "backend": settings.robot.backend,
+            "policy_id": settings.robot.policy_id,
+            "policy_family": settings.robot.policy_family,
+            "worker_state": self.worker_state,
+            "worker_error": self.worker_error,
+            "warmup_stage": self.warmup_stage,
+            "estop_latched": self.estop_latched,
+            "estop_reason": self.estop_reason,
+            "avatar_mood": self.avatar_mood,
+            "arm_pose": arm_pose_out,
+            "inventory": self.inventory.to_dict(),
+            "queue": [i.to_dict() for i in self.queue[-24:]],
+            "active_v4l2_devices": list(self._camera_hub.active_v4l2_devices()),
+            "active_camera_channels": self._camera_hub.active_channel_count(),
+            "connected_ui_clients": self._ui_client_count,
+            "vla_capabilities": (
+                {
+                    "policy_id": self.vla_capabilities.policy_id,
+                    "policy_family": self.vla_capabilities.policy_family,
+                    "protocol_id": self.vla_capabilities.protocol_id,
+                    "allowed_tasks": list(self.vla_capabilities.allowed_tasks),
+                    "device": self.vla_capabilities.device,
+                    "vram_used_gb": self.vla_capabilities.vram_used_gb,
+                    "rest_pose_deg": list(self.vla_capabilities.rest_pose_deg),
+                    "frame_relay_roles": list(self.vla_capabilities.frame_relay_roles),
+                }
+                if self.vla_capabilities
+                else None
+            ),
+        }
+
+    def preflight(self) -> dict[str, Any]:
+        """Read-only hardware & model readiness preflight driven dynamically by `config/config.yaml`."""
+        settings = self._settings_store.get()
+        cfg_file = self._settings_store.config_display_path()
+        overlay = load_local_hardware_overlay()
+        vla_py = resolve_executable_path(settings.robot.vla_python_executable)
+        vla_venv_ok, vla_venv_missing = _check_vla_venv_packages(vla_py)
+        ckpt_dir = resolve_repo_path(settings.robot.checkpoint_path)
+        weights_file = ckpt_dir / "model.safetensors"
+        base_vlm = resolve_repo_path(settings.robot.base_vlm_path)
+        calib_file = resolve_repo_path(settings.robot.calibration_dir) / f"{settings.robot.follower_id}.json"
+        profile_file = resolve_repo_path(settings.robot.profile_path)
+
+        follower_port = settings.robot.follower_port.strip() or str(overlay.get("follower_port") or "")
+        top_cam = (settings.cameras.top or "").strip()
+        wrist_cam = (settings.cameras.wrist or "").strip()
+        main_cam = (settings.cameras.main or "").strip()
+
+        serial_disp, serial_real, serial_ok = summarize_device_binding(follower_port)
+        top_disp, top_real, top_ok = summarize_device_binding(top_cam)
+        wrist_disp, wrist_real, wrist_ok = summarize_device_binding(wrist_cam)
+        main_disp, main_real, main_ok = summarize_device_binding(main_cam)
+
+        checks = {
+            "vla_venv_ready": vla_venv_ok,
+            "weights_ready": weights_file.is_file(),
+            "offline_base_vlm_ready": base_vlm.is_dir(),
+            "calibration_ready": calib_file.is_file(),
+            "profile_ready": profile_file.is_file(),
+            "serial_port_ready": serial_ok,
+            "top_camera_ready": top_ok,
+            "wrist_camera_ready": wrist_ok,
+            "main_camera_ready": main_ok if main_cam else True,
+        }
+        hard_required = (
+            "vla_venv_ready",
+            "weights_ready",
+            "offline_base_vlm_ready",
+            "calibration_ready",
+            "profile_ready",
+            "serial_port_ready",
+            "top_camera_ready",
+            "wrist_camera_ready",
+        )
+
+        item_meta: dict[str, tuple[str, str, str]] = {
+            "vla_venv_ready": (
+                PREFLIGHT_LABELS_ZH["vla_venv_ready"],
+                "robot.vla_python_executable",
+                settings.robot.vla_python_executable,
+            ),
+            "weights_ready": (
+                f"SmolVLA 策略权重 ({settings.robot.policy_id})",
+                "robot.checkpoint_path",
+                settings.robot.checkpoint_path,
+            ),
+            "offline_base_vlm_ready": (
+                PREFLIGHT_LABELS_ZH["offline_base_vlm_ready"],
+                "robot.base_vlm_path",
+                settings.robot.base_vlm_path,
+            ),
+            "calibration_ready": (
+                f"SO-101 从臂关节标定档 ({settings.robot.follower_id}.json)",
+                "robot.calibration_dir",
+                f"{settings.robot.calibration_dir}/{settings.robot.follower_id}.json",
+            ),
+            "profile_ready": (
+                PREFLIGHT_LABELS_ZH["profile_ready"],
+                "robot.profile_path",
+                settings.robot.profile_path,
+            ),
+            "serial_port_ready": (
+                f"SO-101 串口总线 ({serial_disp})",
+                "robot.follower_port",
+                serial_disp,
+            ),
+            "top_camera_ready": (
+                f"俯视相机 TOP ({top_disp})",
+                "cameras.top",
+                top_disp,
+            ),
+            "wrist_camera_ready": (
+                f"腕部相机 WRIST ({wrist_disp})",
+                "cameras.wrist",
+                wrist_disp,
+            ),
+            "main_camera_ready": (
+                f"第三视角主摄 MAIN ({main_disp if main_cam else '未启用·可选'})",
+                "cameras.main",
+                main_disp if main_cam else "未启用",
+            ),
+        }
+
+        missing = [k for k in hard_required if not checks[k]]
+        missing_zh = [item_meta[k][0] for k in missing]
+        checks_zh = [
+            {
+                "key": k,
+                "label_zh": item_meta[k][0],
+                "config_field": item_meta[k][1],
+                "current_value": item_meta[k][2],
+                "fix_hint_zh": f"请检查硬件连接或在 {cfg_file} 中修改 {item_meta[k][1]}",
+                "ok": bool(val),
+                "required": k in hard_required,
+            }
+            for k, val in checks.items()
+        ]
+        ready = len(missing) == 0
+        return {
+            "ok": True,
+            "ready": ready,
+            "missing": missing,
+            "missing_zh": missing_zh,
+            "vla_venv_missing": vla_venv_missing,
+            "checks": checks,
+            "checks_zh": checks_zh,
+            "resolved_devices": {
+                "follower_port": serial_real,
+                "top": top_real,
+                "wrist": wrist_real,
+                "main": main_real,
+            },
+            "worker_state": self.worker_state,
+            "protocol": settings.robot.task_protocol,
+            "policy_id": settings.robot.policy_id,
+            "policy_family": settings.robot.policy_family,
+            "policies": list_manifest_policies(),
+            "summary": (
+                f"硬件与权重检查全部 PASS（{settings.robot.policy_id}）。"
+                if ready
+                else f"存在未通过项：{'、'.join(missing_zh)}"
+            ),
+        }
+
+    async def set_avatar_mood(self, mood: str) -> None:
+        self.avatar_mood = mood
+        await self.broadcast({"type": "avatar_mood", "mood": mood})
+
+    async def set_inventory(self, inv: StationInventorySnapshot) -> None:
+        async with self._lock:
+            self.inventory = inv
+        await self.broadcast({"type": "inventory_updated", "inventory": inv.to_dict()})
+
+    async def _set_worker_state(self, state: VlaWorkerState, error: str | None = None) -> None:
+        safe_error = str(sanitize_for_debug_trace(error)) if error else None
+        self.worker_state = state
+        self.worker_error = safe_error
+        await self.broadcast(
+            {
+                "type": "vla_worker_state",
+                "worker_state": state,
+                "worker_error": safe_error,
+                "warmup_stage": self.warmup_stage,
+                "snapshot": self.snapshot(),
+            }
+        )
+
+    async def connect_vla_worker(
+        self,
+        *,
+        dry_sim_worker: bool = False,
+        sim_duration_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Explicit operator-triggered warm-load connection to self-contained vla-runtime/.venv."""
+        async with self._lifecycle_lock:
+            if self.worker_state in ("warming_up", "ready_holding", "running_sort", "returning_rest", "estop_latched"):
+                return {
+                    "ok": True,
+                    "already_connected": True,
+                    "worker_state": self.worker_state,
+                    "snapshot": self.snapshot(),
+                }
+
+            settings = self._settings_store.get()
+            if not dry_sim_worker:
+                pf = self.preflight()
+                if not pf["ready"]:
+                    return {"ok": False, "error": pf["summary"], "preflight": pf}
+
+            # Clear any stale E-Stop latch before starting a fresh worker connection
+            self._disconnecting = False
+            self._intentional_shutdown = False
+            self.estop_latched = False
+            self.estop_reason = None
+            self.arm_pose = {**self.arm_pose, "mode": "idle", "layer": "idle", "estop_held": False}
+            self.warmup_stage = {"step": 1, "total": 4, "label": "正在释放相机预览句柄并启动 VLA 子进程…"}
+            await self._set_worker_state("warming_up", None)
+            if not dry_sim_worker:
+                # Acquire exclusive V4L2 lease FIRST so background /ws/cameras can NEVER steal top/wrist mid-warmup!
+                await asyncio.to_thread(self._camera_hub.acquire_vla_camera_lease)
+
+            relay_dir = Path("/dev/shm") / f"alice_csf_relay_{os.getpid()}"
+            relay_dir.mkdir(parents=True, exist_ok=True)
+            self._relay_dir = relay_dir
+
+            vla_py = resolve_executable_path(settings.robot.vla_python_executable)
+            if dry_sim_worker and not vla_py.is_file():
+                vla_py = Path(os.sys.executable)
+
+            overlay = load_local_hardware_overlay()
+            top_cam = (settings.cameras.top or "").strip()
+            wrist_cam = (settings.cameras.wrist or "").strip()
+            follower_port = settings.robot.follower_port.strip() or str(overlay.get("follower_port") or "")
+
+            cmd = [
+                str(vla_py),
+                "-m",
+                "vla_runtime.worker",
+                "--checkpoint",
+                str(resolve_repo_path(settings.robot.checkpoint_path)),
+                "--base-vlm",
+                str(resolve_repo_path(settings.robot.base_vlm_path)),
+                "--profile",
+                str(resolve_repo_path(settings.robot.profile_path)),
+                "--device",
+                settings.robot.device,
+                "--n-action-steps",
+                str(settings.robot.n_action_steps),
+                "--relay-dir",
+                str(relay_dir),
+                "--policy-id",
+                settings.robot.policy_id,
+                "--stop-on-rest" if settings.robot.stop_on_rest else "--no-stop-on-rest",
+                "--emit-warmup-stages",
+            ]
+            if dry_sim_worker:
+                cmd.extend(["--sim-driver", "--fast-retract"])
+                if sim_duration_s is not None:
+                    cmd.extend(["--sim-duration-s", str(float(sim_duration_s))])
+            else:
+                cmd.extend(
+                    [
+                        "--arm-hardware",
+                        "--follower-port",
+                        follower_port,
+                        "--follower-id",
+                        settings.robot.follower_id,
+                        "--calibration-dir",
+                        str(resolve_repo_path(settings.robot.calibration_dir)),
+                        "--top-cam",
+                        str(top_cam),
+                        "--wrist-cam",
+                        str(wrist_cam),
+                    ]
+                )
+
+            env = dict(os.environ)
+            vla_src = str(REPO_ROOT / "vla-runtime")
+            env["PYTHONPATH"] = vla_src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+            env["HF_HUB_OFFLINE"] = "1"
+            env["TRANSFORMERS_OFFLINE"] = "1"
+
+            loop = asyncio.get_running_loop()
+            self._hello_future = loop.create_future()
+            self._stderr_tail.clear()
+            self._last_actor_tick_age_ms = 0.0
+            try:
+                self._proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                )
+                self._reader_task = asyncio.create_task(self._read_worker_stdout())
+                self._stderr_task = asyncio.create_task(self._drain_worker_stderr())
+                hello = await asyncio.wait_for(self._hello_future, timeout=60.0)
+            except Exception as exc:
+                was_intentional = self._intentional_shutdown
+                await asyncio.sleep(0.08)
+                stderr_tail = " | ".join(list(self._stderr_tail)[-4:])
+                await self._disconnect_unlocked(
+                    reason="warmup_cancelled" if was_intentional else f"warmup_failed: {exc}"
+                )
+                if was_intentional:
+                    return {
+                        "ok": False,
+                        "cancelled": True,
+                        "error": "连接已取消并释放全部串口与相机通道。",
+                        "worker_state": self.worker_state,
+                    }
+                exc_txt = str(exc).strip()
+                extra = f" ({stderr_tail[-240:]})" if (stderr_tail and stderr_tail[-80:] not in exc_txt) else ""
+                raw_err_msg = f"真机串口或 SmolVLA 接管失败：{exc_txt or '子进程异常退出'}{extra}"
+                err_msg = str(sanitize_for_debug_trace(raw_err_msg))
+                await self._set_worker_state("fault", err_msg)
+                return {"ok": False, "error": err_msg, "worker_state": self.worker_state}
+
+            self.warmup_stage = None
+            self.vla_capabilities = VlaCapabilities(
+                policy_id=str(hello.get("policy_id", settings.robot.policy_id)),
+                policy_family=hello.get("policy_family", settings.robot.policy_family),
+                protocol_id=hello.get("protocol_id", "dual-snack-sorting-sort-v1"),
+                allowed_tasks=tuple(hello.get("allowed_tasks") or ()),
+                device=str(hello.get("device", settings.robot.device)),
+                vram_used_gb=float(hello.get("vram_used_gb", 0.0)),
+                rest_pose_deg=tuple(float(x) for x in (hello.get("rest_pose_deg") or MEASURED_REST_JOINTS_DEG.values())),
+                frame_relay_roles=tuple(hello.get("frame_relay_roles") or ()),
+            )
+            if isinstance(hello.get("initial_joints_deg"), dict):
+                in_r, d_deg = compute_arm_rest_envelope(hello["initial_joints_deg"])
+                self.arm_pose = {
+                    **self.arm_pose,
+                    "joints_deg": dict(hello["initial_joints_deg"]),
+                    "in_rest_envelope": bool(hello.get("in_rest_envelope", in_r)),
+                    "max_rest_delta_deg": float(hello.get("max_rest_delta_deg", d_deg)),
+                }
+
+            # Register zero-EBUSY bypass camera relays (already_oriented=True prevents double 180 flip on wrist!)
+            for role in self.vla_capabilities.frame_relay_roles:
+                if role in ("top", "wrist"):
+                    jpg_path = relay_dir / f"{role}.jpg"
+                    await asyncio.to_thread(
+                        self._camera_hub.register_bypass_provider,
+                        role,  # type: ignore[arg-type]
+                        lambda p=jpg_path: _read_shared_jpeg(p),
+                        already_oriented=True,
+                    )
+
+            self._last_pong_ts = time.monotonic()
+            self._intentional_shutdown = False
+            self._watchdog_task = asyncio.create_task(self._heartbeat_loop())
+            if not dry_sim_worker:
+                self._settings_store.update({"robot": {"backend": "lerobot-rollout"}, "cameras": {"tabletop_source": "camera"}})
+            await self._set_worker_state("ready_holding", None)
+            return {"ok": True, "worker_state": self.worker_state, "snapshot": self.snapshot()}
+
+    async def disconnect_vla_worker(self, reason: str = "operator_disconnect") -> dict[str, Any]:
+        # If connect_vla_worker is blocked inside _lifecycle_lock waiting for hello, abort warmup immediately
+        # instead of hanging up to 60 s before releasing serial/camera/VRAM channels.
+        if self.worker_state == "warming_up" and self._lifecycle_lock.locked():
+            self._intentional_shutdown = True
+            self._disconnecting = True
+            if self._hello_future is not None and not self._hello_future.done():
+                self._hello_future.set_exception(RuntimeError(f"disconnected_during_warmup:{reason}"))
+            proc = self._proc
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(Exception):
+                    proc.terminate()
+        async with self._lifecycle_lock:
+            return await self._disconnect_unlocked(reason=reason)
+
+    async def _disconnect_unlocked(self, reason: str = "operator_disconnect") -> dict[str, Any]:
+        self._intentional_shutdown = True
+        self._disconnecting = True
+        self.warmup_stage = None
+        try:
+            if (
+                self._client_disconnect_task
+                and not self._client_disconnect_task.done()
+                and self._client_disconnect_task is not asyncio.current_task()
+            ):
+                self._client_disconnect_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await self._client_disconnect_task
+            if self._client_disconnect_task is not asyncio.current_task():
+                self._client_disconnect_task = None
+
+            if self._conversation_hub is not None:
+                self._conversation_hub.cancel_all_turns()
+            await self._cancel_pending(f"disconnected:{reason}")
+
+            if self._watchdog_task and not self._watchdog_task.done() and self._watchdog_task is not asyncio.current_task():
+                self._watchdog_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await self._watchdog_task
+            self._watchdog_task = None
+
+            # Close all active WS/MJPEG camera channels and gateway V4L2 handles (e.g. MAIN /dev/video*)
+            # immediately so no channel can linger or re-open V4L2 during worker teardown.
+            await asyncio.to_thread(self._camera_hub.close_all_channels, reason)
+
+            # Stop the worker subprocess FIRST (releasing STS3215 torque + V4L2 top/wrist + CUDA VRAM)
+            # BEFORE releasing V4L2 camera lease back to CameraHub to prevent EBUSY re-open races.
+            if self._proc and self._proc.returncode is None:
+                with contextlib.suppress(Exception):
+                    await self._send_ipc("shutdown", reason=reason)
+                    await asyncio.wait_for(self._proc.wait(), timeout=3.0)
+                if self._proc.returncode is None:
+                    self._proc.terminate()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(self._proc.wait(), timeout=2.0)
+                if self._proc.returncode is None:
+                    self._proc.kill()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(self._proc.wait(), timeout=1.0)
+            self._proc = None
+
+            for role in ("top", "wrist"):
+                self._camera_hub.unregister_bypass_provider(role)  # type: ignore[arg-type]
+            self._camera_hub.release_vla_camera_lease()
+            # Final idempotent barrier: guarantee ZERO open camera channels or V4L2 fds after lease release
+            await asyncio.to_thread(self._camera_hub.close_all_channels, reason)
+
+            for task_attr in ("_reader_task", "_stderr_task"):
+                t_obj: asyncio.Task[None] | None = getattr(self, task_attr)
+                if t_obj and not t_obj.done() and t_obj is not asyncio.current_task():
+                    t_obj.cancel()
+                    with contextlib.suppress(BaseException):
+                        await t_obj
+                setattr(self, task_attr, None)
+
+            for fut in list(self._task_futures.values()):
+                if not fut.done():
+                    fut.set_result({"ok": False, "cancelled": True, "error": f"Worker disconnected: {reason}"})
+            self._task_futures.clear()
+            for fut in list(self._retract_futures.values()):
+                if not fut.done():
+                    fut.set_result({"ok": False, "reached_rest": False, "reason": f"disconnected:{reason}"})
+            self._retract_futures.clear()
+            self._active_op_id = None
+            self.vla_capabilities = None
+
+            if self._relay_dir and self._relay_dir.is_dir():
+                for f in self._relay_dir.glob("*.jpg"):
+                    with contextlib.suppress(OSError):
+                        f.unlink()
+
+            was_estop = self.estop_latched
+            self.estop_latched = False
+            self.estop_reason = None
+            self.avatar_mood = "idle"
+            self.arm_pose = {
+                **self.arm_pose,
+                "mode": "idle",
+                "layer": "idle",
+                "retract_phase": None,
+                "sim_phase": "idle",
+                "estop_held": False,
+                "control_hz": 0.0,
+            }
+            if self.worker_state != "fault" or reason not in ("heartbeat_timeout", "actor_stalled"):
+                await self._set_worker_state("disconnected", None)
+            if was_estop:
+                await self.broadcast(
+                    {
+                        "type": "estop_cleared",
+                        "reason": reason,
+                        "torque_released": True,
+                        "snapshot": self.snapshot(),
+                    }
+                )
+        finally:
+            self._disconnecting = False
+            self._intentional_shutdown = False
+        return {
+            "ok": True,
+            "worker_state": self.worker_state,
+            "estop_latched": False,
+            "torque_released": True,
+            "cameras_released": True,
+            "active_v4l2_devices": list(self._camera_hub.active_v4l2_devices()),
+            "snapshot": self.snapshot(),
+        }
+
+    async def _drain_worker_stderr(self) -> None:
+        """Continuously drain vla-runtime stderr so Linux 64 KiB pipe buffer can NEVER fill and deadlock."""
+        proc = self._proc
+        if proc is None or proc.stderr is None:
+            return
+        try:
+            while True:
+                raw_line = await proc.stderr.readline()
+                if not raw_line:
+                    break
+                text = raw_line.decode("utf-8", errors="ignore").strip()
+                if text:
+                    self._stderr_tail.append(str(sanitize_for_debug_trace(text))[:240])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+
+    async def _send_ipc(self, msg_type: str, **payload: Any) -> None:
+        async with self._ipc_write_lock:
+            if not self._proc or not self._proc.stdin or self._proc.returncode is not None:
+                raise RuntimeError("VLA worker process is not running")
+            self._proc.stdin.write(encode_ipc_message(msg_type, **payload).encode("utf-8"))
+            await self._proc.stdin.drain()
+
+    async def _heartbeat_loop(self) -> None:
+        while self._proc and self._proc.returncode is None:
+            await asyncio.sleep(2.0)
+            if not self._proc or self._proc.returncode is not None:
+                break
+            try:
+                await self._send_ipc("ping", ts=time.monotonic())
+            except Exception:
+                break
+            if self.worker_state != "warming_up":
+                if (time.monotonic() - self._last_pong_ts) > 8.0:
+                    await self._set_worker_state("fault", "VLA 推理子进程心跳超时，已自动停机保护。")
+                    await self.disconnect_vla_worker(reason="heartbeat_timeout")
+                    break
+                if self._last_actor_tick_age_ms > 5000.0:
+                    await self._set_worker_state(
+                        "fault",
+                        f"VLA 硬件控制线程响应停滞 ({round(self._last_actor_tick_age_ms)} ms)，已自动停机保护。",
+                    )
+                    await self.disconnect_vla_worker(reason="actor_stalled")
+                    break
+
+    async def _read_worker_stdout(self) -> None:
+        assert self._proc is not None and self._proc.stdout is not None
+        try:
+            while True:
+                raw_line = await self._proc.stdout.readline()
+                if not raw_line:
+                    break
+                msg = decode_ipc_line(raw_line.decode("utf-8", errors="ignore"))
+                if not msg:
+                    continue
+                mtype = msg.get("type")
+                if mtype == "warmup_stage":
+                    self.warmup_stage = {
+                        "step": int(msg.get("step", 1)),
+                        "total": int(msg.get("total", 4)),
+                        "label": str(msg.get("label") or "正在初始化真机环境…"),
+                    }
+                    await self.broadcast({"type": "worker_warmup_stage", "warmup_stage": self.warmup_stage})
+                elif mtype == "hello" and self._hello_future and not self._hello_future.done():
+                    self._hello_future.set_result(msg)
+                elif mtype == "pong":
+                    self._last_pong_ts = time.monotonic()
+                    if msg.get("actor_tick_age_ms") is not None:
+                        self._last_actor_tick_age_ms = float(msg["actor_tick_age_ms"])
+                    if isinstance(msg.get("joints_deg"), dict):
+                        in_r, d_deg = compute_arm_rest_envelope(msg["joints_deg"])
+                        self.arm_pose = {
+                            **self.arm_pose,
+                            "joints_deg": dict(msg["joints_deg"]),
+                            "in_rest_envelope": bool(msg.get("in_rest_envelope", in_r)),
+                            "max_rest_delta_deg": float(msg.get("max_rest_delta_deg", d_deg)),
+                        }
+                elif mtype == "telemetry":
+                    layer = str(msg.get("layer") or "system1_vla")
+                    mode = str(msg.get("mode") or ("go_rest" if layer == "system0_retract" else "vla_run"))
+                    retract_phase = msg.get("retract_phase")
+                    j_deg = msg.get("joints_deg") if isinstance(msg.get("joints_deg"), dict) else self.arm_pose["joints_deg"]
+                    in_r, d_deg = compute_arm_rest_envelope(j_deg)
+                    self.arm_pose = {
+                        **self.arm_pose,
+                        "mode": "estop_hold" if msg.get("estop_held") else mode,
+                        "layer": layer,
+                        "phase": msg.get("phase", mode),
+                        "retract_phase": retract_phase,
+                        "sim_phase": "returning_rest" if layer == "system0_retract" else "sorting",
+                        "joints_deg": dict(j_deg),
+                        "in_rest_envelope": bool(msg.get("in_rest_envelope", in_r)),
+                        "max_rest_delta_deg": float(msg.get("max_rest_delta_deg", d_deg)),
+                        "elapsed_s": float(msg.get("elapsed_s", self.arm_pose.get("elapsed_s", 0.0))),
+                        "max_duration_s": float(msg.get("max_duration_s", self.arm_pose.get("max_duration_s", 20.0))),
+                        "stop_on_rest": bool(msg.get("stop_on_rest", self.arm_pose.get("stop_on_rest", True))),
+                        "progress": float(msg.get("progress", 0.0)),
+                        "control_hz": float(msg.get("hz", 0.0)),
+                        "estop_held": bool(msg.get("estop_held", False)),
+                    }
+                    await self.broadcast({"type": "arm_pose", "arm_pose": dict(self.arm_pose)})
+                elif mtype == "retract_started":
+                    req_id = str(msg.get("request_id") or "")
+                    if self._active_op_id is None or self._active_op_id == req_id:
+                        if not self.estop_latched and self.worker_state in ("ready_holding", "running_sort"):
+                            await self._set_worker_state("returning_rest", None)
+                        self.arm_pose = {
+                            **self.arm_pose,
+                            "mode": "go_rest",
+                            "layer": "system0_retract",
+                            "phase": "s1_release",
+                            "retract_phase": "s1_release",
+                        }
+                    await self.broadcast({"type": "retract_started", **msg, "arm_pose": dict(self.arm_pose)})
+                elif mtype == "retract_result":
+                    req_id = str(msg.get("request_id") or "")
+                    fut = self._retract_futures.pop(req_id, None)
+                    if fut and not fut.done():
+                        fut.set_result(msg)
+                    is_current = self._active_op_id is None or self._active_op_id == req_id
+                    if is_current:
+                        self._active_op_id = None
+                    if is_current and not self.estop_latched and self.worker_state == "returning_rest":
+                        await self._set_worker_state("ready_holding", None)
+                    j_end = msg.get("final_joints_deg") if isinstance(msg.get("final_joints_deg"), dict) else self.arm_pose["joints_deg"]
+                    in_r, d_deg = compute_arm_rest_envelope(j_end)
+                    if is_current:
+                        self.arm_pose = {
+                            **self.arm_pose,
+                            "mode": "estop_hold" if self.estop_latched else "idle",
+                            "layer": "estop_lock" if self.estop_latched else "idle",
+                            "phase": "rest" if msg.get("reached_rest") else self.arm_pose.get("phase", "rest"),
+                            "retract_phase": None,
+                            "joints_deg": dict(j_end),
+                            "in_rest_envelope": bool(msg.get("in_rest_envelope", in_r)),
+                            "max_rest_delta_deg": float(msg.get("max_rest_delta_deg", d_deg)),
+                            "control_hz": 0.0,
+                        }
+                    await self.broadcast({"type": "retract_completed", **msg, "arm_pose": dict(self.arm_pose)})
+                elif mtype == "task_result":
+                    tid = str(msg.get("task_id") or "")
+                    fut = self._task_futures.pop(tid, None)
+                    if fut and not fut.done():
+                        fut.set_result(msg)
+                elif mtype == "estop_ack":
+                    self.arm_pose = {**self.arm_pose, "mode": "estop_hold", "layer": "estop_lock", "estop_held": True}
+                    await self.broadcast({"type": "arm_pose", "arm_pose": dict(self.arm_pose)})
+        finally:
+            if self._hello_future and not self._hello_future.done():
+                await asyncio.sleep(0.05)
+                rc = self._proc.returncode if self._proc is not None else None
+                tail = " | ".join(list(self._stderr_tail)[-4:])
+                detail = tail[-300:] if tail else f"vla-runtime 子进程提前退出 (code={rc})"
+                self._hello_future.set_exception(RuntimeError(detail))
+
+        if not self._intentional_shutdown and self.worker_state in (
+            "ready_holding",
+            "running_sort",
+            "returning_rest",
+            "estop_latched",
+        ):
+            tail_hint = f"（{self._stderr_tail[-1]}）" if self._stderr_tail else ""
+            await self._set_worker_state("fault", f"VLA 推理子进程意外退出{tail_hint}，已暂停派单并自动关闭相机通道。")
+            for role in ("top", "wrist"):
+                self._camera_hub.unregister_bypass_provider(role)  # type: ignore[arg-type]
+            await asyncio.to_thread(self._camera_hub.close_all_channels, "worker_fault")
+            self._camera_hub.release_vla_camera_lease()
+            await asyncio.to_thread(self._camera_hub.close_all_channels, "worker_fault")
+            if self._relay_dir and self._relay_dir.is_dir():
+                for f in self._relay_dir.glob("*.jpg"):
+                    with contextlib.suppress(OSError):
+                        f.unlink()
+
+    async def execute_single_vla_pick(
+        self,
+        sku_id: SkuSlotId,
+        *,
+        max_duration_s: float | None = None,
+        slice_timeout_s: float | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Execute ONE native 30 Hz LeRobot VLA rollout (supports <35 ms hot-switch from running_sort/returning_rest)."""
+        if self.estop_latched:
+            return {
+                "ok": False,
+                "estop_latched": True,
+                "stop_reason": "estop_latched",
+                "in_rest_envelope": self.get_arm_pose_status()["in_rest_envelope"],
+                "reason": "持位急停已锁死，请先解除急停再执行抓取。",
+            }
+
+        if (
+            self.worker_state not in ("ready_holding", "running_sort", "returning_rest")
+            or self._proc is None
+            or self._proc.returncode is not None
+        ):
+            return {
+                "ok": False,
+                "code": "worker_not_connected",
+                "stop_reason": "worker_not_connected",
+                "in_rest_envelope": self.get_arm_pose_status()["in_rest_envelope"],
+                "reason": "SO-101 真机驱动与 VLA 进程尚未连接就绪，请先点击「PASS · 进入主控台」。",
+            }
+
+        settings = self._settings_store.get()
+        entry = DEFAULT_SKU_REGISTRY[sku_id]
+        raw_dur = max_duration_s if max_duration_s is not None else slice_timeout_s
+        eff_dur = max(0.15, min(60.0, float(raw_dur if raw_dur is not None else settings.robot.rollout_duration_s)))
+        stop_on_rest = bool(settings.robot.stop_on_rest)
+
+        await self._cancel_pending(f"preempted_by_new_task:{sku_id}")
+
+        item = SortingQueueItem(
+            id=f"pick-{uuid.uuid4().hex[:8]}",
+            sku_id=sku_id,
+            target_bin=entry.target_bin,
+            instruction=entry.vla_canonical_instruction,
+            label_zh=f"{entry.short_name_zh} → {entry.bin_label_zh}",
+            sequence_index=1,
+            total_in_batch=1,
+            status="sorting",
+        )
+        async with self._lock:
+            self.queue.append(item)
+            if len(self.queue) > 48:
+                del self.queue[: len(self.queue) - 48]
+
+        self._active_op_id = item.id
+        self.arm_pose = {
+            **self.arm_pose,
+            "mode": "vla_run",
+            "layer": "system1_vla",
+            "phase": "vla_run",
+            "retract_phase": None,
+            "target_sku": sku_id,
+            "target_bin": entry.target_bin,
+            "elapsed_s": 0.0,
+            "max_duration_s": eff_dur,
+            "stop_on_rest": stop_on_rest,
+        }
+        await self.set_avatar_mood("sorting")
+        await self._set_worker_state("running_sort", None)
+        await self.broadcast({"type": "item_updated", "item": item.to_dict(), "snapshot": self.snapshot()})
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._task_futures[item.id] = fut
+        t0 = time.monotonic()
+
+        try:
+            await self._send_ipc(
+                "run_task",
+                task_id=item.id,
+                task=entry.vla_canonical_instruction,
+                sku_id=sku_id,
+                target_bin=entry.target_bin,
+                max_duration_s=eff_dur,
+                n_action_steps=settings.robot.n_action_steps,
+                stop_on_rest=stop_on_rest,
+            )
+            res = await asyncio.wait_for(fut, timeout=eff_dur + 10.0)
+        except Exception as exc:
+            self._task_futures.pop(item.id, None)
+            if self._active_op_id == item.id:
+                self._active_op_id = None
+                if not self.estop_latched and self.worker_state == "running_sort":
+                    await self._set_worker_state("ready_holding", None)
+            item.status = "failed"
+            item.stop_reason = "ipc_error"
+            item.error_message = f"VLA 通信异常：{exc}"
+            item.duration_s = round(time.monotonic() - t0, 2)
+            await self.broadcast({"type": "item_updated", "item": item.to_dict(), "snapshot": self.snapshot()})
+            return {
+                "ok": False,
+                "sku_id": sku_id,
+                "target_bin": entry.target_bin,
+                "stop_reason": "ipc_error",
+                "in_rest_envelope": self.get_arm_pose_status()["in_rest_envelope"],
+                "error": str(exc),
+                "reason": f"VLA 任务通信异常：{exc}",
+            }
+
+        is_current = self._active_op_id == item.id
+        if is_current:
+            self._active_op_id = None
+            if not self.estop_latched and self.worker_state == "running_sort":
+                await self._set_worker_state("ready_holding", None)
+
+        final_joints = (
+            dict(res["final_joints_deg"])
+            if isinstance(res.get("final_joints_deg"), dict)
+            else dict(self.arm_pose.get("joints_deg") or MEASURED_REST_JOINTS_DEG)
+        )
+        in_rest, max_delta = compute_arm_rest_envelope(final_joints)
+        in_rest = bool(res.get("in_rest_envelope", in_rest))
+        max_delta = float(res.get("max_rest_delta_deg", max_delta))
+
+        ok = bool(res.get("ok"))
+        cancelled = bool(res.get("cancelled"))
+        stop_reason = str(res.get("stop_reason") or ("early_stop_rest" if ok else "failed"))
+        item.duration_s = float(res.get("duration_s") or round(time.monotonic() - t0, 2))
+        item.hz = float(res.get("avg_hz") or 0.0)
+        item.stop_reason = stop_reason
+        item.status = "completed" if ok else ("cancelled" if cancelled else "failed")
+        item.error_message = str(res.get("error")) if res.get("error") else None
+        item.completed_at_iso = datetime.now(timezone.utc).isoformat()
+
+        if is_current:
+            self.arm_pose = {
+                **self.arm_pose,
+                "mode": "estop_hold" if self.estop_latched else "idle",
+                "layer": "estop_lock" if self.estop_latched else "idle",
+                "phase": "rest" if in_rest else stop_reason,
+                "retract_phase": None,
+                "sim_phase": "celebrating" if ok else "idle",
+                "target_sku": None,
+                "target_bin": None,
+                "grasped_sku": None,
+                "elapsed_s": item.duration_s,
+                "progress": 1.0 if ok else float(self.arm_pose.get("progress", 0.0)),
+                "joints_deg": final_joints,
+                "in_rest_envelope": in_rest,
+                "max_rest_delta_deg": max_delta,
+                "control_hz": 0.0,
+            }
+            await self.set_avatar_mood("celebrating" if ok else "idle")
+
+        await asyncio.to_thread(
+            self._append_rollout_log,
+            item,
+            outcome=item.status,
+            final_joints_deg=final_joints,
+        )
+        await self.broadcast(
+            {
+                "type": "item_completed" if ok else "item_updated",
+                "item": item.to_dict(),
+                "batch_complete": True,
+                "inventory": self.inventory.to_dict(),
+                "arm_pose": dict(self.arm_pose),
+                "snapshot": self.snapshot(),
+            }
+        )
+        return {
+            "ok": ok,
+            "cancelled": cancelled,
+            "sku_id": sku_id,
+            "name_zh": entry.short_name_zh,
+            "target_bin": entry.target_bin,
+            "bin_label_zh": entry.bin_label_zh,
+            "canonical_instruction": entry.vla_canonical_instruction,
+            "max_duration_s": eff_dur,
+            "stop_on_rest": stop_on_rest,
+            "duration_s": item.duration_s,
+            "stop_reason": stop_reason,
+            "avg_hz": item.hz,
+            "in_rest_envelope": in_rest,
+            "max_rest_delta_deg": max_delta,
+            "final_joints_deg": final_joints,
+            "error": res.get("error"),
+        }
+
+    async def abort_active_vla_task(self, reason: str = "preempted") -> dict[str, Any]:
+        """Preempt any in-flight VLA_RUN or GO_REST within <35 ms (holds current position, 0 ms torque drop)."""
+        cancelled = await self._cancel_pending(reason)
+        sent_ipc = False
+        if (
+            self._proc
+            and self._proc.returncode is None
+            and self.worker_state in ("running_sort", "returning_rest")
+        ):
+            with contextlib.suppress(Exception):
+                await self._send_ipc("cancel_task", reason=reason)
+                sent_ipc = True
+        return {"ok": True, "cancelled_items": cancelled, "ipc_cancel_sent": sent_ipc, "reason": reason}
+
+    async def trigger_return_to_rest(self, reason: str = "operator_return_to_rest") -> dict[str, Any]:
+        """System 0 single-handle zero-drop 3-waypoint Return-to-Rest (preempts VLA_RUN in <35 ms)."""
+        if self.estop_latched:
+            return {
+                "ok": False,
+                "estop_latched": True,
+                "reached_rest": False,
+                "reason": "estop_latched",
+                "message": "急停已锁死，请先解除急停再执行回 Rest。",
+            }
+
+        cancelled = await self._cancel_pending(f"system0_return_to_rest:{reason}")
+        if not self._proc or self._proc.returncode is not None:
+            return {
+                "ok": False,
+                "code": "worker_not_connected",
+                "reached_rest": False,
+                "in_rest_envelope": self.get_arm_pose_status()["in_rest_envelope"],
+                "reason": "worker_not_connected",
+                "message": "真机驱动与 VLA 进程尚未连接，请先连接真机后再执行回 Rest。",
+            }
+
+        req_id = f"ret-{uuid.uuid4().hex[:8]}"
+        self._active_op_id = req_id
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._retract_futures[req_id] = fut
+        if self.worker_state in ("ready_holding", "running_sort"):
+            await self._set_worker_state("returning_rest", None)
+        try:
+            await self._send_ipc("return_to_rest", request_id=req_id, reason=reason)
+            res = await asyncio.wait_for(fut, timeout=20.0)
+        except Exception as exc:
+            self._retract_futures.pop(req_id, None)
+            if self._active_op_id == req_id:
+                self._active_op_id = None
+                if not self.estop_latched and self.worker_state == "returning_rest":
+                    await self._set_worker_state("ready_holding", None)
+            return {"ok": False, "reached_rest": False, "reason": "retract_ipc_error", "error": str(exc)}
+        if self._active_op_id == req_id:
+            self._active_op_id = None
+            if not self.estop_latched and self.worker_state == "returning_rest":
+                await self._set_worker_state("ready_holding", None)
+        return {
+            "ok": bool(res.get("reached_rest")),
+            "cancelled_items": cancelled,
+            "mode": "vla_worker_single_handle",
+            **res,
+        }
+
+    async def _cancel_pending(self, reason: str) -> int:
+        cancelled = 0
+        async with self._lock:
+            for item in self.queue:
+                if item.status in ("queued", "scanning", "sorting", "verifying"):
+                    item.status = "cancelled"
+                    item.error_message = reason
+                    cancelled += 1
+        return cancelled
+
+    async def cancel_queue(self, reason: str = "operator_cancel") -> dict[str, Any]:
+        aborted = await self.abort_active_vla_task(reason=reason)
+        if not self.estop_latched:
+            await self.set_avatar_mood("idle")
+        await self.broadcast(
+            {"type": "sorting_cancelled", "cancelled_count": aborted["cancelled_items"], "reason": reason}
+        )
+        return {"ok": True, "cancelled_count": aborted["cancelled_items"], "reason": reason}
+
+    async def trigger_estop(self, reason: str = "operator_estop") -> dict[str, Any]:
+        self.estop_latched = True
+        self.estop_reason = reason
+        if self._conversation_hub is not None:
+            self._conversation_hub.cancel_all_turns()
+        # Privileged 0 ms lock-free OS SIGUSR1 first, then bounded IPC backup
+        if self._proc and self._proc.returncode is None:
+            with contextlib.suppress(Exception):
+                self._proc.send_signal(signal.SIGUSR1)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._send_ipc("estop", reason=reason), timeout=0.3)
+        if self.worker_state in ("ready_holding", "running_sort", "returning_rest"):
+            await self._set_worker_state("estop_latched", reason)
+        cancelled = await self._cancel_pending(f"estop:{reason}")
+        self.arm_pose = {**self.arm_pose, "mode": "estop_hold", "layer": "estop_lock", "retract_phase": None, "estop_held": True}
+        await self.set_avatar_mood("warning")
+        payload = {
+            "ok": True,
+            "estop_latched": True,
+            "hold_position_confirmed": True,
+            "torque_mode": "hold_current_position",
+            "reason": reason,
+            "cancelled_items": cancelled,
+            "timestamp_iso": datetime.now(timezone.utc).isoformat(),
+        }
+        await self.broadcast({"type": "estop_latched", **payload})
+        return payload
+
+    async def reset_estop(self) -> dict[str, Any]:
+        if self.worker_state == "estop_latched" and (self._proc is None or self._proc.returncode is not None):
+            return {
+                "ok": False,
+                "estop_latched": self.estop_latched,
+                "error": "VLA 控制进程已退出，无法恢复持位，请点击「断开连接」返回门禁重新连接。",
+                "snapshot": self.snapshot(),
+            }
+        self.estop_latched = False
+        self.estop_reason = None
+        if self._proc and self._proc.returncode is None:
+            with contextlib.suppress(Exception):
+                await self._send_ipc("reset_estop")
+            if self.worker_state == "estop_latched":
+                await self._set_worker_state("ready_holding", None)
+        self.arm_pose = {**self.arm_pose, "mode": "idle", "layer": "idle", "retract_phase": None, "estop_held": False, "sim_phase": "idle"}
+        await self.set_avatar_mood("idle")
+        snap = self.snapshot()
+        await self.broadcast({"type": "estop_cleared", "reason": "operator_reset", "snapshot": snap})
+        return {"ok": True, "estop_latched": False, "snapshot": snap}
+
+    def _append_rollout_log(
+        self,
+        item: SortingQueueItem,
+        *,
+        outcome: str,
+        final_joints_deg: dict[str, float] | None = None,
+        rollout_diagnostics: dict[str, Any] | None = None,
+    ) -> None:
+        settings = self._settings_store.get()
+        day = datetime.now().strftime("%Y-%m-%d")
+        base_dir = self._rollout_log_dir if self._rollout_log_dir is not None else (REPO_ROOT / "temp" / "rollout_logs")
+        log_dir = base_dir / day
+        log_dir.mkdir(parents=True, exist_ok=True)
+        record: dict[str, Any] = {
+            "timestamp_iso": datetime.now(timezone.utc).isoformat(),
+            "backend": settings.robot.backend,
+            "policy_id": settings.robot.policy_id,
+            "policy_family": settings.robot.policy_family,
+            "outcome": outcome,
+            **item.to_dict(),
+        }
+        if final_joints_deg is not None:
+            record["final_joints_deg"] = final_joints_deg
+        if rollout_diagnostics is not None:
+            record["rollout_diagnostics"] = rollout_diagnostics
+        with (log_dir / "sort_rollouts.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")

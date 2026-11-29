@@ -1,0 +1,151 @@
+"""VLA lifecycle, preflight, direct deterministic robot controls (zero LLM), and E-Stop FastAPI routes."""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from factory_harness import DEFAULT_SKU_REGISTRY, SkuSlotId, parse_sort_requests_from_text
+from app.core.conversation_hub import UnifiedConversationHub
+from app.core.tool_executor import ToolExecutionContext, ToolExecutor
+from app.infra.settings import list_manifest_policies
+from app.robotics.supervisor import VlaSupervisorManager
+
+router = APIRouter(tags=["vla", "sorting"])
+
+
+class ConnectVlaRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dry_sim_worker: bool = False
+    sim_duration_s: float | None = Field(default=None, ge=0.1, le=30.0)
+
+
+class DisconnectVlaRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = "operator_disconnect"
+
+
+class AutoSortRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = "default"
+
+
+class SpecificSortItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sku_id: SkuSlotId
+    quantity: int = Field(default=1, ge=1, le=5)
+
+
+class SpecificSortRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = "default"
+    text: str | None = None
+    items: list[SpecificSortItem] | None = None
+    max_duration_s: float | None = Field(default=None, ge=0.15, le=60.0)
+
+
+class ReasonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = "operator_action"
+
+
+@router.get("/api/vla/preflight")
+@router.get("/api/robot/vla/preflight")
+async def get_vla_preflight(request: Request) -> dict[str, Any]:
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    return mgr.preflight()
+
+
+@router.get("/api/vla/policies")
+async def get_vla_policies() -> dict[str, Any]:
+    return {"ok": True, "policies": list_manifest_policies()}
+
+
+@router.get("/api/vla/status")
+@router.get("/api/orders")
+async def get_vla_status(request: Request) -> dict[str, Any]:
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    return {"ok": True, **mgr.snapshot()}
+
+
+@router.post("/api/vla/connect")
+async def post_vla_connect(
+    request: Request, payload: ConnectVlaRequest | None = None
+) -> dict[str, Any]:
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    dry = bool(payload.dry_sim_worker) if payload else False
+    sim_dur = payload.sim_duration_s if payload else None
+    return await mgr.connect_vla_worker(dry_sim_worker=dry, sim_duration_s=sim_dur)
+
+
+@router.post("/api/vla/disconnect")
+async def post_vla_disconnect(
+    request: Request, payload: DisconnectVlaRequest | None = None
+) -> dict[str, Any]:
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    return await mgr.disconnect_vla_worker(reason=payload.reason if payload else "operator_disconnect")
+
+
+@router.post("/api/vla/auto-sort")
+async def post_auto_sort(
+    request: Request, payload: AutoSortRequest | None = None
+) -> dict[str, Any]:
+    """Bridge 3D stage auto-sort button into the System-2 conversation agent."""
+    hub: UnifiedConversationHub = request.app.state.conversation_hub
+    sid = payload.session_id if payload else "default"
+    return await hub.run_turn(sid, "请先用双摄扫描工作台绿垫，再把桌上的目标零食逐个分拣归入对应分拣盒。", source="ui_auto_sort")
+
+
+@router.post("/api/vla/sort")
+@router.post("/api/orders")
+async def post_specific_sort(payload: SpecificSortRequest, request: Request) -> dict[str, Any]:
+    """Direct deterministic single-SKU VLA rollout (zero LLM; preempts any active chat/VLA/retract)."""
+    executor: ToolExecutor = request.app.state.tool_executor
+    hub: UnifiedConversationHub = request.app.state.conversation_hub
+    if payload.items is not None:
+        items = [i.model_dump(mode="json") for i in payload.items]
+    else:
+        items = parse_sort_requests_from_text(payload.text or "")
+    if not items:
+        return {"ok": False, "reason": "未能识别需要分拣的目标物料（可选：夏威夷果仁酥、南瓜仁酥、小麻花）。"}
+    hub.cancel_all_turns()
+    sku_id = items[0]["sku_id"]
+    entry = DEFAULT_SKU_REGISTRY[sku_id]
+    args: dict[str, Any] = {"sku_id": sku_id, "reason": f"ui_direct_sort:{entry.short_name_zh}"}
+    if payload.max_duration_s is not None:
+        args["max_duration_s"] = payload.max_duration_s
+    ctx = ToolExecutionContext(session_id=payload.session_id or "default", source="ui_sort")
+    return await executor.execute("execute_vla_pick_and_place", args, ctx)
+
+
+@router.post("/api/vla/return-to-rest")
+@router.post("/api/robot/vla/return-to-rest")
+async def post_return_to_rest(request: Request, payload: ReasonRequest | None = None) -> dict[str, Any]:
+    """Direct deterministic Return-to-Rest (<35 ms preemption, zero LLM)."""
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    hub: UnifiedConversationHub = request.app.state.conversation_hub
+    hub.cancel_all_turns()
+    return await mgr.trigger_return_to_rest(reason=payload.reason if payload else "operator_return_to_rest")
+
+
+@router.post("/api/vla/cancel")
+@router.post("/api/orders/cancel")
+async def post_cancel_sort(request: Request, payload: ReasonRequest | None = None) -> dict[str, Any]:
+    """Direct deterministic stop/hold-position cancel (<35 ms, zero LLM)."""
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    hub: UnifiedConversationHub = request.app.state.conversation_hub
+    hub.cancel_all_turns()
+    return await mgr.cancel_queue(reason=payload.reason if payload else "operator_cancel")
+
+
+@router.post("/api/estop")
+async def post_estop(request: Request, payload: ReasonRequest | None = None) -> dict[str, Any]:
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    return await mgr.trigger_estop(reason=payload.reason if payload else "operator_estop")
+
+
+@router.post("/api/estop/reset")
+async def post_estop_reset(request: Request) -> dict[str, Any]:
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    return await mgr.reset_estop()

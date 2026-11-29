@@ -1,0 +1,205 @@
+import { describe, expect, it } from 'vitest'
+import {
+  WS_CAMERA_CLOSE_HARDWARE_DISCONNECTED,
+  applyDisconnectToGateSnapshot,
+  applyEstopLatchSnapshot,
+  applyEstopResumeSnapshot,
+  isChatPanelFrozen,
+  isRealWorkerConnected,
+  shouldAutoEnterOnGatePass,
+  shouldReconnectCameraWs,
+  shouldShowStartupGate,
+  shouldTriggerEscEstop,
+} from '../console/estopGateState'
+import { FACTORY_CAMERA_PRESETS, computeAdaptivePullback } from '../stage/sceneConfig'
+import { SKU_META, type StationSnapshot } from '../types/factory'
+
+function makeConnectedSnapshot(): StationSnapshot {
+  return {
+    backend: 'lerobot-rollout',
+    policy_id: 'smolvla-sort-en3-72ep-v1',
+    policy_family: 'smolvla',
+    worker_state: 'ready_holding',
+    worker_error: null,
+    warmup_stage: null,
+    estop_latched: false,
+    estop_reason: null,
+    avatar_mood: 'idle',
+    arm_pose: {
+      layer: 'idle',
+      phase: 'rest',
+      retract_phase: null,
+      sim_phase: 'idle',
+      target_sku: null,
+      target_bin: null,
+      grasped_sku: null,
+      gripper_open: 0.02,
+      progress: 0,
+      estop_held: false,
+      in_rest_envelope: true,
+      max_rest_delta_deg: 0,
+      joints_deg: {},
+      control_hz: 30,
+    },
+    inventory: {
+      guoren: 0,
+      nangua: 0,
+      mahua: 0,
+      bin_left: 0,
+      bin_middle: 0,
+      bin_right: 0,
+      unknown_objects: [],
+      source: 'unscanned',
+      verification_state: 'stale',
+      confidence: 0,
+      notes: '',
+      observed_at_iso: '',
+    },
+    queue: [],
+  }
+}
+
+describe('alice-sorting-factory stage & SKU contracts', () => {
+  it('maps all 3 physical SKUs to exact canonical English instructions and bins', () => {
+    expect(SKU_META.guoren.bin).toBe('left')
+    expect(SKU_META.guoren.instructionEn).toBe('Put the brown macadamia snack into the left box.')
+    expect(SKU_META.nangua.bin).toBe('middle')
+    expect(SKU_META.nangua.instructionEn).toBe('Put the pumpkin seed crisp into the middle box.')
+    expect(SKU_META.mahua.bin).toBe('right')
+    expect(SKU_META.mahua.instructionEn).toBe('Put the yellow twist snack into the right box.')
+  })
+
+  it('defines all required Gate S1 & S67 camera presets with zero-crop adaptive pullback', () => {
+    expect(FACTORY_CAMERA_PRESETS.gate_s1.fov).toBeLessThanOrEqual(48)
+    expect(FACTORY_CAMERA_PRESETS.airlock_entrance.position[0]).toBeGreaterThan(0.5)
+    expect(FACTORY_CAMERA_PRESETS.steep_lookdown.position[1]).toBeGreaterThan(2.0)
+    expect(computeAdaptivePullback(16 / 9)).toBe(0)
+    expect(computeAdaptivePullback(4 / 3)).toBeGreaterThan(0.18)
+  })
+})
+
+describe('E-Stop frozen dialog & disconnect-to-gate state transitions', () => {
+  it('freezes right-side chat on E-Stop while keeping cockpit cameras visible, then supports Resume or Disconnect to Gate', () => {
+    const ready = makeConnectedSnapshot()
+    expect(isRealWorkerConnected(ready.worker_state)).toBe(true)
+    expect(shouldShowStartupGate('cockpit', 'pass', ready.worker_state)).toBe(false)
+    expect(isChatPanelFrozen(ready)).toBe(false)
+
+    // 1. E-Stop latches -> dialog freezes, cockpit stays visible with Resume / Disconnect buttons
+    const estopped = applyEstopLatchSnapshot(ready, 'chatbot_estop_button')
+    expect(estopped.estop_latched).toBe(true)
+    expect(estopped.worker_state).toBe('estop_latched')
+    expect(estopped.arm_pose.layer).toBe('estop_lock')
+    expect(estopped.arm_pose.estop_held).toBe(true)
+    expect(isChatPanelFrozen(estopped)).toBe(true)
+    expect(shouldShowStartupGate('cockpit', 'pass', estopped.worker_state)).toBe(false)
+
+    // 2a. Option 1: Resume -> unfreezes dialog and restores ready_holding
+    const resumed = applyEstopResumeSnapshot(estopped)
+    expect(resumed.estop_latched).toBe(false)
+    expect(resumed.worker_state).toBe('ready_holding')
+    expect(resumed.arm_pose.estop_held).toBe(false)
+    expect(isChatPanelFrozen(resumed)).toBe(false)
+    expect(shouldShowStartupGate('cockpit', 'pass', resumed.worker_state)).toBe(false)
+
+    // 2b. Option 2: Disconnect (Ctrl+C equivalent) -> clears E-Stop, disconnects, returns immediately to Startup Gate
+    const disconnected = applyDisconnectToGateSnapshot(estopped)
+    expect(disconnected.worker_state).toBe('disconnected')
+    expect(disconnected.estop_latched).toBe(false)
+    expect(disconnected.estop_reason).toBeNull()
+    expect(disconnected.arm_pose.estop_held).toBe(false)
+    expect(disconnected.arm_pose.control_hz).toBe(0)
+    expect(isRealWorkerConnected(disconnected.worker_state)).toBe(false)
+    expect(isChatPanelFrozen(disconnected)).toBe(false)
+    expect(shouldShowStartupGate('cockpit', 'pass', disconnected.worker_state)).toBe(true)
+
+    // After explicit disconnect, auto_enter_on_pass MUST NOT re-connect automatically
+    expect(
+      shouldAutoEnterOnGatePass({ autoEnterConfig: true, alreadyAutoEntered: true, skipAutoEnter: false }),
+    ).toBe(false)
+    expect(
+      shouldAutoEnterOnGatePass({ autoEnterConfig: true, alreadyAutoEntered: false, skipAutoEnter: true }),
+    ).toBe(false)
+    expect(
+      shouldAutoEnterOnGatePass({ autoEnterConfig: true, alreadyAutoEntered: false, skipAutoEnter: false }),
+    ).toBe(true)
+
+    // Startup Gate MUST NEVER cover an already-connected or E-Stopped cockpit even if config check is re-running or fails
+    expect(shouldShowStartupGate('cockpit', 'checking', 'estop_latched')).toBe(false)
+    expect(shouldShowStartupGate('cockpit', 'shall_not_pass', 'estop_latched')).toBe(false)
+    expect(shouldShowStartupGate('cockpit', 'checking', 'ready_holding')).toBe(false)
+    expect(shouldShowStartupGate('cockpit', 'shall_not_pass', 'disconnected')).toBe(true)
+    expect(shouldShowStartupGate('cockpit', 'pass', 'warming_up')).toBe(true)
+    expect(shouldShowStartupGate('cockpit', 'pass', 'fault')).toBe(true)
+
+    // Esc shortcut MUST fire E-Stop ONLY when connected and not yet latched (no duplicate spam / no disconnected latch)
+    expect(
+      shouldTriggerEscEstop({
+        keyModalOpen: false,
+        actionsMenuOpen: false,
+        preflightOpen: false,
+        hasOpenDialog: false,
+        workerState: 'running_sort',
+        estopLatched: false,
+      }),
+    ).toBe(true)
+    expect(
+      shouldTriggerEscEstop({
+        keyModalOpen: false,
+        actionsMenuOpen: false,
+        preflightOpen: false,
+        hasOpenDialog: false,
+        workerState: 'estop_latched',
+        estopLatched: true,
+      }),
+    ).toBe(false)
+    expect(
+      shouldTriggerEscEstop({
+        keyModalOpen: false,
+        actionsMenuOpen: false,
+        preflightOpen: false,
+        hasOpenDialog: false,
+        workerState: 'disconnected',
+        estopLatched: false,
+      }),
+    ).toBe(false)
+
+    // Camera WS MUST NEVER auto-reconnect after server closes with 4000 (hardware_disconnected) or while disconnected
+    expect(
+      shouldReconnectCameraWs({
+        effectClosed: false,
+        closeCode: WS_CAMERA_CLOSE_HARDWARE_DISCONNECTED,
+        workerState: 'ready_holding',
+      }),
+    ).toBe(false)
+    expect(
+      shouldReconnectCameraWs({
+        effectClosed: false,
+        closeCode: 1006,
+        workerState: 'disconnected',
+      }),
+    ).toBe(false)
+    expect(
+      shouldReconnectCameraWs({
+        effectClosed: false,
+        closeCode: 1006,
+        workerState: 'fault',
+      }),
+    ).toBe(false)
+    expect(
+      shouldReconnectCameraWs({
+        effectClosed: true,
+        closeCode: 1006,
+        workerState: 'ready_holding',
+      }),
+    ).toBe(false)
+    expect(
+      shouldReconnectCameraWs({
+        effectClosed: false,
+        closeCode: 1006,
+        workerState: 'ready_holding',
+      }),
+    ).toBe(true)
+  })
+})
+

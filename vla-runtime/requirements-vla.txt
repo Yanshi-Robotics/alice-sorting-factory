@@ -1,0 +1,8 @@
+lerobot[smolvla,pi,groot,feetech]==0.6.1
+feetech-servo-sdk>=1.0.0
+pyserial>=3.5
+opencv-python-headless>=4.10.0
+safetensors>=0.4.0
+numpy>=2.0.0
+pillow>=11.0.0
+pytest>=8.0.0

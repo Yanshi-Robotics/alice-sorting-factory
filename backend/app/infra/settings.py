@@ -1,0 +1,767 @@
+"""Config-driven runtime settings (`config/config.yaml` SSOT), policy scanner, and voice catalogs for alice-sorting-factory v1.2.0."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+InteractionMode = Literal["voice", "text"]
+VoiceTier = Literal["cloud_realtime", "gemini_live", "hybrid_balanced", "local_offline"]
+RealtimeTransport = Literal["auto", "webrtc", "ws_relay"]
+RealtimeModel = Literal["gpt-realtime", "gpt-realtime-mini"]
+RealtimeVoice = Literal["sage", "shimmer", "marin", "ballad", "coral", "alloy", "verse", "cedar"]
+GeminiLiveModel = Literal["gemini-3.8-live", "gemini-3.8-live-extended-thinking"]
+GeminiVoice = Literal[
+    "Kore", "Aoede", "Leda", "Zephyr", "Sulafat", "Vindemiatrix",
+    "Despina", "Callirrhoe", "Puck", "Charon", "Fenrir", "Orus",
+]
+LanguageMode = Literal["zh-CN", "en-US", "auto"]
+LanguageDriftPolicy = Literal["soft", "hard"]
+VlaTaskProtocol = Literal["dual-snack-sorting-sort-v1", "dual-snack-sorting-v1"]
+LocalTtsEngine = Literal["kokoro_v1_1", "kokoro", "matcha"]
+TabletopSource = Literal["simulation", "camera"]
+CloudLlmProvider = Literal["openai", "gemini", "deepseek"]
+VlmBackendKind = Literal["openai", "deepseek", "gemini", "ollama"]
+RobotBackendKind = Literal["lerobot-rollout"]
+PolicyFamily = Literal["smolvla", "pi05", "groot"]
+ProxyMode = Literal["auto", "direct", "socks5"]
+ProactiveMode = Literal["off", "gentle", "lively"]
+RenderQuality = Literal["cinema", "fast"]
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+CONFIG_DIR = REPO_ROOT / "config"
+USER_CONFIG_PATH = CONFIG_DIR / "config.yaml"
+EXAMPLE_CONFIG_PATH = CONFIG_DIR / "config.example.yaml"
+DEFAULT_SETTINGS_PATH = REPO_ROOT / "temp" / "local" / "settings.local.json"
+DEFAULT_MODELS_DIR = REPO_ROOT / "backend" / "models"
+POLICIES_DIR = REPO_ROOT / "policies"
+POLICIES_MANIFEST_PATH = POLICIES_DIR / "MANIFEST.json"
+HARDWARE_DIR = REPO_ROOT / "hardware"
+LOCAL_CAMERAS_PATH = HARDWARE_DIR / "cameras.local.json"
+EXAMPLE_CAMERAS_PATH = HARDWARE_DIR / "cameras.example.json"
+DEFAULT_VLA_PYTHON = REPO_ROOT / "vla-runtime" / ".venv" / "bin" / "python"
+
+SUPPORTED_REALTIME_VOICES: tuple[RealtimeVoice, ...] = (
+    "marin", "sage", "shimmer", "ballad", "coral", "alloy", "verse", "cedar",
+)
+SUPPORTED_GEMINI_VOICES: tuple[GeminiVoice, ...] = (
+    "Kore", "Aoede", "Leda", "Zephyr", "Sulafat", "Vindemiatrix",
+    "Despina", "Callirrhoe", "Puck", "Charon", "Fenrir", "Orus",
+)
+_GEMINI_VOICE_BY_LOWER: dict[str, GeminiVoice] = {v.lower(): v for v in SUPPORTED_GEMINI_VOICES}
+SUPPORTED_OPENAI_TTS_VOICES: tuple[str, ...] = (
+    "marin", "sage", "shimmer", "ballad", "coral", "alloy", "verse", "cedar",
+    "ash", "echo", "fable", "nova", "onyx",
+)
+
+REALTIME_MODEL_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "id": "gpt-realtime",
+        "label": "GPT Realtime（旗舰表现力 · 默认推荐）",
+        "label_en": "GPT Realtime (Flagship Default)",
+        "description": "旗舰原生实时语音模型，中英指令服从度、语气呼吸感与录 Demo 表现力最高",
+        "recommended": True,
+    },
+    {
+        "id": "gpt-realtime-mini",
+        "label": "GPT Realtime Mini（轻量省钱备用）",
+        "label_en": "GPT Realtime Mini (Budget Fallback)",
+        "description": "轻量低价实时语音模型，费用更省，复杂语言锁服从度弱于旗舰版",
+        "recommended": False,
+    },
+)
+
+GEMINI_LIVE_MODEL_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "id": "gemini-3.8-live",
+        "label": "Gemini 3.8 Live（低延迟 · 推荐）",
+        "label_en": "Gemini 3.8 Live (Low Latency Default)",
+        "description": "原生实时音频到音频模型，支持打断与异步工具调用",
+        "recommended": True,
+    },
+    {
+        "id": "gemini-3.8-live-extended-thinking",
+        "label": "Gemini 3.8 Live Extended Thinking（高推理）",
+        "label_en": "Gemini 3.8 Live Extended Thinking",
+        "description": "带后台深度推理的实时语音模型",
+        "recommended": False,
+    },
+)
+
+REALTIME_VOICE_CATALOG: tuple[dict[str, Any], ...] = (
+    {"id": "marin", "label": "Marin · 干脆利落（默认推荐）", "label_en": "Marin (Crisp Default)", "gender": "female", "recommended": True},
+    {"id": "shimmer", "label": "Shimmer · 灵动清亮", "label_en": "Shimmer (Bright)", "gender": "female", "recommended": False},
+    {"id": "coral", "label": "Coral · 温暖俏皮", "label_en": "Coral (Warm & Playful)", "gender": "female", "recommended": False},
+    {"id": "sage", "label": "Sage · 温柔知性", "label_en": "Sage (Calm & Mature)", "gender": "female", "recommended": False},
+    {"id": "ballad", "label": "Ballad · 故事感", "label_en": "Ballad (Expressive)", "gender": "female", "recommended": False},
+    {"id": "alloy", "label": "Alloy · 中性平衡", "label_en": "Alloy (Neutral)", "gender": "neutral", "recommended": False},
+    {"id": "verse", "label": "Verse · 磁性男声", "label_en": "Verse (Male)", "gender": "male", "recommended": False},
+    {"id": "cedar", "label": "Cedar · 沉稳男声", "label_en": "Cedar (Deep Male)", "gender": "male", "recommended": False},
+)
+
+GEMINI_VOICE_CATALOG: tuple[dict[str, Any], ...] = (
+    {"id": "Kore", "label": "Kore · 干脆利落（默认推荐）", "label_en": "Kore (Crisp Default)", "gender": "female", "recommended": True},
+    {"id": "Aoede", "label": "Aoede · 轻快灵动", "label_en": "Aoede (Breezy)", "gender": "female", "recommended": False},
+    {"id": "Zephyr", "label": "Zephyr · 清亮元气", "label_en": "Zephyr (Bright)", "gender": "female", "recommended": False},
+    {"id": "Leda", "label": "Leda · 甜美青春", "label_en": "Leda (Youthful)", "gender": "female", "recommended": False},
+    {"id": "Sulafat", "label": "Sulafat · 温暖柔和", "label_en": "Sulafat (Warm)", "gender": "female", "recommended": False},
+    {"id": "Puck", "label": "Puck · 轻快男声", "label_en": "Puck (Male)", "gender": "male", "recommended": False},
+)
+
+OPENAI_TTS_VOICE_CATALOG: tuple[dict[str, Any], ...] = REALTIME_VOICE_CATALOG
+KOKORO_MANDARIN_FEMALE_RANGE: dict[str, int] = {"min": 3, "max": 57}
+KOKORO_ID_TO_NAME: dict[int, str] = {57: "zf_099", 56: "zf_094", 44: "zf_077", 41: "zf_074", 49: "zf_085", 12: "zf_018"}
+KOKORO_V1_1_CURATED_VOICES: tuple[dict[str, Any], ...] = (
+    {"speaker_id": 57, "id": "zf_099", "speaker_name": "zf_099", "label": "绯夜 · 干练松弛（推荐）", "recommended": True},
+    {"speaker_id": 44, "id": "zf_077", "speaker_name": "zf_077", "label": "星澄 · 清透元气", "recommended": False},
+    {"speaker_id": 41, "id": "zf_074", "speaker_name": "zf_074", "label": "清羽 · 轻快俏皮", "recommended": False},
+    {"speaker_id": 12, "id": "zf_018", "speaker_name": "zf_018", "label": "夜璃 · 温柔知性", "recommended": False},
+)
+LOCAL_TTS_ENGINE_CATALOG: tuple[dict[str, Any], ...] = (
+    {"id": "kokoro_v1_1", "label": "Kokoro v1.1 (24 kHz 多音色 · 推荐)", "sample_rate": 24000, "recommended": True},
+    {"id": "matcha", "label": "Matcha zh-en (16 kHz 轻量备用)", "sample_rate": 16000, "recommended": False},
+)
+
+
+def load_local_hardware_overlay() -> dict[str, Any]:
+    """Read legacy gitignored hardware/cameras.local.json if present (fallback to cameras.example.json)."""
+    for candidate in (LOCAL_CAMERAS_PATH, EXAMPLE_CAMERAS_PATH):
+        if candidate.is_file():
+            try:
+                return json.loads(candidate.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+    return {}
+
+
+def list_manifest_policies() -> list[dict[str, Any]]:
+    """Scan policies/MANIFEST.json and report local readiness of every isolated policy slot."""
+    if not POLICIES_MANIFEST_PATH.is_file():
+        return []
+    raw = json.loads(POLICIES_MANIFEST_PATH.read_text(encoding="utf-8"))
+    results: list[dict[str, Any]] = []
+    for entry in raw.get("policies", []):
+        subdir = POLICIES_DIR / entry["local_subdir"]
+        weights_file = subdir / entry.get("weights_file", "model.safetensors")
+        ready = weights_file.is_file()
+        results.append(
+            {
+                **entry,
+                "local_dir": f"policies/{entry['local_subdir']}",
+                "weights_present": ready,
+                "weights_size_mib": round(weights_file.stat().st_size / (1024 * 1024), 1) if ready else 0.0,
+            }
+        )
+    return results
+
+
+class StartupConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    auto_enter_on_pass: bool = Field(default=False)
+
+
+class OllamaNativeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str = Field(default="http://127.0.0.1:11434")
+    chat_model: str = Field(default="qwen3:4b")
+    vlm_model: str = Field(default="qwen3-vl:8b")
+    num_gpu: int = Field(default=0, ge=0, le=999)
+    num_ctx: int = Field(default=4096, ge=512, le=32768)
+    disable_thinking: bool = Field(default=True)
+    keep_alive: str | int = Field(default="5m")
+    temperature: float = Field(default=0.65, ge=0.0, le=2.0)
+
+
+class VlmConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    backend: VlmBackendKind = Field(default="openai")
+    openai_model: str = Field(default="gpt-6.2-sol")
+    deepseek_model: str = Field(default="deepseek-v4-pro")
+    gemini_model: str = Field(default="gemini-3.8-flash")
+    timeout_s: float = Field(default=45.0, ge=3.0, le=300.0)
+    max_image_dim: int = Field(default=768, ge=256, le=2048)
+
+
+class CameraMappingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tabletop_source: TabletopSource = Field(default="camera")
+    user: str | None = Field(default="browser")
+    main: str | None = Field(default="/dev/video6")
+    top: str | None = Field(default="/dev/video4")
+    wrist: str | None = Field(default="/dev/video2")
+    wrist_rotate_180: bool = Field(default=True)
+    mjpeg_fps: int = Field(default=15, ge=5, le=30)
+
+
+class RobotConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    backend: RobotBackendKind = Field(default="lerobot-rollout")
+    task_protocol: VlaTaskProtocol = Field(default="dual-snack-sorting-sort-v1")
+    policy_id: str = Field(default="smolvla-sort-en3-72ep-v1")
+    policy_family: PolicyFamily = Field(default="smolvla")
+    checkpoint_path: str = Field(default="policies/smolvla/2026-11-27-smolvla-sort-en3-72ep")
+    base_vlm_path: str = Field(default="policies/base/smolvlm2-500m")
+    vla_python_executable: str = Field(default="vla-runtime/.venv/bin/python")
+    device: Literal["cuda", "cpu"] = Field(default="cuda")
+    fps: int = Field(default=30, ge=5, le=60)
+    follower_port: str = Field(default="")
+    follower_id: str = Field(default="so101-follower")
+    calibration_dir: str = Field(default="hardware/calibration/follower")
+    profile_path: str = Field(default="hardware/profiles/so101-sort-en3.json")
+    rollout_duration_s: float = Field(default=20.0, ge=3.0, le=60.0)
+    stop_on_rest: bool = Field(default=True)
+    n_action_steps: int = Field(default=30, ge=1, le=50)
+
+
+class VramGuardrailConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    budget_gb: float = Field(default=12.0, ge=2.0, le=48.0)
+    warn_threshold_gb: float = Field(default=10.5, ge=1.0, le=48.0)
+    enforce_ollama_cpu_with_pi05: bool = Field(default=True)
+
+
+class AppRuntimeSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    startup: StartupConfig = Field(default_factory=StartupConfig)
+    interaction_mode: InteractionMode = Field(default="voice")
+    voice_tier: VoiceTier = Field(default="cloud_realtime")
+    realtime_transport: RealtimeTransport = Field(default="auto")
+    realtime_model: RealtimeModel = Field(default="gpt-realtime")
+    realtime_voice: RealtimeVoice = Field(default="marin")
+    realtime_transcribe_model: str = Field(default="gpt-4o-transcribe")
+    openai_chat_model: str = Field(default="gpt-6.2-sol")
+    openai_reasoning_effort: Literal["none", "low", "medium", "high", "xhigh"] = Field(default="low")
+    gemini_live_model: GeminiLiveModel = Field(default="gemini-3.8-live")
+    gemini_voice: GeminiVoice = Field(default="Kore")
+    gemini_chat_model: str = Field(default="gemini-3.8-flash")
+    gemini_tts_model: str = Field(default="gemini-3.8-flash-tts")
+    hybrid_llm_provider: CloudLlmProvider = Field(default="deepseek")
+    hybrid_llm_model: str = Field(default="deepseek-v4-pro")
+    hybrid_tts_mode: Literal["local", "openai"] = Field(default="local")
+    openai_tts_model: str = Field(default="gpt-4o-mini-tts")
+    openai_tts_voice: str = Field(default="marin")
+    local_tts_engine: LocalTtsEngine = Field(default="kokoro_v1_1")
+    kokoro_speaker_id: int = Field(default=57, ge=0, le=102)
+    tts_speed: float = Field(default=0.98, ge=0.80, le=1.20)
+    tts_pitch_semitones: float = Field(default=0.0, ge=-3.0, le=3.0)
+    kokoro_blend_speaker_id: int | None = Field(default=None, ge=3, le=57)
+    kokoro_blend_weight: float = Field(default=0.0, ge=0.0, le=1.0)
+    speak_on_text: bool = Field(default=False)
+    proactive_mode: ProactiveMode = Field(default="gentle")
+    render_quality: RenderQuality = Field(default="cinema")
+    realtime_session_warn_usd: float = Field(default=1.00, ge=0.0, le=500.0)
+    realtime_session_max_usd: float = Field(default=2.50, ge=0.0, le=500.0)
+    language: LanguageMode = Field(default="zh-CN")
+    language_drift_policy: LanguageDriftPolicy = Field(default="soft")
+    full_duplex: bool = Field(default=True)
+    proxy_mode: ProxyMode = Field(default="auto")
+    socks5_proxy_url: str = Field(default="socks5://127.0.0.1:1081")
+    ollama: OllamaNativeConfig = Field(default_factory=OllamaNativeConfig)
+    vlm: VlmConfig = Field(default_factory=VlmConfig)
+    cameras: CameraMappingConfig = Field(default_factory=CameraMappingConfig)
+    robot: RobotConfig = Field(default_factory=RobotConfig)
+    vram_guardrail: VramGuardrailConfig = Field(default_factory=VramGuardrailConfig)
+
+    @field_validator("realtime_voice", mode="before")
+    @classmethod
+    def _norm_rt_voice(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("gemini_voice", mode="before")
+    @classmethod
+    def _norm_gem_voice(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return _GEMINI_VOICE_BY_LOWER.get(value.strip().lower(), value.strip())
+        return value
+
+
+def active_ai_provider_and_model(settings: AppRuntimeSettings) -> tuple[VlmBackendKind, str]:
+    """Return the unified (provider, model) selected for System-2 ReAct & dual-camera VLM."""
+    if settings.voice_tier == "cloud_realtime":
+        return "openai", settings.openai_chat_model
+    if settings.voice_tier == "hybrid_balanced":
+        if settings.hybrid_llm_provider == "gemini":
+            return "gemini", settings.gemini_chat_model
+        if settings.hybrid_llm_provider == "openai":
+            return "openai", settings.openai_chat_model
+        return "deepseek", settings.hybrid_llm_model
+    if settings.voice_tier == "gemini_live":
+        return "gemini", settings.gemini_chat_model
+    return "ollama", settings.ollama.chat_model
+
+
+def effective_ollama_num_gpu(settings: AppRuntimeSettings) -> tuple[int, bool]:
+    requested = int(settings.ollama.num_gpu)
+    if (
+        requested > 0
+        and settings.vram_guardrail.enforce_ollama_cpu_with_pi05
+        and settings.robot.policy_family in ("pi05", "groot")
+    ):
+        return 0, True
+    return requested, False
+
+
+def resolve_repo_path(raw: str) -> Path:
+    p = Path(raw).expanduser()
+    return p if p.is_absolute() else (REPO_ROOT / p).resolve()
+
+
+def resolve_executable_path(raw: str) -> Path:
+    """Resolve a repo-relative executable path WITHOUT dereferencing its final symlink (PEP 405 venv safe)."""
+    p = Path(raw).expanduser()
+    joined = p if p.is_absolute() else (REPO_ROOT / p)
+    return Path(os.path.normpath(str(joined)))
+
+
+def _yaml_quote(val: str) -> str:
+    escaped = str(val).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
+    """Render `config/config.yaml` with complete self-explanatory comments."""
+    provider, model = active_ai_provider_and_model(settings)
+    top_cam = settings.cameras.top or ""
+    wrist_cam = settings.cameras.wrist or ""
+    main_cam = settings.cameras.main or ""
+    return (
+        "# ==============================================================================\n"
+        "# Alice Sorting Factory Debug Dashboard — 唯一运行参数配置文件 (config/config.yaml)\n"
+        "#\n"
+        "# 使用说明：\n"
+        "#   1. 所有硬件端口、相机路径、策略权重与 AI 模型参数均在本文件中统一配置。\n"
+        "#   2. 启动门禁会自动校验本文件：全部连通显示 PASS 即可进入；若有异常显示\n"
+        "#      SHALL NOT PASS 并列出未通过项，修改保存后点击「重新检查 config.yaml」立即生效。\n"
+        "#   3. API Key 单独隔离管理（严禁写入本文件）：\n"
+        "#      - 方式 A：在项目根 .api.key/ 下放入 openai.key / deepseek.key / gemini.key\n"
+        "#      - 方式 B：点击网页「录入 API Key」，将直接注入系统环境变量并落盘至 .api.key/\n"
+        "# ==============================================================================\n\n"
+        "startup:\n"
+        "  # 检查全部 PASS 后是否无需人工点击、自动上电接管串口并加载 SmolVLA 进入主控台\n"
+        f"  auto_enter_on_pass: {'true' if settings.startup.auto_enter_on_pass else 'false'}\n\n"
+        "ai:\n"
+        "  # System 2 大脑厂商（Chatbot 多轮 ReAct 决策 + TOP/WRIST 双摄 VLM 统一使用）\n"
+        "  # 可选值: openai | deepseek | gemini | ollama\n"
+        f"  provider: {_yaml_quote(provider)}\n"
+        "  # 常用模型: gpt-6.2-sol | gpt-6.2-astra | gpt-5.4 | deepseek-v4-pro | deepseek-flash | gemini-3.8-flash | qwen3-vl:8b\n"
+        f"  model: {_yaml_quote(model)}\n"
+        "  # OpenAI 推理思考深度: gpt-6.2 最低为 low；gpt-5.4 支持 none\n"
+        f"  reasoning_effort: {_yaml_quote(settings.openai_reasoning_effort)}\n"
+        f"  vlm_timeout_s: {float(settings.vlm.timeout_s)}\n"
+        f"  ollama_base_url: {_yaml_quote(settings.ollama.base_url)}\n\n"
+        "robot:\n"
+        "  # SO-101 从臂串口路径（推荐 /dev/serial/by-id/* 固定物理路径；命令: ls -l /dev/serial/by-id/）\n"
+        f"  follower_port: {_yaml_quote(settings.robot.follower_port)}\n"
+        f"  follower_id: {_yaml_quote(settings.robot.follower_id)}\n"
+        f"  calibration_dir: {_yaml_quote(settings.robot.calibration_dir)}\n"
+        f"  profile_path: {_yaml_quote(settings.robot.profile_path)}\n"
+        f"  vla_python_executable: {_yaml_quote(settings.robot.vla_python_executable)}\n"
+        f"  policy_id: {_yaml_quote(settings.robot.policy_id)}\n"
+        f"  policy_family: {_yaml_quote(settings.robot.policy_family)}\n"
+        f"  checkpoint_path: {_yaml_quote(settings.robot.checkpoint_path)}\n"
+        f"  base_vlm_path: {_yaml_quote(settings.robot.base_vlm_path)}\n"
+        f"  device: {_yaml_quote(settings.robot.device)}\n"
+        f"  fps: {int(settings.robot.fps)}\n"
+        f"  n_action_steps: {int(settings.robot.n_action_steps)}\n"
+        f"  max_duration_s: {float(settings.robot.rollout_duration_s)}\n"
+        f"  stop_on_rest: {'true' if settings.robot.stop_on_rest else 'false'}\n\n"
+        "cameras:\n"
+        "  # 三路实拍相机路径（命令: ls -l /dev/v4l/by-path/ 或 v4l2-ctl --list-devices）\n"
+        f"  top: {_yaml_quote(top_cam)}\n"
+        f"  wrist: {_yaml_quote(wrist_cam)}\n"
+        f"  wrist_rotate_180: {'true' if settings.cameras.wrist_rotate_180 else 'false'}\n"
+        f"  main: {_yaml_quote(main_cam)}\n"
+        f"  mjpeg_fps: {int(settings.cameras.mjpeg_fps)}\n\n"
+        "network:\n"
+        f"  proxy_mode: {_yaml_quote(settings.proxy_mode)}\n"
+        f"  socks5_proxy_url: {_yaml_quote(settings.socks5_proxy_url)}\n"
+    )
+
+
+_ALLOWED_TOP_SECTIONS = {"startup", "ai", "robot", "cameras", "network"}
+_ALLOWED_SECTION_KEYS: dict[str, set[str]] = {
+    "startup": {"auto_enter_on_pass"},
+    "ai": {"provider", "model", "reasoning_effort", "vlm_timeout_s", "ollama_base_url"},
+    "robot": {
+        "follower_port",
+        "follower_id",
+        "calibration_dir",
+        "profile_path",
+        "vla_python_executable",
+        "policy_id",
+        "policy_family",
+        "checkpoint_path",
+        "base_vlm_path",
+        "device",
+        "fps",
+        "n_action_steps",
+        "max_duration_s",
+        "stop_on_rest",
+        "slice_timeout_s",
+    },
+    "cameras": {"top", "wrist", "wrist_rotate_180", "main", "mjpeg_fps"},
+    "network": {"proxy_mode", "socks5_proxy_url"},
+}
+
+
+def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> AppRuntimeSettings:
+    """Parse and strictly validate `config/config.yaml` into an `AppRuntimeSettings` instance."""
+    try:
+        parsed = yaml.safe_load(raw_text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"YAML 语法错误：{exc}") from exc
+
+    if parsed is None:
+        raise ValueError("配置文件为空，请参考 config/config.example.yaml 填写参数。")
+    if not isinstance(parsed, dict):
+        raise ValueError("配置文件顶层必须是键值映射对象（startup / ai / robot / cameras / network）。")
+
+    unknown_top = set(parsed.keys()) - _ALLOWED_TOP_SECTIONS
+    if unknown_top:
+        bad = sorted(unknown_top)[0]
+        raise ValueError(f"未知的顶层配置段 '{bad}'（仅支持 startup / ai / robot / cameras / network）。")
+
+    for sec, allowed in _ALLOWED_SECTION_KEYS.items():
+        sec_val = parsed.get(sec)
+        if sec_val is None:
+            continue
+        if not isinstance(sec_val, dict):
+            raise ValueError(f"配置段 '{sec}' 必须是键值映射对象。")
+        extra_keys = set(sec_val.keys()) - allowed
+        if extra_keys:
+            bad_k = sorted(extra_keys)[0]
+            raise ValueError(f"未知的配置字段 '{sec}.{bad_k}'，请对照 config/config.example.yaml 检查拼写。")
+
+    merged = base.model_dump(mode="json")
+
+    startup_sec = parsed.get("startup") or {}
+    if "auto_enter_on_pass" in startup_sec:
+        if not isinstance(startup_sec["auto_enter_on_pass"], bool):
+            raise ValueError("字段 'startup.auto_enter_on_pass' 必须为布尔值 true 或 false。")
+        merged["startup"]["auto_enter_on_pass"] = startup_sec["auto_enter_on_pass"]
+
+    ai_sec = parsed.get("ai") or {}
+    cur_provider, cur_model = active_ai_provider_and_model(base)
+    provider = str(ai_sec.get("provider", cur_provider)).strip().lower()
+    if provider not in ("openai", "deepseek", "gemini", "ollama"):
+        raise ValueError(f"字段 'ai.provider' 值 '{provider}' 无效（仅支持 openai | deepseek | gemini | ollama）。")
+    model = str(ai_sec.get("model", cur_model)).strip()
+    if not model:
+        raise ValueError("字段 'ai.model' 不能为空。")
+
+    if provider == "openai":
+        merged["voice_tier"] = "cloud_realtime"
+        merged["openai_chat_model"] = model
+        merged["vlm"]["backend"] = "openai"
+        merged["vlm"]["openai_model"] = model
+    elif provider == "deepseek":
+        merged["voice_tier"] = "hybrid_balanced"
+        merged["hybrid_llm_provider"] = "deepseek"
+        merged["hybrid_llm_model"] = model
+        merged["vlm"]["backend"] = "deepseek"
+        merged["vlm"]["deepseek_model"] = model
+    elif provider == "gemini":
+        merged["voice_tier"] = "gemini_live"
+        merged["gemini_chat_model"] = model
+        merged["vlm"]["backend"] = "gemini"
+        merged["vlm"]["gemini_model"] = model
+    else:
+        merged["voice_tier"] = "local_offline"
+        merged["ollama"]["chat_model"] = model
+        merged["ollama"]["vlm_model"] = model
+        merged["vlm"]["backend"] = "ollama"
+
+    if "reasoning_effort" in ai_sec:
+        eff = str(ai_sec["reasoning_effort"]).strip().lower()
+        if eff not in ("none", "low", "medium", "high", "xhigh"):
+            raise ValueError("字段 'ai.reasoning_effort' 仅支持 none | low | medium | high | xhigh。")
+        merged["openai_reasoning_effort"] = eff
+    if "vlm_timeout_s" in ai_sec:
+        merged["vlm"]["timeout_s"] = ai_sec["vlm_timeout_s"]
+    if "ollama_base_url" in ai_sec:
+        merged["ollama"]["base_url"] = str(ai_sec["ollama_base_url"]).strip()
+
+    rob_sec = parsed.get("robot") or {}
+    merged["robot"]["backend"] = "lerobot-rollout"
+    for k in (
+        "follower_port",
+        "follower_id",
+        "calibration_dir",
+        "profile_path",
+        "vla_python_executable",
+        "policy_id",
+        "policy_family",
+        "checkpoint_path",
+        "base_vlm_path",
+        "device",
+    ):
+        if k in rob_sec:
+            merged["robot"][k] = "" if rob_sec[k] is None else str(rob_sec[k]).strip()
+    for int_k in ("fps", "n_action_steps"):
+        if int_k in rob_sec:
+            merged["robot"][int_k] = rob_sec[int_k]
+    if "max_duration_s" in rob_sec:
+        merged["robot"]["rollout_duration_s"] = rob_sec["max_duration_s"]
+    elif "slice_timeout_s" in rob_sec:
+        merged["robot"]["rollout_duration_s"] = rob_sec["slice_timeout_s"]
+    if "stop_on_rest" in rob_sec:
+        if not isinstance(rob_sec["stop_on_rest"], bool):
+            raise ValueError("字段 'robot.stop_on_rest' 必须为布尔值 true 或 false。")
+        merged["robot"]["stop_on_rest"] = rob_sec["stop_on_rest"]
+
+    cam_sec = parsed.get("cameras") or {}
+    merged["cameras"]["tabletop_source"] = "camera"
+    for cam_k in ("top", "wrist", "main"):
+        if cam_k in cam_sec:
+            raw_cam = "" if cam_sec[cam_k] is None else str(cam_sec[cam_k]).strip()
+            merged["cameras"][cam_k] = raw_cam if raw_cam else None
+    if "wrist_rotate_180" in cam_sec:
+        if not isinstance(cam_sec["wrist_rotate_180"], bool):
+            raise ValueError("字段 'cameras.wrist_rotate_180' 必须为 true 或 false。")
+        merged["cameras"]["wrist_rotate_180"] = cam_sec["wrist_rotate_180"]
+    if "mjpeg_fps" in cam_sec:
+        merged["cameras"]["mjpeg_fps"] = cam_sec["mjpeg_fps"]
+
+    net_sec = parsed.get("network") or {}
+    if "proxy_mode" in net_sec:
+        merged["proxy_mode"] = str(net_sec["proxy_mode"]).strip().lower()
+    if "socks5_proxy_url" in net_sec:
+        merged["socks5_proxy_url"] = str(net_sec["socks5_proxy_url"]).strip()
+
+    try:
+        return AppRuntimeSettings.model_validate(merged)
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {}
+        loc = ".".join(str(x) for x in first.get("loc", ()))
+        msg = first.get("msg", str(exc))
+        raise ValueError(f"参数范围或类型错误 ({loc})：{msg}") from exc
+
+
+class SettingsStore:
+    """Thread-safe runtime settings store backed by `config/config.yaml` as SSOT."""
+
+    def __init__(self, path: Path | None = None, *, config_path: Path | None = None) -> None:
+        self._uses_repo_default = path is None and config_path is None
+        self._path = path or DEFAULT_SETTINGS_PATH
+        if config_path is not None:
+            self._config_path = config_path
+        elif path is None:
+            self._config_path = USER_CONFIG_PATH
+        elif path.suffix.lower() in (".yaml", ".yml"):
+            self._config_path = path
+        else:
+            self._config_path = path.parent / "config.yaml"
+
+        self._lock = threading.Lock()
+        self._last_config_mtime_ns: int | None = None
+        self._config_error: str | None = None
+        self._settings = self._load_initial()
+
+    @property
+    def config_path(self) -> Path:
+        return self._config_path
+
+    def config_display_path(self) -> str:
+        try:
+            return self._config_path.relative_to(REPO_ROOT).as_posix()
+        except ValueError:
+            return self._config_path.name
+
+    def get_config_status(self) -> dict[str, Any]:
+        with self._lock:
+            exists = self._config_path.is_file()
+            return {
+                "config_file": self.config_display_path(),
+                "exists": exists,
+                "valid": exists and self._config_error is None,
+                "error": self._config_error,
+            }
+
+    def _default_with_hardware_overlay(self) -> AppRuntimeSettings:
+        overlay = load_local_hardware_overlay()
+        cams_raw = overlay.get("cameras") or {}
+        cam_cfg = CameraMappingConfig(
+            tabletop_source="camera",
+            user="browser",
+            main=(cams_raw.get("main") or {}).get("index_or_path", "/dev/video6"),
+            top=(cams_raw.get("top") or {}).get("index_or_path", "/dev/video4"),
+            wrist=(cams_raw.get("wrist") or {}).get("index_or_path", "/dev/video2"),
+            wrist_rotate_180=bool((cams_raw.get("wrist") or {}).get("rotation", 180) == 180),
+        )
+        robot_cfg = RobotConfig(
+            backend="lerobot-rollout",
+            follower_port=str(overlay.get("follower_port") or ""),
+            follower_id=str(overlay.get("follower_id") or "so101-follower"),
+        )
+        return AppRuntimeSettings(cameras=cam_cfg, robot=robot_cfg)
+
+    def _load_legacy_base(self) -> AppRuntimeSettings:
+        base = self._default_with_hardware_overlay()
+        if self._path.is_file():
+            try:
+                data = json.loads(self._path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    rob = data.get("robot")
+                    if isinstance(rob, dict):
+                        rob["backend"] = "lerobot-rollout"
+                        for legacy_k in (
+                            "mock_step_delay_s",
+                            "verify_after_each",
+                            "max_retries",
+                            "allow_direct_sort_without_vlm",
+                            "block_on_foreign_objects",
+                        ):
+                            rob.pop(legacy_k, None)
+                        # Backfill empty follower_port from hardware/cameras.local.json if available
+                        if not str(rob.get("follower_port") or "").strip() and base.robot.follower_port:
+                            rob["follower_port"] = base.robot.follower_port
+                    cams = data.get("cameras")
+                    if isinstance(cams, dict):
+                        cams["tabletop_source"] = "camera"
+                        overlay = load_local_hardware_overlay().get("cameras") or {}
+                        for role, default_dev in (("top", "/dev/video4"), ("wrist", "/dev/video2"), ("main", "/dev/video6")):
+                            ov_dev = (overlay.get(role) or {}).get("index_or_path")
+                            if ov_dev and cams.get(role) in (None, "", default_dev):
+                                cams[role] = ov_dev
+                return AppRuntimeSettings.model_validate(data)
+            except Exception:
+                return base
+        return base
+
+    def _load_initial(self) -> AppRuntimeSettings:
+        base = self._load_legacy_base()
+        if self._config_path.is_file():
+            try:
+                st = self._config_path.stat()
+                raw = self._config_path.read_text(encoding="utf-8")
+                validated = apply_config_yaml_to_settings(raw, base)
+                self._last_config_mtime_ns = st.st_mtime_ns
+                self._config_error = None
+                return validated
+            except Exception as exc:
+                self._config_error = str(exc)
+                return base
+
+        # Auto-bootstrap `config/config.yaml` losslessly on real repo startup
+        if self._uses_repo_default:
+            try:
+                self._write_config_yaml_atomic(base)
+                self._config_error = None
+            except Exception as exc:
+                self._config_error = f"无法初始化 {self.config_display_path()}：{exc}"
+        return base
+
+    def _maybe_reload_unlocked(self) -> None:
+        if not self._config_path.is_file():
+            if self._uses_repo_default and self._last_config_mtime_ns is not None:
+                self._config_error = f"缺少配置文件 {self.config_display_path()}（可从 config/config.example.yaml 复制创建）。"
+            return
+        try:
+            st = self._config_path.stat()
+        except OSError:
+            return
+        if self._last_config_mtime_ns == st.st_mtime_ns:
+            return
+        try:
+            raw = self._config_path.read_text(encoding="utf-8")
+            validated = apply_config_yaml_to_settings(raw, self._settings)
+            self._settings = validated
+            self._last_config_mtime_ns = st.st_mtime_ns
+            self._config_error = None
+        except Exception as exc:
+            self._last_config_mtime_ns = st.st_mtime_ns
+            self._config_error = str(exc)
+
+    def reload_from_config(self) -> tuple[AppRuntimeSettings, dict[str, Any]]:
+        """Force re-read of `config/config.yaml` from disk and return `(settings, config_status)`."""
+        with self._lock:
+            self._last_config_mtime_ns = None
+            if not self._config_path.is_file():
+                if self._uses_repo_default:
+                    self._config_error = (
+                        f"未找到配置文件 {self.config_display_path()}，请复制 config/config.example.yaml 为 "
+                        f"{self.config_display_path()} 并填写本机参数。"
+                    )
+                else:
+                    self._config_error = None
+            else:
+                self._maybe_reload_unlocked()
+            status = {
+                "config_file": self.config_display_path(),
+                "exists": self._config_path.is_file(),
+                "valid": (not self._uses_repo_default and not self._config_path.is_file())
+                or (self._config_path.is_file() and self._config_error is None),
+                "error": self._config_error,
+            }
+            return self._settings.model_copy(deep=True), status
+
+    def get(self) -> AppRuntimeSettings:
+        with self._lock:
+            self._maybe_reload_unlocked()
+            return self._settings.model_copy(deep=True)
+
+    def update(self, patch: dict[str, Any]) -> AppRuntimeSettings:
+        with self._lock:
+            self._maybe_reload_unlocked()
+            merged = self._settings.model_dump(mode="json")
+            for k, v in patch.items():
+                if isinstance(v, dict) and isinstance(merged.get(k), dict):
+                    merged[k] = {**merged[k], **v}
+                else:
+                    merged[k] = v
+            validated = AppRuntimeSettings.model_validate(merged)
+            self._save_atomic(validated)
+            if self._config_path.is_file():
+                self._write_config_yaml_atomic(validated)
+                self._config_error = None
+            self._settings = validated
+            return validated.model_copy(deep=True)
+
+    def replace(self, next_settings: AppRuntimeSettings) -> AppRuntimeSettings:
+        with self._lock:
+            self._save_atomic(next_settings)
+            if self._config_path.is_file():
+                self._write_config_yaml_atomic(next_settings)
+                self._config_error = None
+            self._settings = next_settings
+            return next_settings.model_copy(deep=True)
+
+    def _write_config_yaml_atomic(self, settings: AppRuntimeSettings) -> None:
+        self._config_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = render_commented_config_yaml(settings)
+        fd, tmp = tempfile.mkstemp(dir=str(self._config_path.parent), prefix=".config.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+            os.replace(tmp, self._config_path)
+            self._last_config_mtime_ns = self._config_path.stat().st_mtime_ns
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+    def _save_atomic(self, settings: AppRuntimeSettings) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(settings.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+        fd, tmp = tempfile.mkstemp(dir=str(self._path.parent), prefix=".settings.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+            os.replace(tmp, self._path)
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise

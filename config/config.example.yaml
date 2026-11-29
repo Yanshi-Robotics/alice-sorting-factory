@@ -1,0 +1,69 @@
+# ==============================================================================
+# Alice Sorting Factory Harness — 唯一运行参数配置文件 (config/config.yaml)
+#
+# 使用说明：
+#   1. 首次使用请复制本文件为 config/config.yaml，按本机实际硬件与所用模型填写下方参数。
+#   2. 打开 Debug Dashboard 时会自动校验本文件并探测连通性：
+#      - 全部通过：显示 PASS 并进入主控台；
+#      - 存在异常：显示 SHALL NOT PASS 并列出未通过项，修改本文件保存后点击网页
+#        「重新检查 config.yaml」即可免重启生效。
+#   3. API Key 单独隔离管理（严禁写入本文件）：
+#      - 方式 A：在项目根目录 .api.key/ 下创建 openai.key / deepseek.key / gemini.key
+#      - 方式 B：点击网页「录入 API Key」，将直接写入当前系统进程环境并保存至 .api.key/
+# ==============================================================================
+
+startup:
+  # 启动检查全部 PASS 后，是否无需点击按钮自动上电接管串口并加载 SmolVLA 进入主控台
+  # 默认 false（展示 PASS 确认页，点击一次按钮后上电进入，防止后台刷新网页误锁死机械臂力矩）
+  auto_enter_on_pass: false
+
+ai:
+  # System 2 大脑厂商（Chatbot 多轮 ReAct 规划 + TOP/WRIST 双摄 VLM 视觉判断统一使用）
+  # 可选值: openai | deepseek | gemini | ollama
+  provider: "openai"
+
+  # 对应厂商的模型名称：
+  #   - openai:   "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-5.4"
+  #   - deepseek: "deepseek-v4-pro" | "deepseek-flash"
+  #   - gemini:   "gemini-3.8-flash"
+  #   - ollama:   "qwen3-vl:8b" (需本机 ollama serve 在线)
+  model: "gpt-6.2-sol"
+
+  # OpenAI 推理思考深度：gpt-6.2 系列最低支持 "low"；gpt-5.4 支持 "none"
+  # 可选值: none | low | medium | high | xhigh
+  reasoning_effort: "low"
+  vlm_timeout_s: 45.0
+  ollama_base_url: "http://127.0.0.1:11434"
+
+robot:
+  # SO-101 从臂串口设备路径（强烈推荐填 /dev/serial/by-id/* 固定物理路径，插拔不漂移）
+  # 终端排查命令: ls -l /dev/serial/by-id/
+  follower_port: "/dev/ttyACM0"
+  follower_id: "so101-follower"
+  calibration_dir: "hardware/calibration/follower"
+  profile_path: "hardware/profiles/so101-sort-en3.json"
+
+  # System 1 SmolVLA 独立环境与策略权重路径（相对项目根目录或绝对路径）
+  vla_python_executable: "vla-runtime/.venv/bin/python"
+  policy_id: "smolvla-sort-en3-72ep-v1"
+  policy_family: "smolvla"
+  checkpoint_path: "policies/smolvla/2026-11-27-smolvla-sort-en3-72ep"
+  base_vlm_path: "policies/base/smolvlm2-500m"
+  device: "cuda"               # cuda | cpu
+  fps: 30
+  n_action_steps: 30
+  max_duration_s: 20.0         # 原生 LeRobot VLA 单回合最大时长（覆盖实测 72 条最长 14.07s）
+  stop_on_rest: true           # 离位 >20° 后自然回到 Rest 并静止 0.6s 收尾；设为 false 退化为纯固定时长裸跑
+
+cameras:
+  # 三路实拍相机设备路径（推荐填 /dev/v4l/by-path/*-video-index0 固定拓扑路径或 /dev/videoX）
+  # 终端排查命令: ls -l /dev/v4l/by-path/   或   v4l2-ctl --list-devices
+  top: "/dev/video4"           # [必选 · AI 可见视角 1] 垂直俯视绿垫与左/中/右三仓 (640x480 MJPG)
+  wrist: "/dev/video2"         # [必选 · AI 可见视角 2] 机械臂腕部近景相机 (640x480 MJPG)
+  wrist_rotate_180: true       # SO-101 腕部相机倒装时设为 true（自动旋转 180° 正立）
+  main: "/dev/video6"          # [可选 · 仅人类观察] 第三视角主摄（严禁传入 VLM/VLA，未接可填 ""）
+  mjpeg_fps: 15
+
+network:
+  proxy_mode: "auto"           # auto | direct | socks5
+  socks5_proxy_url: "socks5://127.0.0.1:1081"

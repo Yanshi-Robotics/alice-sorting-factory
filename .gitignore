@@ -1,0 +1,48 @@
+# Secrets, local runtime state, caches, and logs
+temp/
+.api.key/
+.env
+.env.*
+!.env.example
+config/config.yaml
+!config/config.example.yaml
+
+# Python virtualenvs & bytecode
+**/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Vite build outputs
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Large model weights & speech binaries (managed via policies/MANIFEST.json & scripts/)
+policies/base/*
+!policies/base/.gitkeep
+policies/smolvla/*
+!policies/smolvla/.gitkeep
+policies/pi05/*
+!policies/pi05/.gitkeep
+policies/groot/*
+!policies/groot/.gitkeep
+backend/models/*
+!backend/models/.gitkeep
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+*.ckpt
+
+# Host-specific hardware topology & personal motor calibration
+hardware/cameras.local.json
+hardware/calibration/**/*.json
+!hardware/calibration/**/*.example.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp

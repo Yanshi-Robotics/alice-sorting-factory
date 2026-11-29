@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0.0",
+  "notes": "Copy to hardware/cameras.local.json and update /dev/v4l/by-path/* for your workstation. Never commit cameras.local.json.",
+  "cameras": {
+    "main": {
+      "role": "main",
+      "index_or_path": "/dev/video6",
+      "width": 1280,
+      "height": 960,
+      "fps": 30,
+      "fourcc": "MJPG",
+      "rotation": 0,
+      "owner": "gateway"
+    },
+    "top": {
+      "role": "top",
+      "index_or_path": "/dev/video4",
+      "width": 640,
+      "height": 480,
+      "fps": 30,
+      "fourcc": "MJPG",
+      "rotation": 0,
+      "owner": "vla_worker"
+    },
+    "wrist": {
+      "role": "wrist",
+      "index_or_path": "/dev/video2",
+      "width": 640,
+      "height": 480,
+      "fps": 30,
+      "fourcc": "MJPG",
+      "rotation": 180,
+      "owner": "vla_worker"
+    },
+    "user": {
+      "role": "user",
+      "index_or_path": "browser",
+      "rotation": 0,
+      "owner": "browser_webrtc"
+    }
+  }
+}

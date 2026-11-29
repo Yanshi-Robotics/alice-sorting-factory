@@ -1,0 +1,78 @@
+{
+  "schema_version": "1.0.0",
+  "project": "alice-sorting-factory",
+  "default_policy_id": "smolvla-sort-en3-72ep-v1",
+  "base_models": {
+    "smolvlm2-500m": {
+      "local_subdir": "base/smolvlm2-500m",
+      "hf_repo": "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+      "required_by": ["smolvla"],
+      "notes": "Offline local VLM backbone & tokenizer cache so SmolVLA warm-loads without HF Hub network stalls."
+    }
+  },
+  "policies": [
+    {
+      "id": "smolvla-sort-en3-72ep-v1",
+      "label": "SmolVLA · Sort 3-SKU (best-step-015000)",
+      "family": "smolvla",
+      "local_subdir": "smolvla/2026-11-27-smolvla-sort-en3-72ep",
+      "hf_repo": "yanshi-robotics/so101-smolvla-snack-sorting-v1",
+      "hf_revision": "v1.0.0-best-step-015000",
+      "weights_file": "model.safetensors",
+      "weights_sha256": "4d8b3768ae21b5a548f884037b6d229340c7a317bcd1b9f817bc863de4cd2ddf",
+      "protocol_id": "dual-snack-sorting-sort-v1",
+      "profile_path": "hardware/profiles/so101-sort-en3.json",
+      "recommended_n_action_steps": 30,
+      "chunk_size": 50,
+      "vram_estimate_gb": 2.4,
+      "status": "qualitative_pass",
+      "canonical_tasks": {
+        "guoren": "Put the brown macadamia snack into the left box.",
+        "nangua": "Put the pumpkin seed crisp into the middle box.",
+        "mahua": "Put the yellow twist snack into the right box."
+      }
+    },
+    {
+      "id": "pi05-sort-en3-slot",
+      "label": "π₀.₅ · Sort 3-SKU (Slot Reserved)",
+      "family": "pi05",
+      "local_subdir": "pi05/latest",
+      "hf_repo": "",
+      "hf_revision": "",
+      "weights_file": "model.safetensors",
+      "weights_sha256": "",
+      "protocol_id": "dual-snack-sorting-sort-v1",
+      "profile_path": "hardware/profiles/so101-sort-en3.json",
+      "recommended_n_action_steps": 25,
+      "chunk_size": 50,
+      "vram_estimate_gb": 8.5,
+      "status": "reserved_slot",
+      "canonical_tasks": {
+        "guoren": "Put the brown macadamia snack into the left box.",
+        "nangua": "Put the pumpkin seed crisp into the middle box.",
+        "mahua": "Put the yellow twist snack into the right box."
+      }
+    },
+    {
+      "id": "groot-sort-en3-slot",
+      "label": "GR00T N1.7 · Sort 3-SKU (Slot Reserved)",
+      "family": "groot",
+      "local_subdir": "groot/latest",
+      "hf_repo": "",
+      "hf_revision": "",
+      "weights_file": "model.safetensors",
+      "weights_sha256": "",
+      "protocol_id": "dual-snack-sorting-sort-v1",
+      "profile_path": "hardware/profiles/so101-sort-en3.json",
+      "recommended_n_action_steps": 16,
+      "chunk_size": 16,
+      "vram_estimate_gb": 7.5,
+      "status": "reserved_slot",
+      "canonical_tasks": {
+        "guoren": "Put the brown macadamia snack into the left box.",
+        "nangua": "Put the pumpkin seed crisp into the middle box.",
+        "mahua": "Put the yellow twist snack into the right box."
+      }
+    }
+  ]
+}
