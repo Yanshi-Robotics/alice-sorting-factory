@@ -1,66 +1,51 @@
+# Alice Sorting Factory
+
+[![Release](https://img.shields.io/badge/Release-v1.4.0-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.0) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](docs/architecture.md) [![UI](https://img.shields.io/badge/UI-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](docs/configuration.md)
+
+English · [简体中文](docs/i18n/zh/README.md)
+
+**An open-source 3D Physical-AI sorting application and safety harness for the desktop SO-101 robot arm.** It pairs a 3D Cyber Gate & Sorting Workshop interface (`Wasteland Alice` VRM 1.0, 4-tier real-time voice, live 3-screen camera bay, and an in-place zero-WebGL 2D Debug view) with decoupled **System 2** Vision (`vlm:`) + Voice/Dialogue tool calling and a self-contained **System 1 / System 0** LeRobot `0.6.1` hardware runtime (`vla-runtime/`).
+
+**Scope & verification boundary**: Targets Linux (`x86_64`) with a physical SO-101 follower arm, `TOP` + `WRIST` USB cameras, and an NVIDIA CUDA GPU. Ships the public `SmolVLA` checkpoint ([`yanshi-robotics/so101-smolvla-snack-sorting-v1`](https://huggingface.co/yanshi-robotics/so101-smolvla-snack-sorting-v1)) with `π₀.₅` and `GR00T N1.7` slots reserved in [`policies/MANIFEST.json`](policies/MANIFEST.json). Startup never opens serial ports or energizes motors; real hardware engages only after all required checks pass and the operator explicitly clicks connect.
+
+[Quick Start](#quick-start) · [Models & Voice Tiers](#models--voice-tiers) · [Architecture](docs/architecture.md) · [Configuration & Hardware](docs/configuration.md) · [Safety & Limits](#safety--current-limits)
+
 <div align="center">
-
-# Alice Sorting Factory Harness
-
-**Minimalist 3-Layer Embodied Agent Harness for Real-World SO-101 VLA Manipulation**
-
-[![Version](https://img.shields.io/badge/version-v1.4.0-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.0)
-[![License](https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square)](LICENSE)
-[![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1%20Native%20Passthrough-059669?style=flat-square)](#architecture)
-[![UI](https://img.shields.io/badge/UI-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](#5-launch--operate)
-
-<a href="README.md"><img src="https://img.shields.io/badge/Language-English-2f81f7?style=flat-square" alt="English"></a>
-<a href="docs/i18n/zh/README.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-e67e22?style=flat-square" alt="简体中文"></a>
-
+  <img src="assets/readme/images/sorting-workshop-v140.jpg" alt="Alice Sorting Factory v1.4.0 3D Sorting Workshop showing Wasteland Alice, left 3-screen TOP/WRIST/MAIN camera bay, model status pill, and safety controls" width="960">
 </div>
+
+*3D Sorting Workshop standby preview (`?qaPreview=workshop`, zero hardware actuation) showing Wasteland Alice VRM 1.0, the left 3-screen `TOP`/`WRIST`/`MAIN` monitor bay, active voice + vision badges, and direct safety controls.*
+
+<details>
+<summary>3D Cyber Gate Entrance — Decoupled Voice &amp; VLM Readiness Panel</summary>
+<div align="center">
+  <img src="assets/readme/images/cyber-gate-v140.jpg" alt="Alice Sorting Factory v1.4.0 3D Cyber Gate Entrance with Wasteland Alice and decoupled Voice/Dialogue vs TOP+WRIST VLM readiness panel" width="960">
+</div>
+<p>Pre-entry Gate screen displaying independent Voice/Dialogue tier selection, independent <code>TOP+WRIST</code> VLM model selection, and live readiness checks before unlocking SO-101 hardware access.</p>
+</details>
 
 ---
 
-`Alice Sorting Factory Harness` bridges the engineering gap between a trained Vision-Language-Action (VLA) checkpoint (`SmolVLA` / `π₀.₅` / `GR00T N1.7`) and a reliable, operator-safe physical desktop robot. It pairs a thin **System-2** VLM/LLM Tool-Calling brain (`TOP` + `WRIST` dual-camera perception, 4 single-purpose atomic tools) with a self-contained **System-1 / System-0** hardware actor (`vla-runtime/`, native LeRobot `0.6.1` zero-clip passthrough, `<35 ms` zero-torque-drop hot-switching, 3-waypoint anti-scrape Return-to-Rest, and `<1 ms` `SIGUSR1` hold-position E-Stop).
+## What's in v1.4.0
 
-## Why Minimalist Harness? (3 Physical Minimal Invariants)
-
-Running a raw `lerobot-record` loop only executes one fixed English prompt and drops motor torque on exit. Conversely, over-engineering a harness with software slew clipping, heuristic grasp-attempt counters, or hidden nested VLM callbacks degrades native VLA pinch force and triggers mid-air false aborts.
-
-`v1.3.1` strips everything down to **native LeRobot `0.6.1` passthrough** plus **3 non-negotiable physical invariants**:
-
-1. **Single-Owner `SOFollower` Handle (`0 ms` Torque Drop)** — One thread (`so101-control-actor`) exclusively owns the serial bus across `IDLE ↔ VLA_RUN ↔ GO_REST ↔ ESTOP_HOLD`. Switching tasks or returning to Rest **never** calls `robot.disconnect()`, keeping `Torque_Enable = 1` continuous so the arm never drops onto the desk.
-2. **Hold-Position E-Stop (`<1 ms` Signal Wakeup / `<35 ms` Lock)** — Pressing `Esc`, clicking **E-Stop**, or sending a stop command fires an async-signal-safe `SIGUSR1` self-pipe that immediately writes `Goal_Position = Present_Position` (locking the arm in place mid-air instead of disabling torque). Torque is released only on explicit **Disconnect** / `Ctrl+C` (broadcast `Torque_Enable=0` + `Lock=0`).
-3. **Exclusive V4L2 Camera Ownership & Honest Vision** — `vla-runtime` exclusively owns `TOP` + `WRIST` cameras and atomically relays upright JPEG frames via `/dev/shm` (`already_oriented=True`, zero `EBUSY` races, zero double-180° flip). System-2 VLM sees **only `TOP` + `WRIST`**; the optional third-person `MAIN` camera is strictly human-only.
+- **Unified 3D GUI + Zero-WebGL 2D Debug**: Launch into the 3D Cyber Gate & Sorting Workshop (`make start` / `make run-gui`) with Wasteland Alice (`alice-wasteland-v1.vrm`), WASM `wLipSync`, and a live 3-screen camera rig (`TOP`, `WRIST`, `MAIN`), or switch in-place via the bottom-left **🔧 维修** button to the 2D Engineering Console (`make run-debug` for zero-WebGL launch) without disconnecting SO-101.
+- **Decoupled Voice/Dialogue & Vision (`vlm:`)**: Configure the `TOP + WRIST` vision inspection model independently from the 4-tier voice/dialogue stack across `config/config.yaml`, the 3D Gate, Settings, and dual-lane `/api/config/check` — mix any cloud or local provider freely.
+- **Hardened Closed-Loop ReAct & Workshop UX**: Enforces post-pick `stale` inventory rescanning, blocks mid-motion scans and blind post-timeout retries out of Rest, logs unified `tool_exec` traces, and adds draft-transaction Settings (`Cancel`/`Save`, per-voice audition, 6-slot active pipeline + GPU VRAM telemetry), SSE streaming chat with cancel, and Pure Showcase Mode (`H`).
+- **3 Physical Minimal Invariants**: Single-owner `SOFollower` thread (`0 ms` torque-drop task switching), `<1 ms` `SIGUSR1` hold-position E-Stop (`Goal_Position = Present_Position`), and exclusive `/dev/shm` V4L2 camera relay (`TOP` + `WRIST` only for VLM; `MAIN` human-only).
 
 ---
 
-## Architecture
-
-The web console (`🗺 Architecture` tab) renders these three progressive diagrams interactively — clicking any node opens its live compiled `System Prompt`, `WorldSnapshot`, Tool JSON Schemas, and source contract.
-
-### 1. Three-Layer Embodied Architecture Overview (System 2 / System 1 / System 0)
+## Architecture Overview
 
 <div align="center">
-  <img src="assets/readme/diagrams/en/01-three-layer-overview.svg" alt="Alice Sorting Factory Harness v1.3.1 — Three-Layer Embodied Architecture Overview" width="960">
+  <img src="assets/readme/diagrams/en/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.0 — Three-Layer Embodied Architecture Overview" width="960">
 </div>
 
-### 2. Minimalist ReAct Loop & 4 Single-Purpose Registered Tools
+System 2 plans with 4 single-purpose atomic tools (`get_arm_pose_status`, `inspect_sorting_station`, `execute_vla_pick_and_place`, `return_arm_to_rest`), while System 1 runs native zero-clip 30 Hz LeRobot `0.6.1` inference and System 0 handles deterministic 3-waypoint anti-scrape Return-to-Rest and hold-position E-Stop. See [`docs/architecture.md`](docs/architecture.md) for the ReAct state machine, 16-node concurrency graph, and safety invariants.
 
-Each registered tool performs **one atomic job** — zero hidden `checkpoint_vlm` callbacks inside VLA execution, zero 3-second semantic dedup swallowing consecutive picks of the same SKU, and zero `X1–X7` exit bureaucracy:
+### Sorting Task (`dual-snack-sorting-sort-v1`)
 
-<div align="center">
-  <img src="assets/readme/diagrams/en/02-react-state-machine.svg" alt="Alice Sorting Factory Harness v1.3.1 — Minimalist ReAct Loop & 4 Single-Purpose Tools" width="960">
-</div>
-
-### 3. Full 16-Node Engineering Orchestration & Concurrency Safety Graph
-
-<div align="center">
-  <img src="assets/readme/diagrams/en/03-engineering-orchestration.svg" alt="Alice Sorting Factory Harness v1.3.1 — Full 16-Node Engineering Orchestration & Concurrency Safety Graph" width="960">
-</div>
-
----
-
-## Canonical 3-SKU Sorting Protocol (`dual-snack-sorting-sort-v1`)
-
-System 2 and the Zero-LLM direct REST endpoints strictly validate all VLA dispatches against the canonical English instructions trained into the policy (`hardware/profiles/so101-sort-en3.json`):
-
-| SKU ID | Item | Target Bin | Canonical English Instruction Sent to VLA |
+| SKU ID | Item | Target Bin | Canonical English VLA Instruction |
 |---|---|---|---|
 | `guoren` | Macadamia Crisp (brown pouch) | `left` (Bin 1) | `Put the brown macadamia snack into the left box.` |
 | `nangua` | Pumpkin Seed Crisp (green/white pouch) | `middle` (Bin 2) | `Put the pumpkin seed crisp into the middle box.` |
@@ -70,11 +55,7 @@ System 2 and the Zero-LLM direct REST endpoints strictly validate all VLA dispat
 
 ## Quick Start
 
-### Prerequisites
-
-- **OS**: Linux (tested on Ubuntu with V4L2, Python 3.11+, `uv` optional, Node.js 20+)
-- **Hardware**: SO-101 follower arm (Feetech STS3215 serial bus), `TOP` overhead USB camera + `WRIST` mounted USB camera (640×480 MJPG), optional third-person `MAIN` camera
-- **GPU**: NVIDIA CUDA GPU recommended for 30 Hz local VLA inference (`SmolVLA` ~2.4 GB VRAM)
+**Prerequisites**: Linux (`V4L2`, Python `3.11+`, `uv` optional, Node.js `20+`), calibrated SO-101 follower arm with `TOP` + `WRIST` USB cameras (`640×480` MJPG; optional third-person `MAIN`), and an NVIDIA CUDA GPU (`SmolVLA` uses `~2.4 GB` VRAM).
 
 ### 1. Install Isolated Environments
 
@@ -82,155 +63,95 @@ System 2 and the Zero-LLM direct REST endpoints strictly validate all VLA dispat
 git clone https://github.com/Yanshi-Robotics/alice-sorting-factory.git
 cd alice-sorting-factory
 
-# 1. Install System-2 backend (.venv), core-harness, and frontend dependencies
-make setup
-
-# 2. Install isolated System-1 vla-runtime/.venv (LeRobot 0.6.1 + PyTorch)
-make setup-vla
+make setup            # System-2 backend (.venv), core-harness, and frontend deps
+make setup-vla        # Isolated System-1 vla-runtime/.venv (LeRobot 0.6.1 + PyTorch)
+make download-models  # Optional: local CPU speech (Silero VAD + SenseVoice + Kokoro v1.1)
 ```
 
 ### 2. Pull or Import VLA Weights
 
-Model weights are excluded from Git and tracked via [`policies/MANIFEST.json`](policies/MANIFEST.json):
-
 ```bash
-# Option A: Pull default SmolVLA checkpoint from Hugging Face & verify SHA-256
-make pull-policy
-
-# Option B: Import from an existing local checkpoint directory
+make pull-policy      # Download default SmolVLA checkpoint from Hugging Face & verify SHA-256
+# Or import local weights:
 python3 scripts/pull_policy.py --from-local /path/to/your/smolvla-checkpoint
-
-# Verify local weights integrity
-python3 scripts/pull_policy.py --verify-only
 ```
 
-Place the offline VLM backbone (`HuggingFaceTB/SmolVLM2-500M-Video-Instruct`) under `policies/base/smolvlm2-500m/` so warm-loading runs 100% offline with zero Hub stalls.
+Place `HuggingFaceTB/SmolVLM2-500M-Video-Instruct` under `policies/base/smolvlm2-500m/` for 100% offline warm-loading.
 
-### 3. Configure Hardware & Models (`config/config.yaml`)
+### 3. Configure Hardware & Keys
 
 ```bash
 cp config/config.example.yaml config/config.yaml
+ls -l /dev/serial/by-id/     # Fill robot.follower_port
+ls -l /dev/v4l/by-path/      # Fill cameras.top / wrist / main
 ```
 
-Inspect persistent Linux device paths so USB re-plugging never shifts ports:
+Place your follower calibration JSON at `hardware/calibration/follower/so101-follower.json`. Configure API keys directly on the 3D Gate (**🔑 Keys** → gitignored `.api.key/`, `0600`) or via environment variables (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`). Full `config.yaml` reference and hardware walkthrough: [`docs/configuration.md`](docs/configuration.md).
+
+### 4. Launch
 
 ```bash
-ls -l /dev/serial/by-id/     # Copy into config/config.yaml -> robot.follower_port
-ls -l /dev/v4l/by-path/      # Copy into config/config.yaml -> cameras.top / wrist / main
-```
-
-Place your calibrated SO-101 follower JSON at `hardware/calibration/follower/so101-follower.json` (gitignored).
-
-Key `config/config.yaml` parameters:
-
-```yaml
-startup:
-  auto_enter_on_pass: false    # Keep false so startup NEVER auto-engages torque
-
-ai:
-  provider: "openai"           # Text dialogue & ReAct planner: openai | deepseek | gemini | ollama
-  model: "gpt-6.2-sol"         # Also switchable live in the UI Gate, Settings & Debug Console
-  reasoning_effort: "low"      # none (gpt-5.4) | low | medium | high
-
-vlm:
-  provider: "openai"           # Decoupled TOP+WRIST vision model (mix freely with any voice/LLM tier)
-  model: "gpt-6.2-astra"       # e.g. gpt-6.2-astra | gpt-6.2-sol | gemini-3.8-flash | qwen3-vl:8b
-  reasoning_effort: "low"
-  max_image_dim: 768           # 384–1280 px (higher resolution improves 3-bin boundary accuracy)
-  detail: "high"               # low | auto | high (TOP overhead frame detail)
-
-voice:
-  interaction_mode: "voice"    # voice | text
-  voice_tier: "cloud_realtime" # cloud_realtime | gemini_live | hybrid_balanced | local_offline
-  realtime_model: "gpt-realtime"
-  realtime_voice: "marin"      # marin | shimmer | coral | sage | ballad | alloy | verse | cedar
-
-robot:
-  follower_port: "/dev/serial/by-id/..."
-  max_duration_s: 20.0         # Native VLA rollout cap (covers 14.07s max human demo)
-  stop_on_rest: true           # Set false for pure fixed-duration native rollout
-```
-
-### 4. Configure API Keys (Strictly Isolated from Git & `config.yaml`)
-
-Choose **any one** method (keys are never written to `config/config.yaml` or returned over HTTP):
-
-- **Web UI**: Click **🔑 Keys** on the Startup Gate or top bar (writes `0600` files to gitignored `.api.key/` and injects into the running process).
-- **Local files**: Save raw keys in `.api.key/openai.key`, `.api.key/deepseek.key`, or `.api.key/gemini.key`.
-- **Environment variables**: Export `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `GEMINI_API_KEY`.
-- **100% Local Offline**: Select `Ollama · qwen3-vl:8b` on the Startup Gate with `ollama serve` running locally.
-
-### 5. Launch & Operate (Unified 3D GUI + Built-in Maintenance / Debug View)
-
-```bash
-# Single unified entrypoint (opens the 3D Cyber Factory GUI on http://127.0.0.1:8178)
-make start        # Build frontend + start unified server
-make run          # Start immediately if frontend/dist is already built
+make start        # Build frontend and launch 3D Cyber Factory GUI on http://127.0.0.1:8178
+make run          # Launch immediately if frontend/dist is already built
+make run-debug    # Launch directly into zero-WebGL 2D Debug Console
 make dev          # Developer HMR mode (backend :8179 + Vite :8178)
-
-# Optional headless/CLI shortcut to boot directly into 2D Debug (zero Three.js chunks loaded)
-python3 scripts/launch.py --mode debug   # or: make run-debug
 ```
-
-Open **`http://127.0.0.1:8178`**:
-
-1. **3D Cyber Gate Entrance (Decoupled Voice/Dialogue vs. TOP+WRIST VLM)**:
-   - Wasteland Workwear Alice (`alice-wasteland-v1.vrm`) stands guard outside the rain-slick armored blast gate.
-   - Select interaction mode (`Voice + Text` or `Text Only`), independently choose **Voice / Dialogue tier** (`OpenAI Realtime WebRTC/WS`, `Gemini 3.8 Live`, `DeepSeek + Local SenseVoice/Kokoro`, `Ollama 100% Offline`) and **TOP+WRIST Vision Model (`vlm:`)** (mix any provider/model freely, e.g., Gemini Live voice + OpenAI `gpt-6.2-astra` VLM or local `qwen3-vl:8b`), paste API keys inline or via **🔑 API Key Manager**, and pass dual-lane `POST /api/config/check` readiness checks before unlocking the blast gate and connecting SO-101.
-2. **3D Sorting Workshop, Left 3-Screen Control-Room Bay & Hardened Closed-Loop ReAct**:
-   - **Left 3-Screen Control-Room Rig**: Three directly visible live 3D displays — left stacked `TOP` (overhead) & `WRIST` (eye-in-hand) canted inward + right hero `MAIN` display — driven by multiplexed `/ws/cameras?roles=top,wrist,main&fps=12`. Click the rig anytime to enter `monitor_inspector` close-up with top floating camera/exit controls.
-   - **Real-Time Voice + WASM Lip-Sync + Closed-Loop ReAct**: Full-duplex 4-tier speech with `wlipsync@1.3.1` 5-vowel visemes, 11 single-slot VRMA animations, optional local BlazeFace eye-gaze tracking, WebRTC/SSE tool-calling state machine with `stale` inventory rescan enforcement, post-timeout anti-ghost-pick guards, unified `tool_exec` tracing, Proactive Host Engine (auto-silenced while arm is busy) + 60s AFK waiting-outside power-saving guard, Pure Showcase Mode (`H`), and `<1 ms` voice/`Esc` E-Stop fast-path.
-   - **Quick Control Drawer & Draft-Transaction Settings Center**: Zero-LLM direct single-SKU pick / scan / pause / return-rest / disconnect controls; Settings Center with explicit `Cancel`/`Save` draft transactions, independent Voice & VLM selectors, per-voice audition (`POST /api/voice/test`), Kokoro speed/volume sliders, live mic level meter, backend-authoritative 6-slot active pipeline + GPU VRAM telemetry, and webcam selector.
-3. **Discreet Maintenance Switch (`🔧 维修`) ↔ 2D Debug Console (Shared Session & Traces)**:
-   - Click the subtle bottom-left **`🔧 维修`** button anywhere in the 3D GUI to switch seamlessly in-place into the 2D Engineering Debug Console (with zero hardware disconnect / zero torque drop). Both views share the exact same backend channel, `station-01` conversation history (including mirrored WebRTC voice turns and SSE streaming text turns), and `DebugTraceLedger` (`📜 Traces`) + 3 interactive Harness architecture diagrams. Click **`🏭 Back to 3D GUI`** to return anytime.
 
 ---
 
-## Repository Structure
+## Models & Voice Tiers
 
-```text
-alice-sorting-factory/
-├── core-harness/       # Pure-Python System-2 package (SKU registry, VLM & EN/ZH prompt compiler, IPC codec)
-├── backend/            # FastAPI gateway (conversation_hub, tool_executor, CameraHub, VlaSupervisorManager)
-├── vla-runtime/        # Self-contained System-1/0 SO-101 runtime (LeRobot 0.6.1 zero-clip driver, 3-wp retract, 4-state actor)
-├── frontend/           # React 19 + TypeScript + Vite console (bilingual EN/ZH Harness UI + interactive SVGs)
-├── assets/readme/      # Publication-grade standalone EN & ZH architecture SVGs
-├── docs/i18n/zh/       # Simplified Chinese documentation
-├── config/             # config.example.yaml template (local config.yaml is gitignored)
-├── hardware/           # Camera templates, station profile (so101-sort-en3.json), gitignored calibration slot
-├── policies/           # Per-architecture weight slots (base/, smolvla/, pi05/, groot/) + MANIFEST.json
-├── scripts/            # setup_vla.py, pull_policy.py, generate_readme_diagrams.py, audit_oss_release.py, dev.py
-└── Makefile            # Unified setup / build / run / test / audit-oss entrypoints
-```
+Voice/Dialogue and `TOP + WRIST` Vision (`vlm:`) are **decoupled** — choose any row below for voice/chat and pair it with any supported VLM (`openai / gpt-6.2-astra` default, `gemini-3.8-flash`, `deepseek-v4-pro`, or local `ollama / qwen3-vl:8b`).
+
+| Voice / Dialogue Tier | API Key / Runtime | Local Speech (`make download-models`) | Transport & Notes |
+|---|---|---|---|
+| **OpenAI Realtime** *(default)* | `OPENAI_API_KEY` | Not required | WebRTC direct audio with automatic WS relay failover (`gpt-realtime` / `gpt-realtime-mini`) |
+| **Gemini 3.8 Live** | `GEMINI_API_KEY` | Not required | Native full-duplex `gemini-3.8-live` audio + tool calling |
+| **DeepSeek + Local Speech** | `DEEPSEEK_API_KEY` | Voice mode only *(Text-Only needs none)* | Direct DeepSeek planner + local CPU `Silero VAD` / `SenseVoice` / `Kokoro v1.1` (`0 GB` VRAM) |
+| **Ollama 100% Offline** | Local `ollama serve` | Voice mode only *(Text-Only needs none)* | Fully offline local LLM (e.g. `qwen3:4b`) + local CPU speech stack |
+
+---
+
+## Repository Layout
+
+| Path | Role |
+|---|---|
+| `core-harness/` | Pure-Python System-2 package: SKU registry, EN/ZH prompt compiler, ASR/runtime guards, IPC codec |
+| `backend/` | FastAPI gateway: `conversation_hub`, `tool_executor`, decoupled VLM/speech providers, `CameraHub`, VLA supervisor |
+| `vla-runtime/` | Self-contained System-1/0 runtime: LeRobot `0.6.1` zero-clip actor, 3-waypoint retract, `SIGUSR1` E-Stop |
+| `frontend/` | React 19 + TypeScript + Vite app: 3D Cyber Gate/Workshop (R3F + VRM 1.0 + `wLipSync`) & lazy-loaded 2D Debug Console |
+| `config/` | [`config.example.yaml`](config/config.example.yaml) template (local `config.yaml` is gitignored) |
+| `hardware/` | Station contract ([`so101-sort-en3.json`](hardware/profiles/so101-sort-en3.json)), camera template, gitignored calibration slot |
+| `policies/` | Architecture-isolated weight slots (`base/`, `smolvla/`, `pi05/`, `groot/`) + [`MANIFEST.json`](policies/MANIFEST.json) |
+| `assets/` | CC0 PBR textures, character [`PROVENANCE.json`](assets/character/PROVENANCE.json), [`ATTRIBUTION.md`](assets/licenses/ATTRIBUTION.md), README visuals & SVGs |
+| `scripts/` | `launch.py`, `dev.py`, `setup_vla.py`, `pull_policy.py`, `download_models.py`, `audit_oss_release.py`, Blender asset pipelines |
+| `docs/` | Deep-dive EN & ZH guides: [Architecture](docs/architecture.md), [Configuration & Operation](docs/configuration.md) |
 
 ---
 
 ## Testing & Open-Source Hygiene
 
-All 4 layers include automated offline test suites (zero serial or GPU required, rollout logs isolated to temp directories):
+All 4 layers run offline with zero robot hardware or GPU required (rollout logs isolate to temp directories):
 
 ```bash
-make test       # core-harness + backend + vla-runtime (incl. 12-pose URDF FK anti-scrape & <35 ms IPC hot-switch) + frontend
-make build      # TypeScript check (tsc --noEmit) + Vite production build
-make audit-oss  # Scan tracked/candidate files for secret leaks, host paths, USB serials, or >50 MB blobs
-```
-
-To regenerate the standalone EN & ZH README SVGs after editing diagram layouts:
-
-```bash
-python3 scripts/generate_readme_diagrams.py
+make test       # core-harness + backend + vla-runtime + frontend (Vitest)
+make build      # TypeScript strict check (tsc --noEmit) + Vite production build
+make audit-oss  # Scan candidate files for secret leaks, host paths, USB serials, or >50 MB blobs
 ```
 
 ---
 
-## Roadmap
+## Safety & Current Limits
 
-- **v1.4.0 (Current · Phase 2A 3D GUI, Decoupled VLM/Voice & Hardened ReAct)**: Full 3D Cyber Gate Entrance & Sorting Workshop (`cyber-gate-exterior-v2.glb`, `sorting-workshop-interior-v2.glb`), Wasteland Workwear Alice VRM 1.0 (`alice-wasteland-v1.vrm`) + 11 single-slot `.vrma` clips, Left 3-Screen Security Control-Room Bay (`tri-monitor-console-v1.glb` fed by `/ws/cameras`), decoupled `vlm:` vs. 4-tier real-time voice (`OpenAI Realtime` / `Gemini 3.8 Live` / `DeepSeek + SenseVoice/Kokoro` / `Ollama Offline`) + WASM `wLipSync`, hardened closed-loop ReAct (`stale` rescan, anti-ghost-pick, unified `tool_exec` traces, SSE streaming), draft-transaction Settings Center with per-voice audition & GPU VRAM telemetry, Pure Showcase Mode (`H`), and dual launch scripts (`make run-gui` vs. zero-WebGL `make run-debug`).
-- **v1.3.1 (Phase 1 Harness)**: Minimalist 3-primitive architecture, native LeRobot `0.6.1` zero-clip passthrough, 3-waypoint anti-scrape Return-to-Rest with closed-loop shoulder barrier, `<35 ms` bidirectional hot-switch, zero-LLM direct control bar, bilingual **EN / 中文** console, and EN/ZH SVG architecture docs.
+| Area | Current Status (`v1.4.0`) | Boundary / Operator Requirement |
+|---|---|---|
+| **Offline Verification** | Automated CPU tests pass across all 4 layers + `tsc`/`vite build` + `audit-oss` (`0` violations) | Offline checks verify software, IPC, and retract kinematics; they do not substitute for physical calibration |
+| **VLA Policies** | `SmolVLA` checkpoint shipped (`yanshi-robotics/so101-smolvla-snack-sorting-v1`) | `π₀.₅` and `GR00T N1.7` directories in `policies/MANIFEST.json` are reserved slots (weights not yet published) |
+| **Physical Hardware** | Linux `x86_64` SO-101 + V4L2 cameras | Keep a physical power cutoff switch within reach; never disconnect `SOFollower` mid-air (disconnect releases torque) |
 
 ---
 
 ## License & Attribution
 
-Licensed under the **Apache License 2.0** (see [`LICENSE`](LICENSE)).  
-Third-party CC0 textures, SO-101 URDF geometry provenance, and model attributions are documented in [`assets/licenses/ATTRIBUTION.md`](assets/licenses/ATTRIBUTION.md).
+- **Source code & original diagrams**: Licensed under the **Apache License 2.0** ([`LICENSE`](LICENSE)).
+- **Avatar & third-party assets**: `alice-wasteland-v1.vrm` builds on pixiv's `VRM1_Constraint_Twist_Sample` under **VRM Public License 1.0** (`commercialUsage: corporation`, `allowModificationRedistribution`). Full CC0 texture, URDF, and model attributions are listed in [`assets/licenses/ATTRIBUTION.md`](assets/licenses/ATTRIBUTION.md) and [`assets/character/PROVENANCE.json`](assets/character/PROVENANCE.json).

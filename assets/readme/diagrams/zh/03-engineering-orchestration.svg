@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1296" viewBox="0 0 1160 1296" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory Harness v1.3.1 — 完整 16 节点工程编排与并发安全架构图</title>
-  <desc id="svg-desc">Full 5-lane 16-node engineering graph covering entry routing, System 2 cognitive loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
+  <title id="svg-title">Alice Sorting Factory v1.4.0 — 完整 16 节点工程编排与并发安全架构图</title>
+  <desc id="svg-desc">Full 5-lane 16-node engineering graph covering 3D/2D entry routing, decoupled Voice+VLM System 2 loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -83,8 +83,8 @@
   </defs>
 
   <rect x="1" y="1" width="1158" height="1294" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY HARNESS v1.3.1 · 图 ③ 16 节点完整工程编排图</text>
-  <text x="28" y="54" class="canvas-hdr-title">完整 16 节点 Harness 工程编排与并发安全架构图</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.0 · 图 ③ 16 节点完整工程编排图</text>
+  <text x="28" y="54" class="canvas-hdr-title">完整 16 节点工程编排与并发安全架构图</text>
   <text x="28" y="73" class="canvas-hdr-sub">零软件动作限幅 · 零 V4L2 抢占死锁 · 零跨线程串口违例 · 世代守卫全向 &lt;35 ms 热切换</text>
   <line x1="24" y1="86" x2="1136" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
   
@@ -134,9 +134,9 @@
   <rect x="60" y="50" width="298" height="90" rx="11" class="card-entry"/>
   <rect x="71" y="59" width="26" height="19" rx="9.5" class="badge-entry"/>
   <text x="84.0" y="72" text-anchor="middle" class="mono badge-txt">1</text>
-  <text x="72" y="96" class="card-title">Chatbot &amp; 零 LLM 直控外壳</text>
-  <text x="72" y="115.0" class="mono card-sub">直抓单品 / ↩回Rest / ⏸暂停 / 扫描</text>
-  <text x="72" y="133.0" class="mono card-sub">门禁切 VLM 模型 + 中英双语切换</text>
+  <text x="72" y="96" class="card-title">3D 赛博车间 &amp; 2D 调试控制台</text>
+  <text x="72" y="115.0" class="mono card-sub">3D 闸门/车间 + Alice VRM + 三屏台</text>
+  <text x="72" y="133.0" class="mono card-sub">四档实时语音 · 原地 🔧 维修切 2D · 双语</text>
   </g>
     <g>
   <rect x="402" y="50" width="300" height="90" rx="11" class="card-entry"/>
@@ -144,7 +144,7 @@
   <text x="426.0" y="72" text-anchor="middle" class="mono badge-txt">2</text>
   <text x="414" y="96" class="card-title">急停旁路 &amp; 忙碌抢占分流</text>
   <text x="414" y="115.0" class="mono card-sub">纯急停 &lt;1ms 穿透 · 忙碌先 cancel_task</text>
-  <text x="414" y="133.0" class="mono card-sub">已删除离线正则路由器（缺 Key 诚实提示）</text>
+  <text x="414" y="133.0" class="mono card-sub">无 Key 诚实提示（零 LLM 直控始终可用）</text>
   </g>
     <g>
   <rect x="778" y="50" width="312" height="90" rx="11" class="card-s0"/>
@@ -161,7 +161,7 @@
   <text x="87.0" y="266" text-anchor="middle" class="mono badge-txt">3A</text>
   <text x="72" y="290" class="card-title">WorldSnapshot 实时真机采样</text>
   <text x="72" y="309.0" class="mono card-sub">lerobot-rollout · 实时真机进程态</text>
-  <text x="72" y="327.0" class="mono card-sub">6 关节 + Rest 包络 + 双摄库存</text>
+  <text x="72" y="327.0" class="mono card-sub">6 关节 + Rest 包络 + 库存新鲜度</text>
   </g>
     <g>
   <rect x="60" y="348" width="272" height="92" rx="11" class="card-s2"/>
@@ -175,23 +175,23 @@
   <rect x="374" y="244" width="360" height="196" rx="14" class="card-prompt"/>
   <rect x="385" y="253" width="168" height="19" rx="9.5" class="badge-prompt"/>
   <text x="469.0" y="266" text-anchor="middle" class="mono badge-txt-inv">3C · LIVE SYSTEM PROMPT</text>
-  <text x="386" y="292" class="card-title-hero">极简实时 System Prompt</text>
-  <text x="386" y="314.0" class="mono card-sub">每轮重采样 6 关节与 Rest 包络实况</text>
-  <text x="386" y="333.0" class="mono card-sub">单职责工具调用 · 零 X1–X7 官僚条款</text>
+  <text x="386" y="292" class="card-title-hero">实时编译 System Prompt</text>
+  <text x="386" y="314.0" class="mono card-sub">每轮重采样 6 关节、Rest 包络与库存状态</text>
+  <text x="386" y="333.0" class="mono card-sub">闭环守卫条款（陈旧重扫 / 诚实报超时）</text>
   <text x="386" y="352.0" class="mono card-sub">仅 TOP+WRIST 可见（MAIN 严格隔离）</text>
-  <text x="386" y="371.0" class="mono card-sub">支持中/英双语即时同步编译</text>
+  <text x="386" y="371.0" class="mono card-sub">中英双语同步 + 自然句领域 ASR 提示</text>
   <rect x="386" y="406" width="336" height="24" rx="12" class="cta-bg"/><text x="554.0" y="421.8" text-anchor="middle" class="mono cta-txt">控制台内支持实时弹窗全文查看与复制</text>
   </g>
     <g>
   <rect x="772" y="244" width="318" height="196" rx="11" class="card-llm"/>
   <rect x="783" y="253" width="32" height="19" rx="9.5" class="badge-llm"/>
   <text x="799.0" y="266" text-anchor="middle" class="mono badge-txt">S1</text>
-  <text x="784" y="290" class="card-title">ReAct S1 · REASON 多轮中枢</text>
-  <text x="784" y="309.0" class="mono card-sub">OpenAI / DeepSeek / Gemini / Ollama</text>
-  <text x="784" y="327.0" class="mono card-sub">标准 Tool-Calling · 上限 8 轮</text>
-  <text x="784" y="345.0" class="mono card-sub">拍照前自检 Rest 包络防遮挡镜头</text>
-  <text x="784" y="363.0" class="mono card-sub">无隐藏重试锁 / 无伪造用户护栏注入</text>
-  <text x="784" y="381.0" class="mono card-sub">支持门禁与主控台一键切换模型</text>
+  <text x="784" y="290" class="card-title">ReAct S1 · 解耦语音与规划中枢</text>
+  <text x="784" y="309.0" class="mono card-sub">四档语音/对话（Realtime / Live / 本地）</text>
+  <text x="784" y="327.0" class="mono card-sub">完全独立配置的 TOP+WRIST vlm: 通道</text>
+  <text x="784" y="345.0" class="mono card-sub">标准 Tool-Calling · 上限 8 轮</text>
+  <text x="784" y="363.0" class="mono card-sub">拍照前自检 Rest 遮挡与库存新鲜度</text>
+  <text x="784" y="381.0" class="mono card-sub">设置中心草稿事务实时热切模型</text>
   </g>
 
     <g>
@@ -201,15 +201,15 @@
   <text x="72" y="532" class="card-title">S4 观测回流 &amp; 自然收敛</text>
   <text x="72" y="551.0" class="mono card-sub">原样封装 role=tool 真实物理/视觉结果</text>
   <text x="72" y="569.0" class="mono card-sub">支持自由多轮组合，无 tool_call 即结束</text>
-  <text x="72" y="587.0" class="mono card-sub">完整步骤与 CoT 写入 DebugTraceLedger</text>
+  <text x="72" y="587.0" class="mono card-sub">全量工具调用写入 DebugTraceLedger</text>
   </g>
     <g>
   <rect x="384" y="486" width="350" height="114" rx="11" class="card-s2"/>
   <rect x="395" y="495" width="32" height="19" rx="9.5" class="badge-s2"/>
   <text x="411.0" y="508" text-anchor="middle" class="mono badge-txt">T2</text>
-  <text x="396" y="532" class="card-title">T2 双摄 VLM 盘点（显式单职责）</text>
-  <text x="396" y="551.0" class="mono card-sub">仅 TOP+WRIST 机器人视角（严禁 MAIN）</text>
-  <text x="396" y="569.0" class="mono card-sub">由 S2 显式调用或直控按钮触发（无嵌套）</text>
+  <text x="396" y="532" class="card-title">T2 双摄 VLM 盘点（独立 vlm:）</text>
+  <text x="396" y="551.0" class="mono card-sub">TOP 高细节 + WRIST（384–1280px）</text>
+  <text x="396" y="569.0" class="mono card-sub">独立于语音/对话厂商与模型自由混搭</text>
   <text x="396" y="587.0" class="mono card-sub">自排除机械臂本体 · 返回绿垫/三仓/异物</text>
   </g>
     <g>
@@ -218,8 +218,8 @@
   <text x="799.0" y="508" text-anchor="middle" class="mono badge-txt">S2</text>
   <text x="784" y="532" class="card-title">S2 ToolExecutor 非阻塞闸门</text>
   <text x="784" y="551.0" class="mono card-sub">Pydantic 强校验 · E-Stop 互锁门禁</text>
-  <text x="784" y="569.0" class="mono card-sub">精确 call_id 去重与并发合并</text>
-  <text x="784" y="587.0" class="mono card-sub">已删除 3s 语义去重窗（连抓不吞单）</text>
+  <text x="784" y="569.0" class="mono card-sub">精确 call_id 去重 · 运动中锁扫台</text>
+  <text x="784" y="587.0" class="mono card-sub">超时未归位拦截盲目重抓</text>
   </g>
 
     <g>
@@ -227,7 +227,7 @@
   <rect x="71" y="709" width="32" height="19" rx="9.5" class="badge-s1"/>
   <text x="87.0" y="722" text-anchor="middle" class="mono badge-txt">T3</text>
   <text x="72" y="746" class="card-title">System 1 · 原生 30Hz 零限幅单主控 Actor</text>
-  <text x="72" y="765.0" class="mono card-sub">直通 SOFollower.send_action（零 anti_whip 限幅，完整夹紧预载）</text>
+  <text x="72" y="765.0" class="mono card-sub">直通 SOFollower.send_action（零软件限幅，完整夹紧预载）</text>
   <text x="72" y="783.0" class="mono card-sub">依赖原生夹爪硬件保护寄存器 · 4 态单线程 Actor（0 跨线程违例）</text>
   <text x="72" y="801.0" class="mono card-sub">_active_op_id 世代守卫防热切竞态 · 持续排空 stderr 防死锁</text>
   </g>
@@ -235,10 +235,10 @@
   <rect x="592" y="700" width="498" height="110" rx="11" class="card-s1"/>
   <rect x="603" y="709" width="32" height="19" rx="9.5" class="badge-s1"/>
   <text x="619.0" y="722" text-anchor="middle" class="mono badge-txt">8A</text>
-  <text x="604" y="746" class="card-title">PassiveRestWatcher 被动回位早停（零误杀）</text>
-  <text x="604" y="765.0" class="mono card-sub">彻底删除抓空计数器与 4s 非 Rest 停滞拦截，永不半空误停</text>
+  <text x="604" y="746" class="card-title">PassiveRestWatcher 被动回位早停</text>
+  <text x="604" y="765.0" class="mono card-sub">不引入启发式抓空或半空停滞中断，保持原生 VLA 夹持完整性</text>
   <text x="604" y="783.0" class="mono card-sub">stop_on_rest=true：离位 ≥20° 后回 Rest 静止 0.6s 才收尾</text>
-  <text x="604" y="801.0" class="mono card-sub">默认超时上限 20.0s（覆盖 72 轨最大 14.07s），可一键固定时长裸跑</text>
+  <text x="604" y="801.0" class="mono card-sub">默认超时上限 20.0s；设 stop_on_rest=false 可退化为固定时长裸跑</text>
   </g>
 
     <g>
@@ -255,7 +255,7 @@
   <rect x="603" y="915" width="32" height="19" rx="9.5" class="badge-s0"/>
   <text x="619.0" y="928" text-anchor="middle" class="mono badge-txt">T4</text>
   <text x="604" y="952" class="card-title">System 0 · 3 路点防刮板 + 肩轴收敛栅栏</text>
-  <text x="604" y="971.0" class="mono card-sub">删除 518 行 URDF 矩阵引擎：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕</text>
+  <text x="604" y="971.0" class="mono card-sub">确定性关节空间回位：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕</text>
   <text x="604" y="989.0" class="mono card-sub">路点 2 (z=+98mm) 闭环等肩轴物理收敛，滞后 &gt;6° 安全悬停 shoulder_lag_hold</text>
   <text x="604" y="1007.0" class="mono card-sub">每 tick 1.2° @ 30Hz · &lt;35 ms 随时响应急停/新任务/暂停热切换</text>
   </g>
@@ -265,14 +265,14 @@
   <rect x="71" y="1111" width="32" height="19" rx="9.5" class="badge-infra"/>
   <text x="87.0" y="1124" text-anchor="middle" class="mono badge-txt">10</text>
   <text x="72" y="1141" class="card-title">DebugTraceLedger 脱敏追踪账本（测试日志隔离）</text>
-  <text x="72" y="1158.0" class="mono card-sub">记录工具链、急停快车道与 CoT · JSONL 回载 · 自动脱敏路径与密钥</text>
+  <text x="72" y="1158.0" class="mono card-sub">记录语音/文字对话、tool_exec 与急停 · 自动脱敏路径与密钥</text>
   </g>
     <g>
   <rect x="592" y="1102" width="498" height="68" rx="11" class="card-infra"/>
   <rect x="603" y="1111" width="32" height="19" rx="9.5" class="badge-infra"/>
   <text x="619.0" y="1124" text-anchor="middle" class="mono badge-txt">11</text>
   <text x="604" y="1141" class="card-title">共享风险隔离 API Key 管理系统（.api.key 0600）</text>
-  <text x="604" y="1158.0" class="mono card-sub">只读内存加载 (.api.key 0600) · 代理链路缓存 · 接口永不回传明文</text>
+  <text x="604" y="1158.0" class="mono card-sub">只读内存加载 (.api.key 0600) · 保护激活语音/VLM 密钥 · 永不回传明文</text>
   </g>
   </g>
 

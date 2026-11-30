@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="438" viewBox="0 0 1120 438" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory Harness v1.3.1 — 三层具身架构总览图</title>
-  <desc id="svg-desc">Minimalist 3-layer embodied architecture with zero-LLM direct bus, native LeRobot 0.6.1 passthrough, and 3-waypoint anti-scrape safety spine.</desc>
+  <title id="svg-title">Alice Sorting Factory v1.4.0 — 三层具身架构总览图</title>
+  <desc id="svg-desc">Three-layer embodied architecture pairing 3D GUI/2D Debug and decoupled Voice+VLM System 2 with native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -83,8 +83,8 @@
   </defs>
 
   <rect x="1" y="1" width="1118" height="436" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY HARNESS v1.3.1 · 图 ① 三层具身总览</text>
-  <text x="28" y="54" class="canvas-hdr-title">极简三层具身架构总览（System 2 / System 1 / System 0）</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.0 · 图 ① 三层具身总览</text>
+  <text x="28" y="54" class="canvas-hdr-title">三层具身架构总览（System 2 / System 1 / System 0）</text>
   <text x="28" y="73" class="canvas-hdr-sub">严守 3 条物理最小不变量：单句柄 0 ms 掉力矩切换 · SIGUSR1 持位急停 · /dev/shm 独占双摄零 EBUSY 中继</text>
   <line x1="24" y1="86" x2="1096" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
   
@@ -104,23 +104,23 @@
 
     <g>
   <rect x="24" y="48" width="200" height="190" rx="11" class="card-entry"/>
-  <rect x="35" y="57" width="112" height="19" rx="9.5" class="badge-entry"/>
-  <text x="91.0" y="70" text-anchor="middle" class="mono badge-txt">CHATBOT · 直控</text>
-  <text x="36" y="94" class="card-title">对话 &amp; 零 LLM 直控壳</text>
-  <text x="36" y="113.0" class="mono card-sub">· 自由对话 + 语义动作模板</text>
-  <text x="36" y="131.0" class="mono card-sub">· 直抓单品 / ↩回Rest / ⏸暂停</text>
-  <text x="36" y="149.0" class="mono card-sub">· 持位急停物理按钮 (Esc)</text>
-  <text x="36" y="167.0" class="mono card-sub">· 门禁切 VLM 模型 + 9/9 体检</text>
+  <rect x="35" y="57" width="118" height="19" rx="9.5" class="badge-entry"/>
+  <text x="94.0" y="70" text-anchor="middle" class="mono badge-txt">3D GUI / 2D 调试</text>
+  <text x="36" y="94" class="card-title">3D 车间与零 LLM 直控</text>
+  <text x="36" y="113.0" class="mono card-sub">· 3D 闸门/车间 + Alice VRM</text>
+  <text x="36" y="131.0" class="mono card-sub">· 四档实时语音 &amp; SSE 文字</text>
+  <text x="36" y="149.0" class="mono card-sub">· 直抓单品 / ↩回Rest / ⏸暂停</text>
+  <text x="36" y="167.0" class="mono card-sub">· 持位急停物理按钮 (Esc)</text>
   </g>
 
     <g>
   <rect x="286" y="48" width="236" height="190" rx="14" class="card-prompt"/>
   <rect x="297" y="57" width="136" height="19" rx="9.5" class="badge-prompt"/>
-  <text x="365.0" y="70" text-anchor="middle" class="mono badge-txt-inv">SYSTEM 2 · 极简ReAct</text>
-  <text x="298" y="96" class="card-title-hero">Harness &amp; 视觉大脑</text>
-  <text x="298" y="118.0" class="mono card-sub">· 标准 Tool-Calling（≤8 轮）</text>
+  <text x="365.0" y="70" text-anchor="middle" class="mono badge-txt-inv">SYSTEM 2 · 解耦ReAct</text>
+  <text x="298" y="96" class="card-title-hero">解耦语音/对话 &amp; 双摄 VLM</text>
+  <text x="298" y="118.0" class="mono card-sub">· 语音/对话与独立 vlm: 混搭</text>
   <text x="298" y="137.0" class="mono card-sub">· 4 原子单职责工具（无嵌套）</text>
-  <text x="298" y="156.0" class="mono card-sub">· 仅 TOP+WRIST 视觉闭环</text>
+  <text x="298" y="156.0" class="mono card-sub">· 陈旧重扫 &amp; 防盲重抓守卫</text>
   <rect x="298" y="204" width="212" height="24" rx="12" class="cta-bg"/><text x="404.0" y="219.8" text-anchor="middle" class="mono cta-txt">实时编译 System Prompt + 实况快照</text>
   </g>
 
@@ -140,8 +140,8 @@
   <rect x="905" y="57" width="128" height="19" rx="9.5" class="badge-s0"/>
   <text x="969.0" y="70" text-anchor="middle" class="mono badge-txt">SYSTEM 0 · &lt;35 ms</text>
   <text x="906" y="94" class="card-title">物理安全兜底脊髓</text>
-  <text x="906" y="113.0" class="mono card-sub">· 零 AI / 零 URDF 矩阵依赖</text>
-  <text x="906" y="131.0" class="mono card-sub">· 3 路点防刮板 + 肩轴收敛栅栏</text>
+  <text x="906" y="113.0" class="mono card-sub">· 确定性 3 路点防刮板回位</text>
+  <text x="906" y="131.0" class="mono card-sub">· 肩轴物理收敛滞后栅栏</text>
   <text x="906" y="149.0" class="mono card-sub">· SIGUSR1 原地持位急停锁</text>
   <text x="906" y="167.0" class="mono card-sub">· 全向热切换 · 0 ms 掉力矩</text>
   </g>

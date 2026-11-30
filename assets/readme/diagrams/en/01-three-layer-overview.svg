@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="438" viewBox="0 0 1120 438" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory Harness v1.3.1 — Three-Layer Embodied Architecture Overview</title>
-  <desc id="svg-desc">Minimalist 3-layer embodied architecture with zero-LLM direct bus, native LeRobot 0.6.1 passthrough, and 3-waypoint anti-scrape safety spine.</desc>
+  <title id="svg-title">Alice Sorting Factory v1.4.0 — Three-Layer Embodied Architecture Overview</title>
+  <desc id="svg-desc">Three-layer embodied architecture pairing 3D GUI/2D Debug and decoupled Voice+VLM System 2 with native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -83,7 +83,7 @@
   </defs>
 
   <rect x="1" y="1" width="1118" height="436" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY HARNESS v1.3.1 · DIAGRAM 01 / THREE-LAYER OVERVIEW</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.0 · DIAGRAM 01 / THREE-LAYER OVERVIEW</text>
   <text x="28" y="54" class="canvas-hdr-title">Three-Layer Embodied Architecture (System 2 / System 1 / System 0)</text>
   <text x="28" y="73" class="canvas-hdr-sub">3 Physical Minimal Invariants: Single-Owner SOFollower Handle (0 ms torque drop) · SIGUSR1 Hold-Position E-Stop · Exclusive /dev/shm V4L2 Relay</text>
   <line x1="24" y1="86" x2="1096" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
@@ -104,23 +104,23 @@
 
     <g>
   <rect x="24" y="48" width="200" height="190" rx="11" class="card-entry"/>
-  <rect x="35" y="57" width="112" height="19" rx="9.5" class="badge-entry"/>
-  <text x="91.0" y="70" text-anchor="middle" class="mono badge-txt">CONSOLE · ENTRY</text>
-  <text x="36" y="94" class="card-title">Chat &amp; Direct Shell</text>
-  <text x="36" y="113.0" class="mono card-sub">· Natural-language chat</text>
-  <text x="36" y="131.0" class="mono card-sub">· Zero-LLM direct pick/rest</text>
-  <text x="36" y="149.0" class="mono card-sub">· Hold-position E-Stop (Esc)</text>
-  <text x="36" y="167.0" class="mono card-sub">· Startup Gate + VLM picker</text>
+  <rect x="35" y="57" width="122" height="19" rx="9.5" class="badge-entry"/>
+  <text x="96.0" y="70" text-anchor="middle" class="mono badge-txt">3D GUI / 2D DEBUG</text>
+  <text x="36" y="94" class="card-title">Gate, Workshop &amp; Shell</text>
+  <text x="36" y="113.0" class="mono card-sub">· Cyber Gate + Workshop + VRM</text>
+  <text x="36" y="131.0" class="mono card-sub">· 4-tier voice &amp; SSE text chat</text>
+  <text x="36" y="149.0" class="mono card-sub">· Zero-LLM direct pick / rest</text>
+  <text x="36" y="167.0" class="mono card-sub">· Hold-position E-Stop (Esc)</text>
   </g>
 
     <g>
   <rect x="286" y="48" width="236" height="190" rx="14" class="card-prompt"/>
   <rect x="297" y="57" width="136" height="19" rx="9.5" class="badge-prompt"/>
   <text x="365.0" y="70" text-anchor="middle" class="mono badge-txt-inv">SYSTEM 2 · REACT</text>
-  <text x="298" y="96" class="card-title-hero">Harness &amp; Vision Brain</text>
-  <text x="298" y="118.0" class="mono card-sub">· Standard Tool-Calling (&lt;=8)</text>
+  <text x="298" y="96" class="card-title-hero">Decoupled Voice &amp; VLM</text>
+  <text x="298" y="118.0" class="mono card-sub">· Voice/LLM + independent vlm:</text>
   <text x="298" y="137.0" class="mono card-sub">· 4 single-purpose atomic tools</text>
-  <text x="298" y="156.0" class="mono card-sub">· TOP + WRIST only (no MAIN)</text>
+  <text x="298" y="156.0" class="mono card-sub">· Stale-rescan &amp; retry guards</text>
   <rect x="298" y="204" width="212" height="24" rx="12" class="cta-bg"/><text x="404.0" y="219.8" text-anchor="middle" class="mono cta-txt">Live System Prompt &amp; Snapshot</text>
   </g>
 
@@ -140,8 +140,8 @@
   <rect x="905" y="57" width="128" height="19" rx="9.5" class="badge-s0"/>
   <text x="969.0" y="70" text-anchor="middle" class="mono badge-txt">SYSTEM 0 · &lt;35 ms</text>
   <text x="906" y="94" class="card-title">Physical Safety Spine</text>
-  <text x="906" y="113.0" class="mono card-sub">· Zero AI / zero FK engine</text>
-  <text x="906" y="131.0" class="mono card-sub">· 3-WP retract + lag barrier</text>
+  <text x="906" y="113.0" class="mono card-sub">· Deterministic 3-WP retract</text>
+  <text x="906" y="131.0" class="mono card-sub">· Shoulder-settle lag barrier</text>
   <text x="906" y="149.0" class="mono card-sub">· SIGUSR1 hold-position lock</text>
   <text x="906" y="167.0" class="mono card-sub">· 0 ms torque-drop switching</text>
   </g>

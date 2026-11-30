@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1002" viewBox="0 0 1160 1002" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory Harness v1.3.1 — Minimalist ReAct State Machine &amp; 4 Single-Purpose Tools</title>
-  <desc id="svg-desc">Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, and 5 clean exit states.</desc>
+  <title id="svg-title">Alice Sorting Factory v1.4.0 — Closed-Loop ReAct State Machine &amp; 4 Single-Purpose Tools</title>
+  <desc id="svg-desc">Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, staleness/timeout guards, and 5 clean exit states.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -83,9 +83,9 @@
   </defs>
 
   <rect x="1" y="1" width="1158" height="1000" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY HARNESS v1.3.1 · DIAGRAM 02 / REACT STATE MACHINE &amp; 4 TOOLS</text>
-  <text x="28" y="54" class="canvas-hdr-title">Minimalist ReAct Loop &amp; 4 Single-Purpose Registered Tools</text>
-  <text x="28" y="73" class="canvas-hdr-sub">Zero hidden checkpoint_vlm callbacks · Zero 3s semantic dedup · Zero X1-X7 exit bureaucracy · Full &lt;35 ms preemption</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.0 · DIAGRAM 02 / REACT STATE MACHINE &amp; 4 TOOLS</text>
+  <text x="28" y="54" class="canvas-hdr-title">Closed-Loop ReAct State Machine &amp; 4 Single-Purpose Registered Tools</text>
+  <text x="28" y="73" class="canvas-hdr-sub">Single-purpose atomic tools · Post-pick stale rescan · Post-timeout anti-ghost-pick guard · Full &lt;35 ms preemption</text>
   <line x1="24" y1="86" x2="1136" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
   
   <g transform="translate(0, 96)">
@@ -154,20 +154,20 @@
 
     <g>
   <rect x="190" y="208" width="780" height="118" rx="14" class="card-prompt"/>
-  <rect x="201" y="217" width="310" height="19" rx="9.5" class="badge-prompt"/>
-  <text x="356.0" y="230" text-anchor="middle" class="mono badge-txt-inv">S1 · REASON (System-2 VLM / LLM Decision Hub)</text>
+  <rect x="201" y="217" width="352" height="19" rx="9.5" class="badge-prompt"/>
+  <text x="377.0" y="230" text-anchor="middle" class="mono badge-txt-inv">S1 · REASON (System-2 Decoupled Voice / LLM Decision Hub)</text>
   <text x="202" y="256" class="card-title-hero">Situational Reasoning &amp; Single-Purpose Tool Orchestration (WorldSnapshot Refreshed Each Round)</text>
-  <text x="202" y="278.0" class="mono card-sub">1. Occlusion check: if arm_in_rest_envelope=False may block TOP → call T4 return_arm_to_rest before T2 scan</text>
-  <text x="202" y="297.0" class="mono card-sub">2. Native VLA pick: call T3 (30 Hz zero-clip LeRobot, 20 s cap); explicitly call T2 verify or T4 retract if needed</text>
-  <text x="202" y="316.0" class="mono card-sub">3. Clean convergence: zero X1-X7 bureaucracy or retry locks; stop emitting tool_calls and report concise facts</text>
+  <text x="202" y="278.0" class="mono card-sub">1. Occlusion &amp; freshness check: retract to Rest if blocking TOP; rescan via T2 whenever inventory is stale</text>
+  <text x="202" y="297.0" class="mono card-sub">2. Native VLA pick: call T3 (30 Hz zero-clip LeRobot, 20 s cap); inventory marks stale after every attempt</text>
+  <text x="202" y="316.0" class="mono card-sub">3. Honest convergence: report real stop_reason &amp; timeouts verbatim; never auto-retry blindly out of Rest</text>
   </g>
 
     <g>
   <rect x="250" y="358" width="660" height="72" rx="11" class="card-tool"/>
   <rect x="261" y="367" width="142" height="19" rx="9.5" class="badge-tool"/>
   <text x="332.0" y="380" text-anchor="middle" class="mono badge-txt">S2 · DISPATCH GATE</text>
-  <text x="262" y="397" class="card-title">ToolExecutor Non-Blocking Safety Gate (Schema + E-Stop Interlock + Exact call_id Dedup)</text>
-  <text x="262" y="414.0" class="mono card-sub">Removed 3s semantic dedup (repeated picks never swallowed) · Leaf-only lock · E-Stop blocks motion</text>
+  <text x="262" y="397" class="card-title">ToolExecutor Non-Blocking Safety Gate (Schema + E-Stop + Motion/Timeout Guards)</text>
+  <text x="262" y="414.0" class="mono card-sub">Exact call_id dedup · Motion scan lock · Post-timeout Rest guard · Unified tool_exec trace</text>
   </g>
 
     <g>

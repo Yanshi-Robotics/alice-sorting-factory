@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1296" viewBox="0 0 1160 1296" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory Harness v1.3.1 — Full 16-Node Engineering Orchestration &amp; Concurrency Safety Graph</title>
-  <desc id="svg-desc">Full 5-lane 16-node engineering graph covering entry routing, System 2 cognitive loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
+  <title id="svg-title">Alice Sorting Factory v1.4.0 — Full 16-Node Engineering Orchestration &amp; Concurrency Safety Graph</title>
+  <desc id="svg-desc">Full 5-lane 16-node engineering graph covering 3D/2D entry routing, decoupled Voice+VLM System 2 loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -83,7 +83,7 @@
   </defs>
 
   <rect x="1" y="1" width="1158" height="1294" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY HARNESS v1.3.1 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.0 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH</text>
   <text x="28" y="54" class="canvas-hdr-title">Full 16-Node Engineering Orchestration &amp; Concurrency Safety Architecture</text>
   <text x="28" y="73" class="canvas-hdr-sub">Zero software action clipping · Zero EBUSY camera races · Zero cross-thread serial violations · Generation-guarded &lt;35 ms hot-switching</text>
   <line x1="24" y1="86" x2="1136" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
@@ -134,9 +134,9 @@
   <rect x="60" y="50" width="298" height="90" rx="11" class="card-entry"/>
   <rect x="71" y="59" width="26" height="19" rx="9.5" class="badge-entry"/>
   <text x="84.0" y="72" text-anchor="middle" class="mono badge-txt">1</text>
-  <text x="72" y="96" class="card-title">Console &amp; Zero-LLM Direct Shell</text>
-  <text x="72" y="115.0" class="mono card-sub">Direct SKU / Return-Rest / Pause / Scan</text>
-  <text x="72" y="133.0" class="mono card-sub">Gate VLM switcher + EN/ZH toggle</text>
+  <text x="72" y="96" class="card-title">3D Cyber GUI &amp; 2D Debug Shell</text>
+  <text x="72" y="115.0" class="mono card-sub">3D Gate/Workshop + Alice VRM + 3-Screen</text>
+  <text x="72" y="133.0" class="mono card-sub">4-tier voice · In-place 🔧 Debug · EN/ZH</text>
   </g>
     <g>
   <rect x="402" y="50" width="300" height="90" rx="11" class="card-entry"/>
@@ -144,7 +144,7 @@
   <text x="426.0" y="72" text-anchor="middle" class="mono badge-txt">2</text>
   <text x="414" y="96" class="card-title">E-Stop Bypass &amp; Busy Preempt</text>
   <text x="414" y="115.0" class="mono card-sub">E-Stop &lt;1ms · Busy → cancel_task hold</text>
-  <text x="414" y="133.0" class="mono card-sub">No offline regex router (honest missing key)</text>
+  <text x="414" y="133.0" class="mono card-sub">Honest missing-key prompt · Direct bar live</text>
   </g>
     <g>
   <rect x="778" y="50" width="312" height="90" rx="11" class="card-s0"/>
@@ -161,7 +161,7 @@
   <text x="87.0" y="266" text-anchor="middle" class="mono badge-txt">3A</text>
   <text x="72" y="290" class="card-title">WorldSnapshot Live Sampler</text>
   <text x="72" y="309.0" class="mono card-sub">lerobot-rollout · live worker_state</text>
-  <text x="72" y="327.0" class="mono card-sub">6-DOF joints + Rest env + inventory</text>
+  <text x="72" y="327.0" class="mono card-sub">6-DOF joints + Rest env + stale flag</text>
   </g>
     <g>
   <rect x="60" y="348" width="272" height="92" rx="11" class="card-s2"/>
@@ -175,23 +175,23 @@
   <rect x="374" y="244" width="360" height="196" rx="14" class="card-prompt"/>
   <rect x="385" y="253" width="168" height="19" rx="9.5" class="badge-prompt"/>
   <text x="469.0" y="266" text-anchor="middle" class="mono badge-txt-inv">3C · LIVE SYSTEM PROMPT</text>
-  <text x="386" y="292" class="card-title-hero">Minimal Compiled System Prompt</text>
-  <text x="386" y="314.0" class="mono card-sub">Refreshes 6-DOF &amp; Rest envelope every round</text>
-  <text x="386" y="333.0" class="mono card-sub">Single-purpose tools · Zero X1-X7 bloat</text>
+  <text x="386" y="292" class="card-title-hero">Compiled System Prompt</text>
+  <text x="386" y="314.0" class="mono card-sub">Refreshes 6-DOF, Rest &amp; staleness each round</text>
+  <text x="386" y="333.0" class="mono card-sub">Strict closed-loop rules (rescan / honest timeout)</text>
   <text x="386" y="352.0" class="mono card-sub">TOP + WRIST only (MAIN strictly excluded)</text>
-  <text x="386" y="371.0" class="mono card-sub">Synced EN / ZH prompt compilation</text>
+  <text x="386" y="371.0" class="mono card-sub">Synced EN / ZH + natural-sentence ASR prompt</text>
   <rect x="386" y="406" width="336" height="24" rx="12" class="cta-bg"/><text x="554.0" y="421.8" text-anchor="middle" class="mono cta-txt">Inspected Live via /api/harness/inspect</text>
   </g>
     <g>
   <rect x="772" y="244" width="318" height="196" rx="11" class="card-llm"/>
   <rect x="783" y="253" width="32" height="19" rx="9.5" class="badge-llm"/>
   <text x="799.0" y="266" text-anchor="middle" class="mono badge-txt">S1</text>
-  <text x="784" y="290" class="card-title">ReAct S1 · REASON Hub</text>
-  <text x="784" y="309.0" class="mono card-sub">OpenAI / DeepSeek / Gemini / Ollama</text>
-  <text x="784" y="327.0" class="mono card-sub">Standard Tool-Calling · &lt;=8 rounds</text>
-  <text x="784" y="345.0" class="mono card-sub">Checks Rest occlusion before TOP scan</text>
-  <text x="784" y="363.0" class="mono card-sub">Zero retry ceiling / zero fake guardrails</text>
-  <text x="784" y="381.0" class="mono card-sub">Live model &amp; effort switch in UI</text>
+  <text x="784" y="290" class="card-title">ReAct S1 · Decoupled Voice &amp; LLM</text>
+  <text x="784" y="309.0" class="mono card-sub">4-tier Voice/Dialogue (Realtime / Live / Local)</text>
+  <text x="784" y="327.0" class="mono card-sub">Independent TOP+WRIST vlm: config</text>
+  <text x="784" y="345.0" class="mono card-sub">Standard Tool-Calling · &lt;=8 rounds</text>
+  <text x="784" y="363.0" class="mono card-sub">Checks Rest occlusion &amp; stale inventory</text>
+  <text x="784" y="381.0" class="mono card-sub">Draft-transaction live switch in Settings</text>
   </g>
 
     <g>
@@ -201,16 +201,16 @@
   <text x="72" y="532" class="card-title">S4 Observation &amp; Clean Exit</text>
   <text x="72" y="551.0" class="mono card-sub">Appends verbatim role=tool JSON</text>
   <text x="72" y="569.0" class="mono card-sub">Natural exit when no tool_call</text>
-  <text x="72" y="587.0" class="mono card-sub">Writes full CoT to DebugTraceLedger</text>
+  <text x="72" y="587.0" class="mono card-sub">Unified tool_exec in DebugTraceLedger</text>
   </g>
     <g>
   <rect x="384" y="486" width="350" height="114" rx="11" class="card-s2"/>
   <rect x="395" y="495" width="32" height="19" rx="9.5" class="badge-s2"/>
   <text x="411.0" y="508" text-anchor="middle" class="mono badge-txt">T2</text>
-  <text x="396" y="532" class="card-title">T2 Dual-Cam VLM (Explicit Only)</text>
-  <text x="396" y="551.0" class="mono card-sub">TOP + WRIST only (MAIN never passed)</text>
-  <text x="396" y="569.0" class="mono card-sub">Called explicitly by S2 or Direct button</text>
-  <text x="396" y="587.0" class="mono card-sub">Counts 3 SKUs, 3 bins, foreign objects</text>
+  <text x="396" y="532" class="card-title">T2 Dual-Cam VLM (Independent vlm:)</text>
+  <text x="396" y="551.0" class="mono card-sub">TOP high-detail + WRIST (384–1280px)</text>
+  <text x="396" y="569.0" class="mono card-sub">Independent provider/model from voice</text>
+  <text x="396" y="587.0" class="mono card-sub">Counts 3 SKUs, 3 bins &amp; foreign items</text>
   </g>
     <g>
   <rect x="772" y="486" width="318" height="114" rx="11" class="card-tool"/>
@@ -218,8 +218,8 @@
   <text x="799.0" y="508" text-anchor="middle" class="mono badge-txt">S2</text>
   <text x="784" y="532" class="card-title">S2 ToolExecutor Safety Gate</text>
   <text x="784" y="551.0" class="mono card-sub">Pydantic strict schema · E-Stop gate</text>
-  <text x="784" y="569.0" class="mono card-sub">Exact call_id dedup &amp; coalescing</text>
-  <text x="784" y="587.0" class="mono card-sub">No 3s semantic dedup swallow</text>
+  <text x="784" y="569.0" class="mono card-sub">Exact call_id dedup · Motion scan lock</text>
+  <text x="784" y="587.0" class="mono card-sub">Post-timeout out-of-Rest retry guard</text>
   </g>
 
     <g>
@@ -227,7 +227,7 @@
   <rect x="71" y="709" width="32" height="19" rx="9.5" class="badge-s1"/>
   <text x="87.0" y="722" text-anchor="middle" class="mono badge-txt">T3</text>
   <text x="72" y="746" class="card-title">System 1 · Native 30Hz Zero-Clip Single-Owner Actor</text>
-  <text x="72" y="765.0" class="mono card-sub">Direct SOFollower.send_action (zero anti_whip clip, full PD pinch)</text>
+  <text x="72" y="765.0" class="mono card-sub">Direct SOFollower.send_action (zero slew clipping, full PD pinch)</text>
   <text x="72" y="783.0" class="mono card-sub">Native STS3215 gripper HW protection · 4-state single thread (0 races)</text>
   <text x="72" y="801.0" class="mono card-sub">_active_op_id generation guard · 256KiB stderr drain · /dev/shm relay</text>
   </g>
@@ -235,10 +235,10 @@
   <rect x="592" y="700" width="498" height="110" rx="11" class="card-s1"/>
   <rect x="603" y="709" width="32" height="19" rx="9.5" class="badge-s1"/>
   <text x="619.0" y="722" text-anchor="middle" class="mono badge-txt">8A</text>
-  <text x="604" y="746" class="card-title">PassiveRestWatcher Optional Auto-Finish (Zero False Stops)</text>
-  <text x="604" y="765.0" class="mono card-sub">Deleted grasp-attempt counter &amp; 4s stall abort — never interrupts mid-air</text>
+  <text x="604" y="746" class="card-title">PassiveRestWatcher Optional Auto-Finish</text>
+  <text x="604" y="765.0" class="mono card-sub">Never interrupts mid-air with heuristic grasp-attempt or stall aborts</text>
   <text x="604" y="783.0" class="mono card-sub">stop_on_rest=true: finishes only after excursion &gt;=20° &amp; Rest settle 0.6s</text>
-  <text x="604" y="801.0" class="mono card-sub">20.0s cap (72-demo max 14.07s); set false for fixed-duration rollout</text>
+  <text x="604" y="801.0" class="mono card-sub">20.0s native rollout cap; set stop_on_rest=false for fixed-duration run</text>
   </g>
 
     <g>
@@ -255,7 +255,7 @@
   <rect x="603" y="915" width="32" height="19" rx="9.5" class="badge-s0"/>
   <text x="619.0" y="928" text-anchor="middle" class="mono badge-txt">T4</text>
   <text x="604" y="952" class="card-title">System 0 · 3-Waypoint Anti-Scrape + Shoulder-Settle Barrier</text>
-  <text x="604" y="971.0" class="mono card-sub">Zero URDF FK: opt. release → pan-locked lift → hover → park</text>
+  <text x="604" y="971.0" class="mono card-sub">Deterministic joint-space retract: opt. release → pan-locked lift → park</text>
   <text x="604" y="989.0" class="mono card-sub">Closed-loop shoulder barrier at z=+98mm (lag &gt;6° holds shoulder_lag_hold)</text>
   <text x="604" y="1007.0" class="mono card-sub">1.2°/tick @ 30Hz · &lt;35ms preemption by E-Stop / new VLA task / Pause</text>
   </g>
@@ -265,14 +265,14 @@
   <rect x="71" y="1111" width="32" height="19" rx="9.5" class="badge-infra"/>
   <text x="87.0" y="1124" text-anchor="middle" class="mono badge-txt">10</text>
   <text x="72" y="1141" class="card-title">DebugTraceLedger Redacted Audit Trail (Isolated Test Logs)</text>
-  <text x="72" y="1158.0" class="mono card-sub">Records tools, E-Stop &amp; CoT · JSONL reload · Auto-redacts keys/paths</text>
+  <text x="72" y="1158.0" class="mono card-sub">Records voice/text turns, tool_exec &amp; E-Stop · Auto-redacts keys/paths</text>
   </g>
     <g>
   <rect x="592" y="1102" width="498" height="68" rx="11" class="card-infra"/>
   <rect x="603" y="1111" width="32" height="19" rx="9.5" class="badge-infra"/>
   <text x="619.0" y="1124" text-anchor="middle" class="mono badge-txt">11</text>
   <text x="604" y="1141" class="card-title">Isolated API Key Vault (.api.key 0600 + Env)</text>
-  <text x="604" y="1158.0" class="mono card-sub">Memory-only load · Per-provider proxy cache · Never returned in plaintext</text>
+  <text x="604" y="1158.0" class="mono card-sub">Memory-only load · Active Voice+VLM key protection · Never echoed</text>
   </g>
   </g>
 

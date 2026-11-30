@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1002" viewBox="0 0 1160 1002" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory Harness v1.3.1 — 极简 ReAct 闭环状态机与 4 大单职责工具调用图</title>
-  <desc id="svg-desc">Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, and 5 clean exit states.</desc>
+  <title id="svg-title">Alice Sorting Factory v1.4.0 — 闭环 ReAct 状态机与 4 大单职责工具调用图</title>
+  <desc id="svg-desc">Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, staleness/timeout guards, and 5 clean exit states.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -83,9 +83,9 @@
   </defs>
 
   <rect x="1" y="1" width="1158" height="1000" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY HARNESS v1.3.1 · 图 ② 独立 ReAct 状态机与 4 工具专图</text>
-  <text x="28" y="54" class="canvas-hdr-title">极简 ReAct 具身闭环状态机 &amp; 4 大单职责注册工具调用全景图</text>
-  <text x="28" y="73" class="canvas-hdr-sub">零隐式 checkpoint_vlm 嵌套 · 零 3s 语义去重吞单 · 零 X1–X7 官僚状态机 · 全向 &lt;35 ms 零掉臂热切换</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.0 · 图 ② 独立 ReAct 状态机与 4 工具专图</text>
+  <text x="28" y="54" class="canvas-hdr-title">闭环 ReAct 具身状态机 &amp; 4 大单职责注册工具调用全景图</text>
+  <text x="28" y="73" class="canvas-hdr-sub">单职责原子工具 · 抓后库存标 stale 重扫 · 超时未归位防盲重抓 · 全向 &lt;35 ms 零掉臂热切换</text>
   <line x1="24" y1="86" x2="1136" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
   
   <g transform="translate(0, 96)">
@@ -154,20 +154,20 @@
 
     <g>
   <rect x="190" y="208" width="780" height="118" rx="14" class="card-prompt"/>
-  <rect x="201" y="217" width="286" height="19" rx="9.5" class="badge-prompt"/>
-  <text x="344.0" y="230" text-anchor="middle" class="mono badge-txt-inv">S1 · REASON (System 2 VLM / LLM 决策中枢)</text>
+  <rect x="201" y="217" width="318" height="19" rx="9.5" class="badge-prompt"/>
+  <text x="360.0" y="230" text-anchor="middle" class="mono badge-txt-inv">S1 · REASON (System 2 解耦语音 / LLM 决策中枢)</text>
   <text x="202" y="256" class="card-title-hero">态势推理与单职责工具编排（每轮头部动态刷新 WorldSnapshot 实况）</text>
-  <text x="202" y="278.0" class="mono card-sub">① 视觉先判遮挡：若 arm_in_rest_envelope=False 可能挡 TOP → 先调 T4 回 Rest，再显式调 T2 双摄盘点</text>
-  <text x="202" y="297.0" class="mono card-sub">② 原生 VLA 抓放：调 T3 跑原生 30Hz 零限幅 LeRobot（默认 20s）；结束后按需显式调 T2 复检或 T4 归位</text>
-  <text x="202" y="316.0" class="mono card-sub">③ 简洁收敛退出：移除 X1–X7 官僚状态机与重试硬封顶，确认结果后不再发 tool_call 直接口语汇报</text>
+  <text x="202" y="278.0" class="mono card-sub">① 遮挡与新鲜度检查：若机械臂挡住 TOP 先调 T4 归位；凡库存标记 stale 先调 T2 双摄重盘点</text>
+  <text x="202" y="297.0" class="mono card-sub">② 原生 VLA 抓放：调 T3 运行原生 30Hz 零限幅 LeRobot（上限 20s）；每次执行后库存自动标 stale</text>
+  <text x="202" y="316.0" class="mono card-sub">③ 诚实收敛汇报：如实回报 stop_reason 与超时状态，机械臂未归位超时严禁盲目重抓</text>
   </g>
 
     <g>
   <rect x="250" y="358" width="660" height="72" rx="11" class="card-tool"/>
   <rect x="261" y="367" width="142" height="19" rx="9.5" class="badge-tool"/>
   <text x="332.0" y="380" text-anchor="middle" class="mono badge-txt">S2 · DISPATCH GATE</text>
-  <text x="262" y="397" class="card-title">ToolExecutor 非阻塞安全闸门（Schema 校验 + E-Stop 互锁 + 精确 call_id 去重）</text>
-  <text x="262" y="414.0" class="mono card-sub">已移除 3s 语义去重窗（连续抓同 SKU 不吞单） · 急停锁死拦截运动 · 非阻塞叶锁</text>
+  <text x="262" y="397" class="card-title">ToolExecutor 非阻塞安全闸门（Schema 校验 + 急停互锁 + 运动/超时守卫）</text>
+  <text x="262" y="414.0" class="mono card-sub">精确 call_id 去重 · 运动中拦截扫台 · 超时未归位拦截盲重抓 · 全量写入 tool_exec 追踪</text>
   </g>
 
     <g>

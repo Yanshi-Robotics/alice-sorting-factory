@@ -198,27 +198,27 @@ def build_diagram_1(lang: str) -> str:
     {edge_pill(861, 118, "3-WP" if is_en else "3 路点", 52 if is_en else 56, "s0")}
     {edge_pill(442, 300, "Zero-LLM Fast Bus: Esc/E-Stop <1ms SIGUSR1 · Direct Pick / Return-Rest / Pause <35ms" if is_en else "零 LLM 直通总线：急停 <1ms SIGUSR1 · 直抓单品 / ↩回Rest / ⏸暂停 <35ms 直达 Actor", 584 if is_en else 532, "s0")}
 
-    {card(24, 48, 200, 190, "CONSOLE · ENTRY" if is_en else "CHATBOT · 直控", 112, "Chat & Direct Shell" if is_en else "对话 & 零 LLM 直控壳",
-          ["· Natural-language chat", "· Zero-LLM direct pick/rest", "· Hold-position E-Stop (Esc)", "· Startup Gate + VLM picker"] if is_en else ["· 自由对话 + 语义动作模板", "· 直抓单品 / ↩回Rest / ⏸暂停", "· 持位急停物理按钮 (Esc)", "· 门禁切 VLM 模型 + 9/9 体检"], "entry")}
+    {card(24, 48, 200, 190, "3D GUI / 2D DEBUG" if is_en else "3D GUI / 2D 调试", 122 if is_en else 118, "Gate, Workshop & Shell" if is_en else "3D 车间与零 LLM 直控",
+          ["· Cyber Gate + Workshop + VRM", "· 4-tier voice & SSE text chat", "· Zero-LLM direct pick / rest", "· Hold-position E-Stop (Esc)"] if is_en else ["· 3D 闸门/车间 + Alice VRM", "· 四档实时语音 & SSE 文字", "· 直抓单品 / ↩回Rest / ⏸暂停", "· 持位急停物理按钮 (Esc)"], "entry")}
 
-    {card(286, 48, 236, 190, "SYSTEM 2 · REACT" if is_en else "SYSTEM 2 · 极简ReAct", 136, "Harness & Vision Brain" if is_en else "Harness & 视觉大脑",
-          ["· Standard Tool-Calling (<=8)", "· 4 single-purpose atomic tools", "· TOP + WRIST only (no MAIN)"] if is_en else ["· 标准 Tool-Calling（≤8 轮）", "· 4 原子单职责工具（无嵌套）", "· 仅 TOP+WRIST 视觉闭环"], "prompt", hero=True,
+    {card(286, 48, 236, 190, "SYSTEM 2 · REACT" if is_en else "SYSTEM 2 · 解耦ReAct", 136, "Decoupled Voice & VLM" if is_en else "解耦语音/对话 & 双摄 VLM",
+          ["· Voice/LLM + independent vlm:", "· 4 single-purpose atomic tools", "· Stale-rescan & retry guards"] if is_en else ["· 语音/对话与独立 vlm: 混搭", "· 4 原子单职责工具（无嵌套）", "· 陈旧重扫 & 防盲重抓守卫"], "prompt", hero=True,
           cta="Live System Prompt & Snapshot" if is_en else "实时编译 System Prompt + 实况快照")}
 
     {card(596, 48, 232, 190, "SYSTEM 1 · 30 Hz", 124, "Native SmolVLA Cerebellum" if is_en else "SmolVLA 原生小脑",
           ["· LeRobot 0.6.1 zero-clip pass", "· Full PD pinch + HW torque reg", "· 20s cap + opt. stop_on_rest", "· 4-state single-owner Actor"] if is_en else ["· 原生 LeRobot 0.6.1 零限幅透传", "· 完整夹爪 PD 预载 + 硬件保护", "· 上限 20s · 可选被动回位早停", "· 4 态单线程 Actor · 零半空误杀"], "s1")}
 
     {card(894, 48, 202, 190, "SYSTEM 0 · <35 ms", 128, "Physical Safety Spine" if is_en else "物理安全兜底脊髓",
-          ["· Zero AI / zero FK engine", "· 3-WP retract + lag barrier", "· SIGUSR1 hold-position lock", "· 0 ms torque-drop switching"] if is_en else ["· 零 AI / 零 URDF 矩阵依赖", "· 3 路点防刮板 + 肩轴收敛栅栏", "· SIGUSR1 原地持位急停锁", "· 全向热切换 · 0 ms 掉力矩"], "s0")}
+          ["· Deterministic 3-WP retract", "· Shoulder-settle lag barrier", "· SIGUSR1 hold-position lock", "· 0 ms torque-drop switching"] if is_en else ["· 确定性 3 路点防刮板回位", "· 肩轴物理收敛滞后栅栏", "· SIGUSR1 原地持位急停锁", "· 全向热切换 · 0 ms 掉力矩"], "s0")}
   </g>
 """
     return wrap_svg(
         1120,
         438,
-        "Alice Sorting Factory Harness v1.3.1 — Three-Layer Embodied Architecture Overview" if is_en else "Alice Sorting Factory Harness v1.3.1 — 三层具身架构总览图",
-        "Minimalist 3-layer embodied architecture with zero-LLM direct bus, native LeRobot 0.6.1 passthrough, and 3-waypoint anti-scrape safety spine.",
-        "ALICE SORTING FACTORY HARNESS v1.3.1 · DIAGRAM 01 / THREE-LAYER OVERVIEW" if is_en else "ALICE SORTING FACTORY HARNESS v1.3.1 · 图 ① 三层具身总览",
-        "Three-Layer Embodied Architecture (System 2 / System 1 / System 0)" if is_en else "极简三层具身架构总览（System 2 / System 1 / System 0）",
+        "Alice Sorting Factory v1.4.0 — Three-Layer Embodied Architecture Overview" if is_en else "Alice Sorting Factory v1.4.0 — 三层具身架构总览图",
+        "Three-layer embodied architecture pairing 3D GUI/2D Debug and decoupled Voice+VLM System 2 with native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.",
+        "ALICE SORTING FACTORY v1.4.0 · DIAGRAM 01 / THREE-LAYER OVERVIEW" if is_en else "ALICE SORTING FACTORY v1.4.0 · 图 ① 三层具身总览",
+        "Three-Layer Embodied Architecture (System 2 / System 1 / System 0)" if is_en else "三层具身架构总览（System 2 / System 1 / System 0）",
         "3 Physical Minimal Invariants: Single-Owner SOFollower Handle (0 ms torque drop) · SIGUSR1 Hold-Position E-Stop · Exclusive /dev/shm V4L2 Relay" if is_en else "严守 3 条物理最小不变量：单句柄 0 ms 掉力矩切换 · SIGUSR1 持位急停 · /dev/shm 独占双摄零 EBUSY 中继",
         edges,
     )
@@ -277,21 +277,21 @@ def build_diagram_2(lang: str) -> str:
     {card(794, 56, 298, 66, "S0 · INIT", 84, "Compile Prompt & Live Snapshot" if is_en else "编译极简 Prompt & 实时快照",
           ["Sample 6-DOF + Rest envelope · round=1"] if is_en else ["采样 6 关节+Rest包络 · round=1 · 零隐式预算锁"], "s2", compact=True)}
 
-    {card(190, 208, 780, 118, "S1 · REASON (System-2 VLM / LLM Decision Hub)" if is_en else "S1 · REASON (System 2 VLM / LLM 决策中枢)", 310 if is_en else 286,
+    {card(190, 208, 780, 118, "S1 · REASON (System-2 Decoupled Voice / LLM Decision Hub)" if is_en else "S1 · REASON (System 2 解耦语音 / LLM 决策中枢)", 352 if is_en else 318,
           "Situational Reasoning & Single-Purpose Tool Orchestration (WorldSnapshot Refreshed Each Round)" if is_en else "态势推理与单职责工具编排（每轮头部动态刷新 WorldSnapshot 实况）",
           [
-              "1. Occlusion check: if arm_in_rest_envelope=False may block TOP → call T4 return_arm_to_rest before T2 scan",
-              "2. Native VLA pick: call T3 (30 Hz zero-clip LeRobot, 20 s cap); explicitly call T2 verify or T4 retract if needed",
-              "3. Clean convergence: zero X1-X7 bureaucracy or retry locks; stop emitting tool_calls and report concise facts",
+              "1. Occlusion & freshness check: retract to Rest if blocking TOP; rescan via T2 whenever inventory is stale",
+              "2. Native VLA pick: call T3 (30 Hz zero-clip LeRobot, 20 s cap); inventory marks stale after every attempt",
+              "3. Honest convergence: report real stop_reason & timeouts verbatim; never auto-retry blindly out of Rest",
           ] if is_en else [
-              "① 视觉先判遮挡：若 arm_in_rest_envelope=False 可能挡 TOP → 先调 T4 回 Rest，再显式调 T2 双摄盘点",
-              "② 原生 VLA 抓放：调 T3 跑原生 30Hz 零限幅 LeRobot（默认 20s）；结束后按需显式调 T2 复检或 T4 归位",
-              "③ 简洁收敛退出：移除 X1–X7 官僚状态机与重试硬封顶，确认结果后不再发 tool_call 直接口语汇报",
+              "① 遮挡与新鲜度检查：若机械臂挡住 TOP 先调 T4 归位；凡库存标记 stale 先调 T2 双摄重盘点",
+              "② 原生 VLA 抓放：调 T3 运行原生 30Hz 零限幅 LeRobot（上限 20s）；每次执行后库存自动标 stale",
+              "③ 诚实收敛汇报：如实回报 stop_reason 与超时状态，机械臂未归位超时严禁盲目重抓",
           ], "prompt", hero=True)}
 
     {card(250, 358, 660, 72, "S2 · DISPATCH GATE", 142,
-          "ToolExecutor Non-Blocking Safety Gate (Schema + E-Stop Interlock + Exact call_id Dedup)" if is_en else "ToolExecutor 非阻塞安全闸门（Schema 校验 + E-Stop 互锁 + 精确 call_id 去重）",
-          ["Removed 3s semantic dedup (repeated picks never swallowed) · Leaf-only lock · E-Stop blocks motion"] if is_en else ["已移除 3s 语义去重窗（连续抓同 SKU 不吞单） · 急停锁死拦截运动 · 非阻塞叶锁"], "tool", compact=True)}
+          "ToolExecutor Non-Blocking Safety Gate (Schema + E-Stop + Motion/Timeout Guards)" if is_en else "ToolExecutor 非阻塞安全闸门（Schema 校验 + 急停互锁 + 运动/超时守卫）",
+          ["Exact call_id dedup · Motion scan lock · Post-timeout Rest guard · Unified tool_exec trace"] if is_en else ["精确 call_id 去重 · 运动中拦截扫台 · 超时未归位拦截盲重抓 · 全量写入 tool_exec 追踪"], "tool", compact=True)}
 
     {card(68, 464, 238, 148, "TOOL 1 · POSE" if is_en else "TOOL 1 · 姿态感知", 112 if is_en else 122, "get_arm_pose_status",
           ["Role: Read-only pose check", "Args: {} (<2 ms)", "Exec: Read 6-DOF & Rest", "Obs: in_rest, delta deg"] if is_en else ["职责：只读自检当前姿态", "参数：{ }（无参 · <2 ms）", "执行：读取 6 关节与包络", "观测：in_rest_envelope, 偏差°"], "s2")}
@@ -321,11 +321,11 @@ def build_diagram_2(lang: str) -> str:
     return wrap_svg(
         1160,
         1002,
-        "Alice Sorting Factory Harness v1.3.1 — Minimalist ReAct State Machine & 4 Single-Purpose Tools" if is_en else "Alice Sorting Factory Harness v1.3.1 — 极简 ReAct 闭环状态机与 4 大单职责工具调用图",
-        "Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, and 5 clean exit states.",
-        "ALICE SORTING FACTORY HARNESS v1.3.1 · DIAGRAM 02 / REACT STATE MACHINE & 4 TOOLS" if is_en else "ALICE SORTING FACTORY HARNESS v1.3.1 · 图 ② 独立 ReAct 状态机与 4 工具专图",
-        "Minimalist ReAct Loop & 4 Single-Purpose Registered Tools" if is_en else "极简 ReAct 具身闭环状态机 & 4 大单职责注册工具调用全景图",
-        "Zero hidden checkpoint_vlm callbacks · Zero 3s semantic dedup · Zero X1-X7 exit bureaucracy · Full <35 ms preemption" if is_en else "零隐式 checkpoint_vlm 嵌套 · 零 3s 语义去重吞单 · 零 X1–X7 官僚状态机 · 全向 <35 ms 零掉臂热切换",
+        "Alice Sorting Factory v1.4.0 — Closed-Loop ReAct State Machine & 4 Single-Purpose Tools" if is_en else "Alice Sorting Factory v1.4.0 — 闭环 ReAct 状态机与 4 大单职责工具调用图",
+        "Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, staleness/timeout guards, and 5 clean exit states.",
+        "ALICE SORTING FACTORY v1.4.0 · DIAGRAM 02 / REACT STATE MACHINE & 4 TOOLS" if is_en else "ALICE SORTING FACTORY v1.4.0 · 图 ② 独立 ReAct 状态机与 4 工具专图",
+        "Closed-Loop ReAct State Machine & 4 Single-Purpose Registered Tools" if is_en else "闭环 ReAct 具身状态机 & 4 大单职责注册工具调用全景图",
+        "Single-purpose atomic tools · Post-pick stale rescan · Post-timeout anti-ghost-pick guard · Full <35 ms preemption" if is_en else "单职责原子工具 · 抓后库存标 stale 重扫 · 超时未归位防盲重抓 · 全向 <35 ms 零掉臂热切换",
         body,
     )
 
@@ -376,70 +376,70 @@ def build_diagram_3(lang: str) -> str:
     {edge_pill(841, 844, "<35ms Bidirectional Hot-Switch" if is_en else "双向 <35ms 热切 ↔ System 0 回 Rest", 236, "s0")}
     {edge_pill(445, 1045, "Feedback Loop: System 1/0 Real Joints & Stop Reason → System 2 Next Decision" if is_en else "闭环 Cycle：System 1/0 真实关节与结束原因 → System 2 显式复检或下一轮决策", 548 if is_en else 532, "cycle")}
 
-    {card(60, 50, 298, 90, "1", 26, "Console & Zero-LLM Direct Shell" if is_en else "Chatbot & 零 LLM 直控外壳",
-          ["Direct SKU / Return-Rest / Pause / Scan", "Gate VLM switcher + EN/ZH toggle"] if is_en else ["直抓单品 / ↩回Rest / ⏸暂停 / 扫描", "门禁切 VLM 模型 + 中英双语切换"], "entry")}
+    {card(60, 50, 298, 90, "1", 26, "3D Cyber GUI & 2D Debug Shell" if is_en else "3D 赛博车间 & 2D 调试控制台",
+          ["3D Gate/Workshop + Alice VRM + 3-Screen", "4-tier voice · In-place 🔧 Debug · EN/ZH"] if is_en else ["3D 闸门/车间 + Alice VRM + 三屏台", "四档实时语音 · 原地 🔧 维修切 2D · 双语"], "entry")}
     {card(402, 50, 300, 90, "2", 26, "E-Stop Bypass & Busy Preempt" if is_en else "急停旁路 & 忙碌抢占分流",
-          ["E-Stop <1ms · Busy → cancel_task hold", "No offline regex router (honest missing key)"] if is_en else ["纯急停 <1ms 穿透 · 忙碌先 cancel_task", "已删除离线正则路由器（缺 Key 诚实提示）"], "entry")}
+          ["E-Stop <1ms · Busy → cancel_task hold", "Honest missing-key prompt · Direct bar live"] if is_en else ["纯急停 <1ms 穿透 · 忙碌先 cancel_task", "无 Key 诚实提示（零 LLM 直控始终可用）"], "entry")}
     {card(778, 50, 312, 90, "2A", 32, "Direct REST & SIGUSR1 Fast Bus" if is_en else "零 LLM 直控 & SIGUSR1 快车道",
           ["E-Stop <1ms SIGUSR1 holds live joints", "SKU switch / Retract / Pause <35ms"] if is_en else ["急停 <1ms SIGUSR1 锁死原地", "↩回Rest / ⏸暂停 / 换SKU <35ms 热切"], "s0")}
 
     {card(60, 244, 272, 92, "3A", 32, "WorldSnapshot Live Sampler" if is_en else "WorldSnapshot 实时真机采样",
-          ["lerobot-rollout · live worker_state", "6-DOF joints + Rest env + inventory"] if is_en else ["lerobot-rollout · 实时真机进程态", "6 关节 + Rest 包络 + 双摄库存"], "s2")}
+          ["lerobot-rollout · live worker_state", "6-DOF joints + Rest env + stale flag"] if is_en else ["lerobot-rollout · 实时真机进程态", "6 关节 + Rest 包络 + 库存新鲜度"], "s2")}
     {card(60, 348, 272, 92, "3B", 32, "4 Single-Purpose Tool Schemas" if is_en else "4 大单职责原子工具 Schema",
           ["get_pose / inspect_station", "vla_pick(20s) / return_rest"] if is_en else ["get_pose / inspect_station", "vla_pick(20s) / return_rest"], "s2")}
-    {card(374, 244, 360, 196, "3C · LIVE SYSTEM PROMPT", 168, "Minimal Compiled System Prompt" if is_en else "极简实时 System Prompt",
+    {card(374, 244, 360, 196, "3C · LIVE SYSTEM PROMPT", 168, "Compiled System Prompt" if is_en else "实时编译 System Prompt",
           [
-              "Refreshes 6-DOF & Rest envelope every round",
-              "Single-purpose tools · Zero X1-X7 bloat",
+              "Refreshes 6-DOF, Rest & staleness each round",
+              "Strict closed-loop rules (rescan / honest timeout)",
               "TOP + WRIST only (MAIN strictly excluded)",
-              "Synced EN / ZH prompt compilation",
+              "Synced EN / ZH + natural-sentence ASR prompt",
           ] if is_en else [
-              "每轮重采样 6 关节与 Rest 包络实况",
-              "单职责工具调用 · 零 X1–X7 官僚条款",
+              "每轮重采样 6 关节、Rest 包络与库存状态",
+              "闭环守卫条款（陈旧重扫 / 诚实报超时）",
               "仅 TOP+WRIST 可见（MAIN 严格隔离）",
-              "支持中/英双语即时同步编译",
+              "中英双语同步 + 自然句领域 ASR 提示",
           ], "prompt", hero=True, cta="Inspected Live via /api/harness/inspect" if is_en else "控制台内支持实时弹窗全文查看与复制")}
-    {card(772, 244, 318, 196, "S1", 32, "ReAct S1 · REASON Hub" if is_en else "ReAct S1 · REASON 多轮中枢",
+    {card(772, 244, 318, 196, "S1", 32, "ReAct S1 · Decoupled Voice & LLM" if is_en else "ReAct S1 · 解耦语音与规划中枢",
           [
-              "OpenAI / DeepSeek / Gemini / Ollama",
+              "4-tier Voice/Dialogue (Realtime / Live / Local)",
+              "Independent TOP+WRIST vlm: config",
               "Standard Tool-Calling · <=8 rounds",
-              "Checks Rest occlusion before TOP scan",
-              "Zero retry ceiling / zero fake guardrails",
-              "Live model & effort switch in UI",
+              "Checks Rest occlusion & stale inventory",
+              "Draft-transaction live switch in Settings",
           ] if is_en else [
-              "OpenAI / DeepSeek / Gemini / Ollama",
+              "四档语音/对话（Realtime / Live / 本地）",
+              "完全独立配置的 TOP+WRIST vlm: 通道",
               "标准 Tool-Calling · 上限 8 轮",
-              "拍照前自检 Rest 包络防遮挡镜头",
-              "无隐藏重试锁 / 无伪造用户护栏注入",
-              "支持门禁与主控台一键切换模型",
+              "拍照前自检 Rest 遮挡与库存新鲜度",
+              "设置中心草稿事务实时热切模型",
           ], "llm")}
 
     {card(60, 486, 294, 114, "S4", 32, "S4 Observation & Clean Exit" if is_en else "S4 观测回流 & 自然收敛",
-          ["Appends verbatim role=tool JSON", "Natural exit when no tool_call", "Writes full CoT to DebugTraceLedger"] if is_en else ["原样封装 role=tool 真实物理/视觉结果", "支持自由多轮组合，无 tool_call 即结束", "完整步骤与 CoT 写入 DebugTraceLedger"], "llm")}
-    {card(384, 486, 350, 114, "T2", 32, "T2 Dual-Cam VLM (Explicit Only)" if is_en else "T2 双摄 VLM 盘点（显式单职责）",
-          ["TOP + WRIST only (MAIN never passed)", "Called explicitly by S2 or Direct button", "Counts 3 SKUs, 3 bins, foreign objects"] if is_en else ["仅 TOP+WRIST 机器人视角（严禁 MAIN）", "由 S2 显式调用或直控按钮触发（无嵌套）", "自排除机械臂本体 · 返回绿垫/三仓/异物"], "s2")}
+          ["Appends verbatim role=tool JSON", "Natural exit when no tool_call", "Unified tool_exec in DebugTraceLedger"] if is_en else ["原样封装 role=tool 真实物理/视觉结果", "支持自由多轮组合，无 tool_call 即结束", "全量工具调用写入 DebugTraceLedger"], "llm")}
+    {card(384, 486, 350, 114, "T2", 32, "T2 Dual-Cam VLM (Independent vlm:)" if is_en else "T2 双摄 VLM 盘点（独立 vlm:）",
+          ["TOP high-detail + WRIST (384–1280px)", "Independent provider/model from voice", "Counts 3 SKUs, 3 bins & foreign items"] if is_en else ["TOP 高细节 + WRIST（384–1280px）", "独立于语音/对话厂商与模型自由混搭", "自排除机械臂本体 · 返回绿垫/三仓/异物"], "s2")}
     {card(772, 486, 318, 114, "S2", 32, "S2 ToolExecutor Safety Gate" if is_en else "S2 ToolExecutor 非阻塞闸门",
-          ["Pydantic strict schema · E-Stop gate", "Exact call_id dedup & coalescing", "No 3s semantic dedup swallow"] if is_en else ["Pydantic 强校验 · E-Stop 互锁门禁", "精确 call_id 去重与并发合并", "已删除 3s 语义去重窗（连抓不吞单）"], "tool")}
+          ["Pydantic strict schema · E-Stop gate", "Exact call_id dedup · Motion scan lock", "Post-timeout out-of-Rest retry guard"] if is_en else ["Pydantic 强校验 · E-Stop 互锁门禁", "精确 call_id 去重 · 运动中锁扫台", "超时未归位拦截盲目重抓"], "tool")}
 
     {card(60, 700, 482, 110, "T3", 32, "System 1 · Native 30Hz Zero-Clip Single-Owner Actor" if is_en else "System 1 · 原生 30Hz 零限幅单主控 Actor",
           [
-              "Direct SOFollower.send_action (zero anti_whip clip, full PD pinch)",
+              "Direct SOFollower.send_action (zero slew clipping, full PD pinch)",
               "Native STS3215 gripper HW protection · 4-state single thread (0 races)",
               "_active_op_id generation guard · 256KiB stderr drain · /dev/shm relay",
           ] if is_en else [
-              "直通 SOFollower.send_action（零 anti_whip 限幅，完整夹紧预载）",
+              "直通 SOFollower.send_action（零软件限幅，完整夹紧预载）",
               "依赖原生夹爪硬件保护寄存器 · 4 态单线程 Actor（0 跨线程违例）",
               "_active_op_id 世代守卫防热切竞态 · 持续排空 stderr 防死锁",
           ], "s1")}
-    {card(592, 700, 498, 110, "8A", 32, "PassiveRestWatcher Optional Auto-Finish (Zero False Stops)" if is_en else "PassiveRestWatcher 被动回位早停（零误杀）",
+    {card(592, 700, 498, 110, "8A", 32, "PassiveRestWatcher Optional Auto-Finish" if is_en else "PassiveRestWatcher 被动回位早停",
           [
-              "Deleted grasp-attempt counter & 4s stall abort — never interrupts mid-air",
+              "Never interrupts mid-air with heuristic grasp-attempt or stall aborts",
               "stop_on_rest=true: finishes only after excursion >=20° & Rest settle 0.6s",
-              "20.0s cap (72-demo max 14.07s); set false for fixed-duration rollout",
+              "20.0s native rollout cap; set stop_on_rest=false for fixed-duration run",
           ] if is_en else [
-              "彻底删除抓空计数器与 4s 非 Rest 停滞拦截，永不半空误停",
+              "不引入启发式抓空或半空停滞中断，保持原生 VLA 夹持完整性",
               "stop_on_rest=true：离位 ≥20° 后回 Rest 静止 0.6s 才收尾",
-              "默认超时上限 20.0s（覆盖 72 轨最大 14.07s），可一键固定时长裸跑",
+              "默认超时上限 20.0s；设 stop_on_rest=false 可退化为固定时长裸跑",
           ], "s1")}
 
     {card(60, 906, 482, 106, "8C", 32, "SIGUSR1 Hold-Position E-Stop & Broadcast Torque Release" if is_en else "SIGUSR1 无锁自管道持位急停 & 断连卸力",
@@ -454,28 +454,28 @@ def build_diagram_3(lang: str) -> str:
           ], "s0")}
     {card(592, 906, 498, 106, "T4", 32, "System 0 · 3-Waypoint Anti-Scrape + Shoulder-Settle Barrier" if is_en else "System 0 · 3 路点防刮板 + 肩轴收敛栅栏",
           [
-              "Zero URDF FK: opt. release → pan-locked lift → hover → park",
+              "Deterministic joint-space retract: opt. release → pan-locked lift → park",
               "Closed-loop shoulder barrier at z=+98mm (lag >6° holds shoulder_lag_hold)",
               "1.2°/tick @ 30Hz · <35ms preemption by E-Stop / new VLA task / Pause",
           ] if is_en else [
-              "删除 518 行 URDF 矩阵引擎：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕",
+              "确定性关节空间回位：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕",
               "路点 2 (z=+98mm) 闭环等肩轴物理收敛，滞后 >6° 安全悬停 shoulder_lag_hold",
               "每 tick 1.2° @ 30Hz · <35 ms 随时响应急停/新任务/暂停热切换",
           ], "s0")}
 
     {card(60, 1102, 498, 68, "10", 32, "DebugTraceLedger Redacted Audit Trail (Isolated Test Logs)" if is_en else "DebugTraceLedger 脱敏追踪账本（测试日志隔离）",
-          ["Records tools, E-Stop & CoT · JSONL reload · Auto-redacts keys/paths"] if is_en else ["记录工具链、急停快车道与 CoT · JSONL 回载 · 自动脱敏路径与密钥"], "infra", compact=True)}
+          ["Records voice/text turns, tool_exec & E-Stop · Auto-redacts keys/paths"] if is_en else ["记录语音/文字对话、tool_exec 与急停 · 自动脱敏路径与密钥"], "infra", compact=True)}
     {card(592, 1102, 498, 68, "11", 32, "Isolated API Key Vault (.api.key 0600 + Env)" if is_en else "共享风险隔离 API Key 管理系统（.api.key 0600）",
-          ["Memory-only load · Per-provider proxy cache · Never returned in plaintext"] if is_en else ["只读内存加载 (.api.key 0600) · 代理链路缓存 · 接口永不回传明文"], "infra", compact=True)}
+          ["Memory-only load · Active Voice+VLM key protection · Never echoed"] if is_en else ["只读内存加载 (.api.key 0600) · 保护激活语音/VLM 密钥 · 永不回传明文"], "infra", compact=True)}
   </g>
 """
     return wrap_svg(
         1160,
         1296,
-        "Alice Sorting Factory Harness v1.3.1 — Full 16-Node Engineering Orchestration & Concurrency Safety Graph" if is_en else "Alice Sorting Factory Harness v1.3.1 — 完整 16 节点工程编排与并发安全架构图",
-        "Full 5-lane 16-node engineering graph covering entry routing, System 2 cognitive loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.",
-        "ALICE SORTING FACTORY HARNESS v1.3.1 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH" if is_en else "ALICE SORTING FACTORY HARNESS v1.3.1 · 图 ③ 16 节点完整工程编排图",
-        "Full 16-Node Engineering Orchestration & Concurrency Safety Architecture" if is_en else "完整 16 节点 Harness 工程编排与并发安全架构图",
+        "Alice Sorting Factory v1.4.0 — Full 16-Node Engineering Orchestration & Concurrency Safety Graph" if is_en else "Alice Sorting Factory v1.4.0 — 完整 16 节点工程编排与并发安全架构图",
+        "Full 5-lane 16-node engineering graph covering 3D/2D entry routing, decoupled Voice+VLM System 2 loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.",
+        "ALICE SORTING FACTORY v1.4.0 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH" if is_en else "ALICE SORTING FACTORY v1.4.0 · 图 ③ 16 节点完整工程编排图",
+        "Full 16-Node Engineering Orchestration & Concurrency Safety Architecture" if is_en else "完整 16 节点工程编排与并发安全架构图",
         "Zero software action clipping · Zero EBUSY camera races · Zero cross-thread serial violations · Generation-guarded <35 ms hot-switching" if is_en else "零软件动作限幅 · 零 V4L2 抢占死锁 · 零跨线程串口违例 · 世代守卫全向 <35 ms 热切换",
         body,
     )

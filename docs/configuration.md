@@ -1,0 +1,129 @@
+# Configuration, Hardware Setup & Operation Guide (`v1.4.0`)
+
+[English](configuration.md) · [简体中文](i18n/zh/configuration.md) · [← Back to README](../README.md)
+
+This guide covers full `config/config.yaml` setup, persistent Linux hardware paths, API key isolation, VLA weight caching, and operating the 3D Cyber Factory GUI & 2D Debug Console.
+
+---
+
+## 1. Hardware Paths & SO-101 Calibration (Linux)
+
+Copy the template config (local `config/config.yaml` is gitignored):
+
+```bash
+cp config/config.example.yaml config/config.yaml
+```
+
+Resolve persistent Linux device symlinks so USB re-plugging never shifts serial ports or camera indices:
+
+```bash
+ls -l /dev/serial/by-id/     # Set robot.follower_port
+ls -l /dev/v4l/by-path/      # Set cameras.top / cameras.wrist / cameras.main
+```
+
+Place your calibrated SO-101 follower JSON at the gitignored slot:
+
+```text
+hardware/calibration/follower/so101-follower.json
+```
+
+---
+
+## 2. Full `config/config.yaml` Reference
+
+See [`config/config.example.yaml`](../config/config.example.yaml) for the full commented template. Key sections:
+
+```yaml
+startup:
+  auto_enter_on_pass: false         # Keep false so startup NEVER auto-engages motor torque
+
+ai:
+  provider: "openai"                # Text dialogue & ReAct planner: openai | deepseek | gemini | ollama
+  model: "gpt-6.2-sol"              # Live-switchable in Gate, Settings & Debug Console
+  reasoning_effort: "low"           # none (gpt-5.4) | low | medium | high
+
+vlm:
+  provider: "openai"                # Independent TOP+WRIST vision model (mix freely with any voice/LLM tier)
+  model: "gpt-6.2-astra"            # e.g. gpt-6.2-astra | gpt-6.2-sol | gemini-3.8-flash | qwen3-vl:8b
+  reasoning_effort: "low"
+  max_image_dim: 768                # 384–1280 px (higher resolution improves 3-bin boundary accuracy)
+  detail: "high"                    # low | auto | high (TOP overhead frame detail)
+  timeout_s: 45.0
+
+voice:
+  interaction_mode: "voice"         # voice | text
+  voice_tier: "cloud_realtime"      # cloud_realtime | gemini_live | hybrid_balanced | local_offline
+  realtime_model: "gpt-realtime"    # gpt-realtime | gpt-realtime-mini
+  realtime_voice: "marin"           # marin | shimmer | coral | sage | ballad | alloy | verse | cedar
+  realtime_transport: "auto"        # auto | webrtc | ws_relay
+  gemini_live_model: "gemini-3.8-live"
+  gemini_voice: "Kore"
+  local_tts_engine: "kokoro_v1_1"   # kokoro_v1_1 | matcha
+  kokoro_speaker_id: 57             # 57=zf_099 | 44=zf_077 | 41=zf_074 | 12=zf_018
+  full_duplex: true
+  speak_on_text: false
+  proactive_mode: "gentle"          # off | gentle | lively
+  language: "zh-CN"                 # zh-CN | en-US | auto
+  language_drift_policy: "soft"     # soft | hard
+  realtime_session_warn_usd: 1.0
+  realtime_session_max_usd: 2.5
+
+robot:
+  follower_port: "/dev/serial/by-id/..."
+  max_duration_s: 20.0              # Native VLA rollout timeout cap
+  stop_on_rest: true                # Set false for pure fixed-duration rollout
+```
+
+> [!NOTE]
+> `vlm:` is completely independent from `voice:` and `ai:`. For example, you can run **Gemini 3.8 Live** or **DeepSeek + Local SenseVoice/Kokoro** for voice dialogue while routing `TOP + WRIST` vision inspection to **OpenAI `gpt-6.2-astra`** or local **Ollama `qwen3-vl:8b`**.
+
+---
+
+## 3. API Keys (Strictly Isolated from Git & `config.yaml`)
+
+API keys are never written to `config/config.yaml` and never returned over HTTP. Choose any one method:
+
+- **Web UI (Gate or Top Bar)**: Paste inline on the Cyber Gate or click **🔑 Keys** — writes `0600` files under gitignored `.api.key/` and injects into the running process. Deleting an active Voice or VLM key is guarded by `?protect_active=true`.
+- **Local key files**: Create raw single-line key files at `.api.key/openai.key`, `.api.key/deepseek.key`, or `.api.key/gemini.key`.
+- **Environment variables**: Export `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `GEMINI_API_KEY`.
+- **100% Local Offline**: Start `ollama serve` with pulled models (e.g. `qwen3:4b` for dialogue and `qwen3-vl:8b` for vision) and run `make download-models` if using offline voice.
+
+---
+
+## 4. VLA Weights & Offline Vision Backbone
+
+Policy checkpoints are excluded from Git and verified via [`policies/MANIFEST.json`](../policies/MANIFEST.json):
+
+```bash
+# Option A: Download default SmolVLA checkpoint from Hugging Face & verify SHA-256
+make pull-policy
+
+# Option B: Import from an existing local checkpoint directory
+python3 scripts/pull_policy.py --from-local /path/to/your/smolvla-checkpoint
+
+# Verify local weights integrity without downloading
+python3 scripts/pull_policy.py --verify-only
+```
+
+For 100% offline warm-loading without Hugging Face Hub stalls, pre-populate the SmolVLA vision backbone (`HuggingFaceTB/SmolVLM2-500M-Video-Instruct`) at `policies/base/smolvlm2-500m/`.
+
+---
+
+## 5. Operating the 3D GUI & 2D Debug Console
+
+### 3D Cyber Gate Entrance (`http://127.0.0.1:8178`)
+1. Choose **Voice + Text** or **Text Only** (Text Only skips microphone authorization and local speech model requirements).
+2. Pick your **Voice / Dialogue tier** (`OpenAI Realtime`, `Gemini 3.8 Live`, `DeepSeek + Local Speech`, or `Ollama Offline`).
+3. Independently pick your **TOP + WRIST VLM model** (`vlm:`).
+4. Verify all required dual-lane checks in `POST /api/config/check` return **PASS**, then click to unlock the armored blast gate and connect SO-101.
+
+### 3D Sorting Workshop
+- **Left 3-Screen Control-Room Bay**: Displays live multiplexed `TOP`, `WRIST`, and `MAIN` camera streams (`/ws/cameras?roles=top,wrist,main&fps=12`). Click the monitor rig or top bar **📺 三屏特写** to enter `monitor_inspector` close-up with top floating camera/exit controls.
+- **Voice, SSE Text & Safety Controls**: Full-duplex voice or Push-to-Talk (`PTT`), SSE streaming text input with cancel & tool-progress indicators, Pure Showcase Mode (`H`), 60 s AFK waiting-outside power-saving guard (auto-silenced while the arm is busy), and instant `<1 ms` voice/`Esc` hold-position E-Stop.
+- **Quick Control Drawer (`🎛 车间直控`)**: Zero-LLM direct single-SKU pick, explicit dual-camera scan, pause/hold, Return-to-Rest, and explicit Disconnect (broadcast torque release).
+- **Settings Center (`⚙ 设置`)**: Uses explicit `Cancel` / `Save` draft transactions with dirty-state protection; includes independent Voice & VLM selectors, per-voice audition (`POST /api/voice/test`), Kokoro speed/volume sliders, live mic level meter, backend-authoritative 6-slot active pipeline + GPU VRAM telemetry, and user webcam picker.
+
+### In-Place Maintenance Switch (`🔧 维修`) ↔ 2D Debug Console
+- Click the subtle bottom-left **`🔧 维修`** button from either the Cyber Gate or Sorting Workshop to switch into the 2D Engineering Console **without disconnecting SO-101 or dropping torque**.
+- Both views share the same `station-01` history (including WebRTC voice transcripts and SSE text turns) and `DebugTraceLedger` (`📜 Traces`) plus interactive architecture diagrams (`🗺 Architecture`).
+- Alternatively, launch straight into zero-WebGL 2D Debug mode from the CLI with `make run-debug` (or open `http://127.0.0.1:8178/?mode=debug`).
