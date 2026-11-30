@@ -44,9 +44,11 @@ from app.providers.speech.openai_realtime import (
     REALTIME_WS_CLOSE_TIMEOUT_S,
     REALTIME_WS_PING_INTERVAL_S,
     REALTIME_WS_PING_TIMEOUT_S,
+    detect_voice_hallucination,
     flip_cached_realtime_route,
     resolve_ordered_proxy_candidates,
     set_cached_realtime_route,
+    tag_hydration_message_if_expired,
 )
 
 GEMINI_LIVE_WS_URL = (
@@ -305,6 +307,7 @@ class GeminiLiveRelaySession:
     settings_store: SettingsStore | None = None
     harness: Any | None = None
     debug_tracer: Any | None = None
+    run_recorder: Any | None = None
     session_id: str = "default"
     billing: GeminiLiveBillingTracker = field(init=False)
     resumption_handle: str | None = None
@@ -318,6 +321,8 @@ class GeminiLiveRelaySession:
     )
     _emitted_expression_this_turn: bool = False
     _hydrated_once: bool = False
+    _turn_had_bridge_tool: bool = False
+    _last_verified_completion_monotonic: float = 0.0
 
     def __post_init__(self) -> None:
         self.billing = GeminiLiveBillingTracker(model=self.settings.gemini_live_model)
@@ -371,7 +376,7 @@ class GeminiLiveRelaySession:
         turns: list[dict[str, Any]] = []
         for msg in history:
             role = "model" if msg.get("role") == "assistant" else "user"
-            text = str(msg.get("content") or "").strip()
+            text = tag_hydration_message_if_expired(str(msg.get("role") or ""), str(msg.get("content") or ""))
             if text:
                 turns.append({"role": role, "parts": [{"text": text}]})
         self._hydrated_once = True
@@ -564,12 +569,14 @@ class GeminiLiveRelaySession:
                         session_id=self.session_id,
                         call_id=call_id,
                         source="realtime",
-                        async_dispatch=True,
+                        allowed_scope="voice_front",
                         send_client=send_client,
                     ),
                 )
                 if name == "set_avatar_expression" and exec_res.get("ok"):
                     self._emitted_expression_this_turn = True
+                elif name != "set_avatar_expression":
+                    self._turn_had_bridge_tool = True
                 await send_client(
                     {
                         "type": "relay.tool_result",
@@ -595,6 +602,7 @@ class GeminiLiveRelaySession:
                 self._output_transcript_parts.clear()
                 self._output_tag_parser = StreamingExpressionTagParser()
                 self._emitted_expression_this_turn = False
+                self._turn_had_bridge_tool = False
                 await send_client({"type": "gemini.interrupted"})
 
             in_tr = content.get("inputTranscription")
@@ -713,6 +721,32 @@ class GeminiLiveRelaySession:
                             event_type="message",
                             text=alice_text,
                         )
+                    if self.run_recorder is not None:
+                        self.run_recorder.record_voice_event(
+                            event_type="assistant_transcript",
+                            provider="gemini_live",
+                            role="assistant",
+                            text=alice_text,
+                            payload={"had_bridge_tool": self._turn_had_bridge_tool},
+                        )
+                    within_verified = (time.monotonic() - self._last_verified_completion_monotonic) < 12.0
+                    if not within_verified and not self._turn_had_bridge_tool:
+                        matched = detect_voice_hallucination(alice_text)
+                        if matched is not None:
+                            guard_payload = {
+                                "provider": "gemini_live",
+                                "matched_phrase": matched,
+                                "text": alice_text,
+                                "session_id": self.session_id,
+                            }
+                            if self.run_recorder is not None:
+                                self.run_recorder.record_event(
+                                    category="guard",
+                                    event_type="hallucination_guard",
+                                    summary=f"Ungrounded Gemini Live claim flagged: {matched}",
+                                    payload=guard_payload,
+                                )
+                            await send_client({"type": "relay.hallucination_guard", **guard_payload})
                     if self.debug_tracer is not None:
                         self.debug_tracer.record(
                             kind="ws_event",
@@ -735,6 +769,7 @@ class GeminiLiveRelaySession:
                         if insp.drifted:
                             self.reconnect_requested_reason = "language_drift"
                 self._emitted_expression_this_turn = False
+                self._turn_had_bridge_tool = False
                 await send_client(
                     {
                         "type": "gemini.turn_complete",
@@ -778,6 +813,7 @@ async def run_gemini_live_relay_websocket(websocket: WebSocket) -> None:
 
     harness = getattr(websocket.app.state, "harness", None)
     debug_tracer = getattr(websocket.app.state, "debug_tracer", None)
+    run_recorder = getattr(websocket.app.state, "run_recorder", None)
     session = GeminiLiveRelaySession(
         settings=settings,
         robot_worker=robot_worker,
@@ -786,6 +822,7 @@ async def run_gemini_live_relay_websocket(websocket: WebSocket) -> None:
         settings_store=store,
         harness=harness,
         debug_tracer=debug_tracer,
+        run_recorder=run_recorder,
         session_id=session_id,
     )
 
@@ -874,6 +911,33 @@ async def run_gemini_live_relay_websocket(websocket: WebSocket) -> None:
                     await asyncio.Future()
                 while True:
                     ev = await state_queue.get()
+                    if ev.get("type") == "station_agent_completed" and (
+                        not ev.get("session_id") or ev.get("session_id") == session_id
+                    ):
+                        reply_txt = str(ev.get("reply") or "").strip()
+                        if reply_txt and not session.budget_exceeded:
+                            session._last_verified_completion_monotonic = time.monotonic()
+                            with contextlib.suppress(Exception):
+                                await send_upstream(
+                                    {
+                                        "clientContent": {
+                                            "turns": [
+                                                {
+                                                    "role": "user",
+                                                    "parts": [
+                                                        {
+                                                            "text": (
+                                                                f"【后端 VLM 核验结果，请严格据此口头向操作员简洁汇报，不要增删内容】{reply_txt}"
+                                                            )
+                                                        }
+                                                    ],
+                                                }
+                                            ],
+                                            "turnComplete": True,
+                                        }
+                                    }
+                                )
+                        continue
                     if ev.get("type") == "harness.session_update":
                         session.reconnect_requested_reason = "harness_update"
                         await send_client(

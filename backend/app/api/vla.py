@@ -106,10 +106,14 @@ async def post_vla_disconnect(request: Request) -> dict[str, Any]:
 async def post_auto_sort(
     request: Request, payload: AutoSortRequest | None = None
 ) -> dict[str, Any]:
-    """Bridge 3D stage auto-sort button into the System-2 conversation agent."""
-    hub: UnifiedConversationHub = request.app.state.conversation_hub
+    """Bridge 3D stage auto-sort button into the unified System-2 VLM ReAct orchestrator."""
     sid = payload.session_id if payload else "default"
-    return await hub.run_turn(sid, "请先用双摄扫描工作台绿垫，再把桌上的目标零食逐个分拣归入对应分拣盒。", source="ui_auto_sort")
+    bridge = getattr(request.app.state, "station_bridge", None)
+    goal = "请先用双摄扫描工作台绿垫，再把桌上的目标物料逐件分拣归入对应分拣仓。"
+    if bridge is not None:
+        return await bridge.dispatch_task(session_id=sid, goal=goal, source="ui_auto_sort")
+    hub: UnifiedConversationHub = request.app.state.conversation_hub
+    return await hub.run_turn(sid, goal, source="ui_auto_sort")
 
 
 @router.post("/api/vla/sort")
@@ -118,19 +122,22 @@ async def post_specific_sort(payload: SpecificSortRequest, request: Request) -> 
     """Direct deterministic single-SKU VLA rollout (zero LLM; preempts any active chat/VLA/retract)."""
     executor: ToolExecutor = request.app.state.tool_executor
     hub: UnifiedConversationHub = request.app.state.conversation_hub
+    profile = getattr(request.app.state, "station_profile", None)
     if payload.items is not None:
         items = [i.model_dump(mode="json") for i in payload.items]
     else:
-        items = parse_sort_requests_from_text(payload.text or "")
+        items = parse_sort_requests_from_text(payload.text or "", profile=profile)
     if not items:
-        return {"ok": False, "reason": "未能识别需要分拣的目标物料（可选：夏威夷果仁酥、南瓜仁酥、小麻花）。"}
+        return {"ok": False, "reason": "未能识别需要分拣的目标物料。"}
     hub.cancel_all_turns()
     sku_id = items[0]["sku_id"]
-    entry = DEFAULT_SKU_REGISTRY[sku_id]
-    args: dict[str, Any] = {"sku_id": sku_id, "reason": f"ui_direct_sort:{entry.short_name_zh}"}
+    sku_map = profile.sku_map if profile is not None else DEFAULT_SKU_REGISTRY
+    entry = sku_map.get(sku_id) or DEFAULT_SKU_REGISTRY.get(sku_id)
+    short_name = entry.short_name_zh if entry is not None else sku_id
+    args: dict[str, Any] = {"sku_id": sku_id, "reason": f"ui_direct_sort:{short_name}"}
     if payload.max_duration_s is not None:
         args["max_duration_s"] = payload.max_duration_s
-    ctx = ToolExecutionContext(session_id=payload.session_id or "default", source="ui_sort")
+    ctx = ToolExecutionContext(session_id=payload.session_id or "default", source="ui_sort", allowed_scope="react")
     return await executor.execute("execute_vla_pick_and_place", args, ctx)
 
 

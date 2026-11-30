@@ -33,7 +33,7 @@ def test_health_zero_mock_defaults_and_opening_greeting(client: TestClient) -> N
     assert r.status_code == 200
     body = r.json()
     assert body["app"] == "alice-sorting-factory"
-    assert body["version"] == "1.4.0"
+    assert body["version"] == "1.4.1"
     assert body["worker_state"] == "disconnected"
     assert any(p["id"] == "smolvla-sort-en3-72ep-v1" and p["weights_present"] for p in body["policies"])
 
@@ -446,8 +446,9 @@ def test_harness_inspect_cot_trace_and_secret_redaction(
     with TestClient(app) as tc:
         insp = tc.get("/api/harness/inspect").json()
         assert insp["ok"] is True
-        assert insp["active_api"]["model"] == "gpt-6.2-sol"
-        assert insp["safety_contracts"]["version"] == "1.4.0"
+        assert insp["active_api"]["model"] == "gpt-6.2-astra"
+        assert insp["active_api"]["role"] == "system2_vlm_react_orchestrator"
+        assert insp["safety_contracts"]["version"] == "1.4.1"
         assert insp["safety_contracts"]["max_duration_s"] == 20.0
         assert insp["safety_contracts"]["stop_on_rest"] is True
         assert "exit_conditions" not in insp["safety_contracts"]["react_engine"]
@@ -459,8 +460,22 @@ def test_harness_inspect_cot_trace_and_secret_redaction(
             "return_arm_to_rest",
             "set_avatar_expression",
         ]
+        voice_tool_names = [t["name"] for t in insp["voice_frontend_tools"]]
+        assert voice_tool_names == [
+            "dispatch_station_task",
+            "cancel_station_task",
+            "get_station_status",
+            "set_avatar_expression",
+        ]
 
-        tc.put("/api/settings", json={"voice_tier": "hybrid_balanced", "hybrid_llm_model": "deepseek-v4-pro"})
+        tc.put(
+            "/api/settings",
+            json={
+                "voice_tier": "hybrid_balanced",
+                "hybrid_llm_model": "deepseek-v4-pro",
+                "vlm": {"backend": "deepseek", "deepseek_model": "deepseek-v4-pro"},
+            },
+        )
         resp = tc.post("/api/chat/stream", json={"text": "现在状态怎么样", "session_id": "cot_1"})
         events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
         assert any(e["type"] == "reasoning_delta" and "绿垫" in e["delta"] for e in events)
@@ -1772,7 +1787,7 @@ def test_dual_boot_mode_html_injection_and_health(tmp_path: Path, monkeypatch: p
             assert root_resp.headers.get("cache-control") == "no-store"
 
             health = tc.get("/api/health").json()
-            assert health["version"] == "1.4.0"
+            assert health["version"] == "1.4.1"
             assert health["default_ui_mode"] == mode
 
 
@@ -2258,46 +2273,164 @@ cameras:
         assert r3["failed_items"] == []
 
 
-def test_realtime_async_dispatch_returns_immediately_for_concurrent_voice(
+def test_dragon_redline_voice_front_end_blocked_and_delegates_to_vlm_react(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify POST /api/tools/execute with async_dispatch=True starts VLA pick and returns <0.25s while arm moves."""
+    """Dragon-Level Regression Guard (INC-20261130-ALICE-REALTIME-HIJACK-VLM-REACT):
+    1. Voice front-ends MUST NEVER directly execute physical/VLM tools (blocked by ToolExecutor scope firewall).
+    2. `dispatch_station_task` returns `accepted` in <0.25s while backend VLM `UnifiedConversationHub` autonomously
+       executes a multi-step ReAct loop (`inspect -> pick -> inspect`) and broadcasts `station_agent_completed`.
+    """
     monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
-    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-unit-test-token-value")
+    for var in ("ALICE_KEY_DIR", "ALICE_S00_KEY_DIR", "DEEPSEEK_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    vlm_scans = {"n": 0}
+    react_rounds = {"n": 0}
+
+    class _FakeSSEResp:
+        def __init__(self, lines: list[str]) -> None:
+            self.status_code = 200
+            self._lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def aiter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+        async def aread(self) -> bytes:
+            return b""
+
+    class _FakeVlmResp:
+        status_code = 200
+        text = "ok"
+
+        def json(self) -> dict:
+            vlm_scans["n"] += 1
+            first = vlm_scans["n"] == 1
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "guoren": 0,
+                                    "nangua": 0,
+                                    "mahua": 1 if first else 0,
+                                    "bin_left": 0,
+                                    "bin_middle": 0,
+                                    "bin_right": 0 if first else 1,
+                                    "unknown_objects": [],
+                                    "confidence": 0.99,
+                                    "notes": "1 mahua on mat" if first else "mat empty",
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+
+    class _VlmBridgeClient:
+        supports_streaming = True
+        force_chat_completions = True
+
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, headers=None, json=None):
+            return _FakeVlmResp()
+
+        def stream(self, method: str, url: str, headers=None, **kwargs):
+            react_rounds["n"] += 1
+            r = react_rounds["n"]
+            req_json = kwargs.get("json") or {}
+            # Must use the configured VLM model (`gpt-6.2-astra`), never gpt-realtime
+            assert req_json.get("model") == "gpt-6.2-astra"
+            if r == 1:
+                c = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "vb1", "function": {"name": "inspect_sorting_station", "arguments": '{"reason":"scan_before_sort"}'}}]}}]}
+                return _FakeSSEResp([f"data: {json.dumps(c)}", "data: [DONE]"])
+            if r == 2:
+                c = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "vb2", "function": {"name": "execute_vla_pick_and_place", "arguments": '{"sku_id":"mahua","max_duration_s":5.0}'}}]}}]}
+                return _FakeSSEResp([f"data: {json.dumps(c)}", "data: [DONE]"])
+            if r == 3:
+                c = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "vb3", "function": {"name": "inspect_sorting_station", "arguments": '{"reason":"verify_empty"}'}}]}}]}
+                return _FakeSSEResp([f"data: {json.dumps(c)}", "data: [DONE]"])
+            c = {"choices": [{"delta": {"content": "VLM 复检确认小麻花已顺利归入 3 号右仓，绿垫已清空。"}}]}
+            return _FakeSSEResp([f"data: {json.dumps(c, ensure_ascii=False)}", "data: [DONE]"])
+
+    app = create_app(
+        settings_path=tmp_path / "settings.local.json",
+        http_client_factory=_VlmBridgeClient,
+        serve_frontend=False,
+    )
     with TestClient(app) as tc:
-        conn = tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.9}).json()
+        # 1. Verify ToolExecutor.realtime_tools() exposes ONLY voice_front bridge tools
+        rt_names = [t["name"] for t in app.state.tool_executor.realtime_tools()]
+        assert rt_names == ["dispatch_station_task", "cancel_station_task", "get_station_status", "set_avatar_expression"]
+
+        conn = tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.4}).json()
         assert conn["ok"] is True
 
+        # 2. Kernel firewall: Voice Front-End attempting direct pick or inspect MUST be blocked!
+        for forbidden_tool, args in (
+            ("execute_vla_pick_and_place", {"sku_id": "mahua"}),
+            ("inspect_sorting_station", {}),
+            ("return_arm_to_rest", {}),
+            ("get_arm_pose_status", {}),
+        ):
+            blocked = tc.post(
+                "/api/tools/execute",
+                json={
+                    "session_id": "station-01",
+                    "name": forbidden_tool,
+                    "arguments": args,
+                    "source": "openai_webrtc",
+                },
+            ).json()
+            assert blocked["ok"] is False
+            assert blocked["result"]["reason"] == "tool_scope_forbidden"
+
+        # 3. Delegate goal via thin bridge tool `dispatch_station_task` -> returns accepted <0.25s while VLM loops!
         t0 = time.monotonic()
         resp = tc.post(
             "/api/tools/execute",
             json={
                 "session_id": "station-01",
-                "call_id": "call_async_1",
-                "name": "execute_vla_pick_and_place",
-                "arguments": {"sku_id": "mahua", "max_duration_s": 5.0},
-                "async_dispatch": True,
+                "call_id": "call_bridge_1",
+                "name": "dispatch_station_task",
+                "arguments": {"goal": "请把绿垫上的零食全部分拣完"},
+                "source": "openai_webrtc",
             },
         )
         elapsed_s = time.monotonic() - t0
-        assert resp.status_code == 200, resp.text
+        assert resp.status_code == 200
         data = resp.json()
         assert data["ok"] is True
-        assert data["result"]["status"] == "dispatched_running"
-        assert data["result"]["started"] is True
-        assert data["result"]["sku_id"] == "mahua"
-        # Must return immediately (well before the 0.9s sim rollout finishes!) so Alice can speak concurrently
-        assert elapsed_s < 0.45, f"async_dispatch blocked for {elapsed_s:.2f}s"
+        assert data["result"]["status"] == "accepted"
+        assert data["result"]["orchestrator_vlm"] == "openai:gpt-6.2-astra"
+        assert elapsed_s < 0.35
 
-        # Wait briefly for background rollout to complete cleanly and verify completion in status
-        deadline = time.monotonic() + 4.0
+        # Wait for backend VLM multi-step loop (inspect -> pick -> inspect -> reply) to finish
+        deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
-            st = tc.get("/api/vla/status").json()
-            if any(q.get("sku_id") == "mahua" and q.get("status") == "completed" for q in st.get("queue", [])):
+            if vlm_scans["n"] >= 2 and not app.state.station_bridge.is_busy("station-01"):
                 break
-            time.sleep(0.1)
-        st = tc.get("/api/vla/status").json()
-        assert any(q.get("sku_id") == "mahua" and q.get("status") == "completed" for q in st.get("queue", []))
+            time.sleep(0.08)
+        assert vlm_scans["n"] == 2
+        assert react_rounds["n"] == 4
+        assert tc.get("/api/vla/status").json()["inventory"]["bin_right"] == 1
         tc.post("/api/vla/disconnect", json={"reason": "cleanup"})
 
 
@@ -2473,6 +2606,27 @@ def test_inventory_staleness_motion_guard_voice_tool_trace_and_harness_inspect(
         assert tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.4}).json()["ok"] is True
         assert tc.get("/api/vla/status").json()["inventory"]["verification_state"] == "stale"
 
+        # 1b. General epistemic precondition: stale unscanned inventory MUST reject agent pick!
+        stale_r = tc.post(
+            "/api/tools/execute",
+            json={"session_id": "station-01", "name": "execute_vla_pick_and_place", "arguments": {"sku_id": "nangua"}},
+        ).json()
+        assert stale_r["ok"] is False
+        assert stale_r["result"]["reason"] == "precondition_stale_inventory"
+
+        # 1c. General epistemic precondition: verified EMPTY mat (count==0) MUST reject empty pick!
+        asyncio.run(
+            app.state.robot_worker.set_inventory(
+                StationInventorySnapshot(guoren=0, nangua=0, mahua=0, source="vlm", verification_state="verified", confidence=0.98)
+            )
+        )
+        empty_r = tc.post(
+            "/api/tools/execute",
+            json={"session_id": "station-01", "name": "execute_vla_pick_and_place", "arguments": {"sku_id": "guoren"}},
+        ).json()
+        assert empty_r["ok"] is False
+        assert empty_r["result"]["reason"] == "precondition_target_absent"
+
         # 2. Seed verified inventory -> execute a pick -> inventory MUST become stale automatically after pick!
         asyncio.run(
             app.state.robot_worker.set_inventory(
@@ -2524,7 +2678,7 @@ def test_inventory_staleness_motion_guard_voice_tool_trace_and_harness_inspect(
             json={"session_id": "station-01", "name": "execute_vla_pick_and_place", "arguments": {"sku_id": "nangua"}},
         ).json()
         assert guard_r["ok"] is False
-        assert guard_r["result"]["reason"] == "arm_out_of_rest_after_timeout"
+        assert guard_r["result"]["reason"] == "precondition_arm_out_of_rest"
 
         # 6. Harness turn inspection & session instructions endpoints
         insp_r = tc.post(
@@ -2580,6 +2734,165 @@ def test_inventory_staleness_motion_guard_voice_tool_trace_and_harness_inspect(
         assert vt_r.json()["ok"] is True
 
         tc.post("/api/vla/disconnect", json={"reason": "test_cleanup"})
+
+
+def test_run_recorder_complete_logs_manual_video_toggle_and_video_only_rolling_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify:
+    1. Structured logs, VLM exact input JPEGs, audio tracks, subtitles.srt, and report.md are ALWAYS complete even when video_enabled=False.
+    2. Manual video toggle records MP4s + frame_index.jsonl without touching real V4L2.
+    3. Video rolling retention (`video_max_runs=1`) prunes ONLY oldest run's `video/*.mp4`, preserving ALL structured logs & VLM frames!
+    """
+    import base64
+    import io
+    import numpy as np
+    from PIL import Image
+
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-unit-test-token-value")
+
+    buf = io.BytesIO()
+    Image.new("RGB", (160, 120), color=(30, 140, 80)).save(buf, format="JPEG")
+    sample_jpg = buf.getvalue()
+    sample_bgr = np.full((120, 160, 3), (80, 140, 30), dtype=np.uint8)
+
+    class _FakeVlmOnly:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, headers=None, json=None):
+            class _R:
+                status_code = 200
+                text = "ok"
+
+                def json(self_inner):
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "guoren": 0,
+                                            "nangua": 0,
+                                            "mahua": 0,
+                                            "bin_left": 1,
+                                            "bin_middle": 1,
+                                            "bin_right": 1,
+                                            "unknown_objects": [],
+                                            "confidence": 0.99,
+                                            "notes": "empty mat verified",
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    }
+
+            return _R()
+
+    app = create_app(
+        settings_path=tmp_path / "settings.local.json",
+        runs_dir=tmp_path / "runs",
+        http_client_factory=_FakeVlmOnly,
+        serve_frontend=False,
+    )
+    app.state.camera_hub.register_bypass_provider("top", lambda: sample_bgr, already_oriented=True)
+    app.state.camera_hub.register_bypass_provider("wrist", lambda: sample_bgr, already_oriented=True)
+
+    with TestClient(app) as tc:
+        put_r = tc.put(
+            "/api/settings",
+            json={"recording": {"video_enabled": False, "render_composite": False, "video_max_runs": 1, "video_max_total_gb": 5.0}},
+        )
+        assert put_r.status_code == 200
+        assert put_r.json()["settings"]["recording"]["video_enabled"] is False
+
+        assert tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.3}).json()["ok"] is True
+        cur = tc.get("/api/runs/current").json()
+        assert cur["active"] is True and cur["video_active"] is False
+        run1_id = cur["run_id"]
+
+        tc.post("/api/vlm/inspect", json={"image_b64": base64.b64encode(sample_jpg).decode("ascii")})
+        tc.post(
+            f"/api/runs/{run1_id}/events",
+            json={"category": "voice", "event_type": "user_send_text", "role": "user", "provider": "openai_webrtc", "text": "扫描工作台"},
+        )
+        tc.post(
+            f"/api/runs/{run1_id}/media/audio",
+            json={"track": "user_mic", "audio_b64": base64.b64encode(b"WEBM_FAKE_BYTES").decode("ascii"), "mime_type": "audio/webm", "start_rel_ms": 120},
+        )
+        tc.post("/api/vla/disconnect", json={"reason": "end_run1"})
+
+        detail1 = tc.get(f"/api/runs/{run1_id}").json()
+        assert detail1["ok"] is True
+        assert detail1["manifest"]["files"]["video_files"] == []
+        assert len(detail1["manifest"]["files"]["vlm_frames"]) >= 1
+        assert len(detail1["vlm_inspections"]) == 1
+        assert len(detail1["voice_transcripts"]) >= 1
+        assert detail1["manifest"]["files"]["subtitles"] == "video/subtitles.srt"
+        assert detail1["manifest"]["files"]["report"] == "report.md"
+        frame_rel = detail1["manifest"]["files"]["vlm_frames"][0]
+        img_resp = tc.get(f"/api/runs/{run1_id}/files/{frame_rel}")
+        assert img_resp.status_code == 200 and len(img_resp.content) > 100
+
+        # Run 2 & Run 3 with video enabled via mocked top/wrist -> video_max_runs=1 prunes Run 2 MP4 ONLY, keeping Run 2 logs intact!
+        # Re-register bypass providers because Run 1's /api/vla/disconnect cleanly cleared them.
+        app.state.camera_hub.register_bypass_provider("top", lambda: sample_bgr, already_oriented=True)
+        app.state.camera_hub.register_bypass_provider("wrist", lambda: sample_bgr, already_oriented=True)
+        rec = app.state.run_recorder
+        app.state.settings_store.update({"cameras": {"main": None}, "recording": {"video_enabled": True, "render_composite": True, "video_fps": 10, "video_max_runs": 1}})
+        r2_status = rec.start_run(trigger="hardware_connect", start_video=False)
+        run2_id = r2_status["run_id"]
+        assert tc.get("/api/runs/current").json()["video_active"] is False
+        # Verify manual mid-run video ON toggle via HTTP API
+        tog_on = tc.post("/api/runs/current/video", json={"enabled": True}).json()
+        assert tog_on["ok"] is True and tog_on["video_active"] is True
+        rec.record_voice_event(event_type="user_transcript", provider="openai_webrtc", role="user", text="第二场录像测试")
+        time.sleep(0.45)
+        rec.stop_run(reason="end_run2", wait_composite=True)
+
+        d2_before = tc.get(f"/api/runs/{run2_id}").json()
+        assert len(d2_before["manifest"]["files"]["video_files"]) >= 1
+        assert "video/composite_sync.mp4" in d2_before["manifest"]["files"]["video_files"]
+
+        r3_status = rec.start_run(trigger="hardware_connect", start_video=True)
+        run3_id = r3_status["run_id"]
+        time.sleep(0.45)
+        rec.stop_run(reason="end_run3", wait_composite=True)
+
+        d3 = tc.get(f"/api/runs/{run3_id}").json()
+        d2_after = tc.get(f"/api/runs/{run2_id}").json()
+        assert len(d3["manifest"]["files"]["video_files"]) >= 1
+        assert d2_after["manifest"]["files"]["video_files"] == []
+        assert d2_after["manifest"].get("video_pruned_at") is not None
+        assert len(d2_after["voice_transcripts"]) >= 1
+        assert d2_after["manifest"]["files"]["report"] == "report.md"
+
+
+def test_voice_hallucination_guard_and_expired_hydration_tagging() -> None:
+    from app.providers.speech.openai_realtime import (
+        detect_voice_hallucination,
+        tag_hydration_message_if_expired,
+    )
+
+    hit = detect_voice_hallucination("我看到绿垫上有一包夏威夷果仁酥和两包小麻花，现在我先从夏威夷果仁酥开始，准备分拣到左仓。")
+    assert hit is not None
+    assert detect_voice_hallucination("好的，现在开始双摄扫描，请稍等。") is not None
+    assert detect_voice_hallucination("刚才的抓取已经顺利完成，南瓜仁酥已放入2号中仓。") is not None
+    assert detect_voice_hallucination("好的，我已经交给后台视觉和分拣系统去扫描工作台啦，请稍等。") is None
+    assert detect_voice_hallucination("你好！欢迎来到 01 号赛博分拣工厂！") is None
+
+    tagged = tag_hydration_message_if_expired("assistant", "我看到绿垫上有一包南瓜仁酥。")
+    assert tagged.startswith("[HISTORICAL_EXPIRED_CONTEXT")
+    plain = tag_hydration_message_if_expired("assistant", "你好呀，今天心情不错！")
+    assert not plain.startswith("[HISTORICAL_EXPIRED_CONTEXT")
 
 
 

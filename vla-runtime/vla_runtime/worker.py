@@ -50,7 +50,7 @@ _stdout_lock = threading.Lock()
 
 
 def load_profile_protocol(profile_path: Path | None) -> tuple[str, tuple[str, ...]]:
-    """Load `(protocol_id, allowed_tasks)` from the shared station profile JSON."""
+    """Load `(protocol_id, allowed_tasks)` dynamically from any shared station profile JSON."""
     if profile_path is None or not profile_path.is_file():
         return "dual-snack-sorting-sort-v1", DEFAULT_CANONICAL_SORT_TASKS
     try:
@@ -59,11 +59,11 @@ def load_profile_protocol(profile_path: Path | None) -> tuple[str, tuple[str, ..
         ct = raw.get("canonical_tasks")
         if isinstance(ct, dict) and ct:
             tasks = tuple(
-                str(ct[k]["instruction"]).strip()
-                for k in ("guoren", "nangua", "mahua")
-                if isinstance(ct.get(k), dict) and ct[k].get("instruction")
+                str(entry["instruction"]).strip()
+                for entry in ct.values()
+                if isinstance(entry, dict) and str(entry.get("instruction") or "").strip()
             )
-            if len(tasks) == 3:
+            if tasks:
                 return proto, tasks
     except Exception:
         pass

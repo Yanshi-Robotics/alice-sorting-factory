@@ -1653,13 +1653,13 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
             onClick={() => setActiveTab('cockpit')}
             title={
               isEn
-                ? 'Back to Hardware Cockpit (Alice Sorting Factory Harness v1.4.0)'
-                : '返回真机主控台 (Alice Sorting Factory Harness v1.4.0)'
+                ? 'Back to Hardware Cockpit (Alice Sorting Factory Harness v1.4.1)'
+                : '返回真机主控台 (Alice Sorting Factory Harness v1.4.1)'
             }
           >
             <span className="eng-brand-dot" />
             <span>Alice Sorting Factory Harness</span>
-            <span className="eng-version-chip">v1.4.0</span>
+            <span className="eng-version-chip">v1.4.1</span>
           </button>
 
           <nav className="eng-tabs" role="tablist" aria-label={isEn ? 'Console navigation' : '调试台主导航'}>
@@ -2592,8 +2592,8 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
               <div className="eng-node-modal-title-wrap">
                 <span className="eng-node-layer-pill layer-tool">
                   {isEn
-                    ? `CONFIG GATE · Startup Connectivity Check (v1.4.0 · ${configFileLabel})`
-                    : `CONFIG GATE · 参数配置连通性门禁 (v1.4.0 · ${configFileLabel})`}
+                    ? `CONFIG GATE · Startup Connectivity Check (v1.4.1 · ${configFileLabel})`
+                    : `CONFIG GATE · 参数配置连通性门禁 (v1.4.1 · ${configFileLabel})`}
                 </span>
                 <h3>
                   {isEn

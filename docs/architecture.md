@@ -1,4 +1,4 @@
-# Architecture & Safety Design (`v1.4.0`)
+# Architecture & Safety Design (`v1.4.1`)
 
 [English](architecture.md) · [简体中文](i18n/zh/architecture.md) · [← Back to README](../README.md)
 
@@ -21,11 +21,11 @@ Running a bare `lerobot-record` loop executes only one fixed prompt and drops mo
 ## 1. Three-Layer Embodied Architecture Overview
 
 <div align="center">
-  <img src="../assets/readme/diagrams/en/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.0 — Three-Layer Embodied Architecture Overview" width="960">
+  <img src="../assets/readme/diagrams/en/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.1 — Three-Layer Embodied Architecture Overview" width="960">
 </div>
 
 - **Entry Layer (3D Cyber GUI & 2D Debug Console)**: Shares one FastAPI gateway, one `station-01` session ledger, and one live hardware lease. Switching between the 3D Workshop and 2D Debug Console via the bottom-left **🔧 维修** button never disconnects SO-101.
-- **System 2 (`core-harness/` + `backend/`)**: Decouples **Voice / Dialogue orchestration** (4 selectable tiers) from **TOP + WRIST Vision understanding (`vlm:`)**. Both WebRTC/WS voice sessions and SSE text sessions execute through the same `ToolExecutor` and write `tool_exec` entries to `DebugTraceLedger`.
+- **System 2 (`core-harness/` + `backend/`)**: Backend `vlm:` (`UnifiedConversationHub` + `StationAgentBridge`) is the **sole** owner of `TOP + WRIST` visual inspection and multi-step ReAct planning. End-to-end audio front-ends (`gpt-realtime`, `gemini-3.8-live`) are strictly confined to `allowed_scope="voice_front"` (`dispatch_station_task`, `cancel_station_task`, `get_station_status`, plus silent `set_avatar_expression`) and never receive physical robot or VLM tools. Every run archives correlated structured logs and VLM frames via `RunRecorder`.
 - **System 1 (`vla-runtime/`)**: Self-contained isolated `.venv` running 30 Hz native LeRobot `0.6.1` inference (`SmolVLA` default; `π₀.₅` and `GR00T N1.7` slots reserved) with optional `PassiveRestWatcher` (`stop_on_rest: true`).
 - **System 0 (`vla-runtime/`)**: Deterministic 3-waypoint anti-scrape Return-to-Rest with a closed-loop shoulder-settle barrier (`z = +98 mm`, lag `> 6°` holds cleanly as `shoulder_lag_hold`) and `<1 ms` `SIGUSR1` hold-position E-Stop.
 
@@ -36,14 +36,14 @@ Running a bare `lerobot-record` loop executes only one fixed prompt and drops mo
 Each registered System-2 tool performs **one single-purpose job**, with explicit state guards preventing stale perception or blind retries:
 
 <div align="center">
-  <img src="../assets/readme/diagrams/en/02-react-state-machine.svg" alt="Alice Sorting Factory v1.4.0 — Closed-Loop ReAct State Machine and 4 Atomic Tools" width="960">
+  <img src="../assets/readme/diagrams/en/02-react-state-machine.svg" alt="Alice Sorting Factory v1.4.1 — Closed-Loop ReAct State Machine and 4 Atomic Tools" width="960">
 </div>
 
 | Tool | Purpose | Safety & Freshness Guards |
 |---|---|---|
 | `get_arm_pose_status` | Read-only 6-DOF joint & Rest-envelope check (`<2 ms`) | Always safe while connected; tells System 2 whether the arm may occlude `TOP`. |
 | `inspect_sorting_station` | Explicit `TOP` + `WRIST` VLM inventory scan (green mat SKUs, 3 bins, foreign objects) | Blocked while arm is actively moving (`arm_in_motion`); uses independent `vlm:` provider/model (`TOP: high`, `384–1280 px`). |
-| `execute_vla_pick_and_place` | One native 30 Hz VLA rollout for a single whitelisted SKU (`20.0 s` cap) | Marks inventory `stale` on every completion or failure; blocks blind retries out of Rest after a timeout (`arm_out_of_rest_after_timeout`) until explicit Return-to-Rest or fresh scan. |
+| `execute_vla_pick_and_place` | One native 30 Hz VLA rollout for a single whitelisted SKU (`20.0 s` cap) | Enforces `precondition_stale_inventory`, `precondition_target_absent`, and `precondition_arm_out_of_rest`; marks inventory `stale` after every completion or failure. |
 | `return_arm_to_rest` | Preempts active motion (`<35 ms`) and runs 3-waypoint anti-scrape retract to Rest | Clears post-timeout out-of-Rest lockout upon reaching Rest; honors E-Stop lock. |
 
 ---
@@ -51,7 +51,7 @@ Each registered System-2 tool performs **one single-purpose job**, with explicit
 ## 3. Full 16-Node Engineering Orchestration & Concurrency Graph
 
 <div align="center">
-  <img src="../assets/readme/diagrams/en/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.0 — Full 16-Node Engineering Orchestration Graph" width="960">
+  <img src="../assets/readme/diagrams/en/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.1 — Full 16-Node Engineering Orchestration Graph" width="960">
 </div>
 
 Inside the 2D Debug Console (**`🗺 Architecture`** tab), these three diagrams are interactive — clicking any node opens the live compiled `System Prompt`, current `WorldSnapshot`, tool JSON schemas, and source contract.

@@ -13,17 +13,76 @@
     "wrist_roll.pos",
     "gripper.pos"
   ],
+  "bins": {
+    "left": {
+      "slot_code": "BIN-01",
+      "label_zh": "1 号左仓",
+      "label_en": "Bin-01 (Left)",
+      "short_zh": "左仓",
+      "short_en": "LEFT"
+    },
+    "middle": {
+      "slot_code": "BIN-02",
+      "label_zh": "2 号中仓",
+      "label_en": "Bin-02 (Middle)",
+      "short_zh": "中仓",
+      "short_en": "MIDDLE"
+    },
+    "right": {
+      "slot_code": "BIN-03",
+      "label_zh": "3 号右仓",
+      "label_en": "Bin-03 (Right)",
+      "short_zh": "右仓",
+      "short_en": "RIGHT"
+    }
+  },
   "canonical_tasks": {
     "guoren": {
+      "slot_code": "BIN-01",
       "bin": "left",
+      "display_name_zh": "1 号左仓 · 夏威夷果仁酥",
+      "display_name_en": "Bin-01 Macadamia Crisp",
+      "short_name_zh": "夏威夷果仁酥",
+      "short_name_en": "Macadamia Crisp",
+      "color_hex": "#9c6644",
+      "vlm_visual_cue": "guoren (夏威夷果仁酥 / Bin-01): unopened BROWN macadamia snack pouch resting on the green sorting mat (destined for the LEFT white sorting bin)",
+      "aliases": [
+        "夏威夷果仁酥", "夏威夷果仁", "夏威夷果", "果仁酥", "果仁",
+        "棕色包", "褐色包", "1号仓", "一号仓", "左仓", "左盒",
+        "macadamia", "brown snack", "guoren", "bin-01", "bin 1"
+      ],
       "instruction": "Put the brown macadamia snack into the left box."
     },
     "nangua": {
+      "slot_code": "BIN-02",
       "bin": "middle",
+      "display_name_zh": "2 号中仓 · 南瓜仁酥",
+      "display_name_en": "Bin-02 Pumpkin Seed Crisp",
+      "short_name_zh": "南瓜仁酥",
+      "short_name_en": "Pumpkin Seed Crisp",
+      "color_hex": "#4d9b6a",
+      "vlm_visual_cue": "nangua (南瓜仁酥 / Bin-02): unopened GREEN-AND-WHITE pumpkin seed crisp pouch resting on the green sorting mat (destined for the MIDDLE white sorting bin)",
+      "aliases": [
+        "南瓜仁酥", "南瓜仁", "南瓜酥", "南瓜籽酥",
+        "绿白包", "绿色包", "2号仓", "二号仓", "中仓", "中盒",
+        "pumpkin", "pumpkin seed", "nangua", "bin-02", "bin 2"
+      ],
       "instruction": "Put the pumpkin seed crisp into the middle box."
     },
     "mahua": {
+      "slot_code": "BIN-03",
       "bin": "right",
+      "display_name_zh": "3 号右仓 · 小麻花",
+      "display_name_en": "Bin-03 Yellow Twist Snack",
+      "short_name_zh": "小麻花",
+      "short_name_en": "Yellow Twist Snack",
+      "color_hex": "#e0a938",
+      "vlm_visual_cue": "mahua (小麻花 / Bin-03): unopened YELLOW twisted snack pouch resting on the green sorting mat (destined for the RIGHT white sorting bin)",
+      "aliases": [
+        "小麻花", "麻花", "黄色包", "黄包",
+        "3号仓", "三号仓", "右仓", "右盒",
+        "twist", "yellow twist", "mahua", "bin-03", "bin 3"
+      ],
       "instruction": "Put the yellow twist snack into the right box."
     }
   },

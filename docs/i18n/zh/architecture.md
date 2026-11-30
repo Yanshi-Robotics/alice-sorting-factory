@@ -1,4 +1,4 @@
-# 系统架构与物理安全设计（`v1.4.0`）
+# 系统架构与物理安全设计（`v1.4.1`）
 
 [English](../../architecture.md) · [简体中文](architecture.md) · [← 返回首页](README.md)
 
@@ -21,11 +21,11 @@
 ## 1. 三层具身架构总览
 
 <div align="center">
-  <img src="../../../assets/readme/diagrams/zh/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.0 — 三层具身架构总览图" width="960">
+  <img src="../../../assets/readme/diagrams/zh/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.1 — 三层具身架构总览图" width="960">
 </div>
 
 - **交互入口层（3D 赛博车间 GUI + 2D 调试控制台）**：共享同一 FastAPI 网关、`station-01` 对话账本与真机句柄租约。通过左下角 **🔧 维修** 按钮原地切换至 2D Debug 控制台时，不会断开 SO-101 或释放力矩。
-- **System 2（`core-harness/` + `backend/`）**：将 **语音/对话链路**（4 档可选）与 **TOP+WRIST 双摄视觉理解（`vlm:`）** 彻底解耦，可跨厂商自由混搭；WebRTC/WS 语音与 SSE 文字会话均走统一 `ToolExecutor`，并将工具调用记录为 `tool_exec` 写入 `DebugTraceLedger`。
+- **System 2（`core-harness/` + `backend/`）**：后端 `vlm:`（`UnifiedConversationHub` + `StationAgentBridge`）是 `TOP + WRIST` 双摄视觉盘点与多步 ReAct 编排的**唯一大脑**；端到端语音前端（`gpt-realtime`、`gemini-3.8-live`）严格隔离于 `allowed_scope="voice_front"`（仅开放 `dispatch_station_task`、`cancel_station_task`、`get_station_status` 与静默表情 `set_avatar_expression`），永不直接接触物理或 VLM 工具。每次运行由 `RunRecorder` 自动完整留档结构化日志与 VLM 原图。
 - **System 1（`vla-runtime/`）**：独立 `.venv` 隔离运行原生 LeRobot `0.6.1` 30 Hz 推理（默认已出货 `SmolVLA`，预留 `π₀.₅` 与 `GR00T N1.7` 槽位），可选开启被动回位早停 `PassiveRestWatcher`（`stop_on_rest: true`）。
 - **System 0（`vla-runtime/`）**：确定性 3 路点防刮板回 Rest（含 `z = +98 mm` 肩轴收敛滞后栅栏，滞后 `> 6°` 安全悬停为 `shoulder_lag_hold`）与 `<1 ms` `SIGUSR1` 持位急停。
 
@@ -36,14 +36,14 @@
 每个注册工具严格执行**单一职责**，并由显式状态守卫防止陈旧盘点误判与超时盲目重抓：
 
 <div align="center">
-  <img src="../../../assets/readme/diagrams/zh/02-react-state-machine.svg" alt="Alice Sorting Factory v1.4.0 — 闭环 ReAct 状态机与 4 大单职责工具调用图" width="960">
+  <img src="../../../assets/readme/diagrams/zh/02-react-state-machine.svg" alt="Alice Sorting Factory v1.4.1 — 闭环 ReAct 状态机与 4 大单职责工具调用图" width="960">
 </div>
 
 | 工具名 | 单一职责 | 安全与新鲜度守卫 |
 |---|---|---|
 | `get_arm_pose_status` | 只读 6 关节角与 Rest 包络自检（`<2 ms`） | 连机状态下随时可读，帮助 System 2 判断机械臂是否可能遮挡 `TOP` 镜头。 |
 | `inspect_sorting_station` | 显式 `TOP` + `WRIST` 双摄 VLM 盘点（绿垫 3 料、三仓计数、异物） | 机械臂运动期间自动拦截（`arm_in_motion`）；独立调用 `vlm:` 通道（默认 `TOP: high`、`384–1280 px`）。 |
-| `execute_vla_pick_and_place` | 针对单个白名单 SKU 执行一次原生 30 Hz VLA 抓放（上限 `20.0 s`） | 每次完成或失败后自动将库存标为 `stale`；若超时且机械臂未回到 Rest，自动拦截盲目重抓（`arm_out_of_rest_after_timeout`），须先回 Rest 或重新扫描。 |
+| `execute_vla_pick_and_place` | 针对单个白名单 SKU 执行一次原生 30 Hz VLA 抓放（上限 `20.0 s`） | 执行前强制校验 `precondition_stale_inventory`、`precondition_target_absent` 与 `precondition_arm_out_of_rest` 不变量；每次完成或失败后自动将库存标为 `stale`。 |
 | `return_arm_to_rest` | 抢占当前动作（`<35 ms`）并执行 3 路点防刮板安全归位 | 归位完成后解除超时未归位锁；服从急停互锁。 |
 
 ---
@@ -51,7 +51,7 @@
 ## 3. 完整 16 节点工程编排与并发安全架构图
 
 <div align="center">
-  <img src="../../../assets/readme/diagrams/zh/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.0 — 完整 16 节点工程编排与并发安全架构图" width="960">
+  <img src="../../../assets/readme/diagrams/zh/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.1 — 完整 16 节点工程编排与并发安全架构图" width="960">
 </div>
 
 在 2D Debug 控制台的 **`🗺 Harness 架构`** 标签页中，以上三张图均支持交互式点击——点选任意节点即可实时查看当前编译的 `System Prompt`、`WorldSnapshot`、工具 JSON Schema 与源码契约。

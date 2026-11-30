@@ -509,6 +509,7 @@ class VlaSupervisorManager:
         self.avatar_mood: str = "idle"
         self.inventory: StationInventorySnapshot = StationInventorySnapshot()
         self.last_pick_failed_out_of_rest: bool = False
+        self.last_motion_outcome: str = "none"
         self.queue: list[SortingQueueItem] = []
         init_robot = settings_store.get().robot
         self.arm_pose: dict[str, Any] = {
@@ -552,6 +553,7 @@ class VlaSupervisorManager:
         self._relay_dir: Path | None = None
         self._vlm_service: Any | None = None
         self._conversation_hub: Any | None = None
+        self._run_recorder: Any | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     def is_hardware_connected(self) -> bool:
@@ -701,6 +703,9 @@ class VlaSupervisorManager:
     def set_vlm_service(self, vlm: Any) -> None:
         self._vlm_service = vlm
 
+    def set_run_recorder(self, recorder: Any | None) -> None:
+        self._run_recorder = recorder
+
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         return self.event_bus.subscribe()
 
@@ -775,6 +780,9 @@ class VlaSupervisorManager:
             "active_v4l2_devices": list(self._camera_hub.active_v4l2_devices()),
             "active_camera_channels": self._camera_hub.active_channel_count(),
             "connected_ui_clients": self._ui_client_count,
+            "active_run_id": self._run_recorder.current_run_id if self._run_recorder is not None else None,
+            "video_recording_active": bool(self._run_recorder.is_video_recording) if self._run_recorder is not None else False,
+            "last_motion_outcome": self.last_motion_outcome,
             "vla_capabilities": (
                 {
                     "policy_id": self.vla_capabilities.policy_id,
@@ -1055,6 +1063,10 @@ class VlaSupervisorManager:
                 confidence=0.0,
                 notes=f"需重新双摄扫描复检{note_suffix}".strip(),
                 observed_at_iso=cur.observed_at_iso,
+                scan_id=cur.scan_id,
+                stale_reason=reason,
+                extra_mat_counts=dict(cur.extra_mat_counts),
+                extra_bin_counts=dict(cur.extra_bin_counts),
             )
             inv_dict = self.inventory.to_dict()
         await self.broadcast({"type": "inventory_updated", "inventory": inv_dict, "reason": reason})
@@ -1243,6 +1255,12 @@ class VlaSupervisorManager:
                 self._settings_store.update({"robot": {"backend": "lerobot-rollout"}, "cameras": {"tabletop_source": "camera"}})
             await self.mark_inventory_stale("worker_connected")
             await self._set_worker_state("ready_holding", None)
+            if self._run_recorder is not None:
+                await asyncio.to_thread(
+                    self._run_recorder.start_run,
+                    trigger="hardware_connect" if not dry_sim_worker else "dry_sim_connect",
+                    start_video=False if dry_sim_worker else None,
+                )
             return {"ok": True, "worker_state": self.worker_state, "snapshot": self.snapshot()}
 
     async def disconnect_vla_worker(self, reason: str = "operator_disconnect") -> dict[str, Any]:
@@ -1285,6 +1303,10 @@ class VlaSupervisorManager:
                 with contextlib.suppress(BaseException):
                     await self._watchdog_task
             self._watchdog_task = None
+
+            # Stop RunRecorder video capture cleanly BEFORE closing camera channels (zero V4L2/pipe race)
+            if self._run_recorder is not None:
+                await asyncio.to_thread(self._run_recorder.stop_run, reason=reason, wait_composite=False)
 
             # Close all active WS/MJPEG camera channels and gateway V4L2 handles (e.g. MAIN /dev/video*)
             # immediately so no channel can linger or re-open V4L2 during worker teardown.
@@ -1542,6 +1564,8 @@ class VlaSupervisorManager:
             "estop_latched",
         ):
             tail_hint = f"（{self._stderr_tail[-1]}）" if self._stderr_tail else ""
+            if self._run_recorder is not None:
+                await asyncio.to_thread(self._run_recorder.stop_run, reason="worker_fault", wait_composite=False)
             await self._set_worker_state("fault", f"VLA 推理子进程意外退出{tail_hint}，已暂停派单并自动关闭相机通道。")
             for role in ("top", "wrist"):
                 self._camera_hub.unregister_bypass_provider(role)  # type: ignore[arg-type]
@@ -1690,6 +1714,9 @@ class VlaSupervisorManager:
         item.error_message = str(res.get("error")) if res.get("error") else None
         item.completed_at_iso = datetime.now(timezone.utc).isoformat()
         self.last_pick_failed_out_of_rest = (not ok) and (not in_rest)
+        self.last_motion_outcome = (
+            "completed" if ok else ("cancelled" if cancelled else ("timeout" if stop_reason == "timeout" else "failed"))
+        )
         # Invalidate previous VLM verification after EVERY physical pick attempt so System-2 never trusts stale counts
         await self.mark_inventory_stale(f"post_pick:{sku_id}:{stop_reason}")
 
@@ -1732,6 +1759,7 @@ class VlaSupervisorManager:
         return {
             "ok": ok,
             "cancelled": cancelled,
+            "pick_id": item.id,
             "sku_id": sku_id,
             "name_zh": entry.short_name_zh,
             "target_bin": entry.target_bin,
@@ -1884,12 +1912,15 @@ class VlaSupervisorManager:
             self._active_op_id = None
             if not self.estop_latched and self.worker_state == "returning_rest":
                 await self._set_worker_state("ready_holding", None)
-        return {
+        retract_out = {
             "ok": bool(res.get("reached_rest")),
             "cancelled_items": cancelled,
             "mode": "vla_worker_single_handle",
             **res,
         }
+        if self._run_recorder is not None:
+            self._run_recorder.record_robot_retract(retract_out)
+        return retract_out
 
     async def _cancel_pending(self, reason: str) -> int:
         cancelled = 0
@@ -1936,6 +1967,13 @@ class VlaSupervisorManager:
             "timestamp_iso": datetime.now(timezone.utc).isoformat(),
         }
         await self.broadcast({"type": "estop_latched", **payload})
+        if self._run_recorder is not None:
+            self._run_recorder.record_event(
+                category="robot",
+                event_type="estop_latched",
+                summary=f"SIGUSR1 E-Stop latched ({reason})",
+                payload=payload,
+            )
         return payload
 
     async def reset_estop(self) -> dict[str, Any]:
@@ -1974,6 +2012,8 @@ class VlaSupervisorManager:
         log_dir.mkdir(parents=True, exist_ok=True)
         record: dict[str, Any] = {
             "timestamp_iso": datetime.now(timezone.utc).isoformat(),
+            "run_id": self._run_recorder.current_run_id if self._run_recorder is not None else None,
+            "pick_id": item.id,
             "backend": settings.robot.backend,
             "policy_id": settings.robot.policy_id,
             "policy_family": settings.robot.policy_family,
@@ -1986,3 +2026,5 @@ class VlaSupervisorManager:
             record["rollout_diagnostics"] = rollout_diagnostics
         with (log_dir / "sort_rollouts.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        if self._run_recorder is not None:
+            self._run_recorder.record_robot_rollout(record)

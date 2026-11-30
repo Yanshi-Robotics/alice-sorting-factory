@@ -1,6 +1,6 @@
 # Alice Sorting Factory
 
-[![Release](https://img.shields.io/badge/Release-v1.4.0-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.0) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](../../../LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](architecture.md) [![UI](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](configuration.md)
+[![Release](https://img.shields.io/badge/Release-v1.4.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.1) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](../../../LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](architecture.md) [![UI](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](configuration.md)
 
 [English](../../../README.md) · 简体中文
 
@@ -11,7 +11,7 @@
 [快速开始](#快速开始) · [模型与语音组合](#模型与语音组合) · [系统架构](architecture.md) · [配置与硬件接入](configuration.md) · [物理安全与边界](#物理安全与当前边界)
 
 <div align="center">
-  <img src="../../../assets/readme/images/sorting-workshop-v140.jpg" alt="Alice Sorting Factory v1.4.0 3D 分拣车间界面：废土工装 Alice、左侧 TOP/WRIST/MAIN 三屏监控台、激活模型胶囊与安全控制栏" width="960">
+  <img src="../../../assets/readme/images/sorting-workshop-v140.jpg" alt="Alice Sorting Factory v1.4.1 3D 分拣车间界面：废土工装 Alice、左侧 TOP/WRIST/MAIN 三屏监控台、激活模型胶囊与安全控制栏" width="960">
 </div>
 
 *3D 分拣车间待机预览（`?qaPreview=workshop`，零硬件动作）：展示废土工装 Alice VRM 1.0、左侧 `TOP`/`WRIST`/`MAIN` 三屏安防监控台、顶部实时语音/视觉模型状态胶囊与直控安全按钮。*
@@ -19,18 +19,18 @@
 <details>
 <summary>3D 赛博入口闸门 — 独立解耦的语音与 VLM 就绪核验面板</summary>
 <div align="center">
-  <img src="../../../assets/readme/images/cyber-gate-v140.jpg" alt="Alice Sorting Factory v1.4.0 3D 赛博入口闸门：废土工装 Alice 与语音/对话、TOP+WRIST VLM 独立选择与安检面板" width="960">
+  <img src="../../../assets/readme/images/cyber-gate-v140.jpg" alt="Alice Sorting Factory v1.4.1 3D 赛博入口闸门：废土工装 Alice 与语音/对话、TOP+WRIST VLM 独立选择与安检面板" width="960">
 </div>
 <p>入场闸门视图：分别独立选择语音/对话方案与 <code>TOP+WRIST</code> 视觉理解模型，并实时展示双通道入场安检状态，全部必检项通过后才解锁闸门并连接 SO-101。</p>
 </details>
 
 ---
 
-## v1.4.0 核心特性
+## v1.4.1 核心特性
 
+- **统一 VLM 承担 System 2 ReAct + 语音薄前端**：后端 `vlm:`（`UnifiedConversationHub` + `StationAgentBridge`）统一承担 3D 语音与 2D 文字全部模式的 `TOP + WRIST` 双摄视觉盘点与多步 ReAct 任务编排；端到端实时语音模型（`gpt-realtime`、`gemini-3.8-live`）严格作为低延迟语音薄前端（听讲、打断、`>= 5 s` 静默闲聊、`<1 ms` 急停，及仅限 `dispatch_station_task` / `cancel_station_task` / `get_station_status` 薄桥接），永不直接接触物理或 VLM 工具。
 - **统一 3D 赛博车间 + 零 WebGL 2D 调试台**：默认启动 3D 闸门与车间（`make start` / `make run-gui`），内置废土工装 Alice（`alice-wasteland-v1.vrm`）、WASM `wLipSync` 口型与三屏实况监控台（`TOP`、`WRIST`、`MAIN`）；点左下角 **🔧 维修** 可不断连原地切换至 2D Debug 控制台（也可 `make run-debug` 纯 2D 启动）。
-- **语音/对话与双摄视觉（`vlm:`）完全解耦**：在 `config/config.yaml`、3D 闸门、设置中心与 `/api/config/check` 双通道核验中，独立配置 `TOP + WRIST` 视觉理解模型与四档语音/对话链路，支持跨云端与本地自由混搭。
-- **闭环 ReAct 加固与车间交互升级**：每次抓取后自动标记库存 `stale` 强制重扫、拦截运动中扫台与超时未归位盲重抓、全量记录 `tool_exec` 追踪；新增显式 `取消`/`保存设置` 草稿事务设置中心（逐音色试听、6 槽激活链路与 GPU 显存遥测）、可中断 SSE 流式对话与纯净展示模式（`H` 键）。
+- **前置门禁加固与每轮全链路飞行记录仪**：执行前强制校验 `precondition_stale_inventory`、`precondition_target_absent` 与 `precondition_arm_out_of_rest` 不变量；`RunRecorder` 自动完整留档每轮结构化日志与 VLM 原图（`temp/runs/YYYY-MM-DD/run-.../`），三摄录像支持在设置中心手动开关与滚动容量上限；配套草稿事务设置中心（逐音色试听、6 槽激活链路与 GPU 显存遥测）、可中断 SSE 流式对话与纯净展示模式（`H` 键）。
 - **3 条物理最小不变量**：单主控线程独占 `SOFollower` 句柄（`0 ms` 掉力矩切换）、`<1 ms` `SIGUSR1` 持位急停（`Goal_Position = Present_Position`），以及 `/dev/shm` 独占 V4L2 双摄中继（VLM 严守仅看 `TOP` + `WRIST`，`MAIN` 仅限人类观察）。
 
 ---
@@ -38,13 +38,13 @@
 ## 系统架构与 Harness 编排
 
 <div align="center">
-  <img src="../../../assets/readme/diagrams/zh/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.0 — 三层具身架构总览图" width="960">
+  <img src="../../../assets/readme/diagrams/zh/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.1 — 三层具身架构总览图" width="960">
 </div>
 
 System 2 通过 4 个单职责原子工具（`get_arm_pose_status`、`inspect_sorting_station`、`execute_vla_pick_and_place`、`return_arm_to_rest`）完成闭环决策，System 1 以原生零限幅 30 Hz 运行 LeRobot `0.6.1` 推理，System 0 负责确定性 3 路点防刮板回 Rest 与持位急停。
 
 <div align="center">
-  <img src="../../../assets/readme/diagrams/zh/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.0 — 完整 16 节点 Harness 工程编排与并发安全架构图" width="960">
+  <img src="../../../assets/readme/diagrams/zh/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.1 — 完整 16 节点 Harness 工程编排与并发安全架构图" width="960">
 </div>
 
 独立 ReAct 状态机（图 ②）与完整物理安全细则见 [`docs/i18n/zh/architecture.md`](architecture.md)（2D Debug 控制台 **`🗺 Harness 架构`** 页同样内置三张交互式架构图）。
@@ -149,7 +149,7 @@ make audit-oss  # 扫描候选跟踪文件，阻断密钥、本机路径、USB �
 
 ## 物理安全与当前边界
 
-| 维度 | 当前状态（`v1.4.0`） | 边界与操作员须知 |
+| 维度 | 当前状态（`v1.4.1`） | 边界与操作员须知 |
 |---|---|---|
 | **离线自动化验证** | 四层纯 CPU 单测 + 前端生产构建 + `audit-oss`（`0` 违规）全部通过 | 离线测试仅验证软件、IPC 与回位运动学逻辑，不替代真机标定与实测验收 |
 | **VLA 策略权重** | 已出货默认 `SmolVLA` 权重（`yanshi-robotics/so101-smolvla-snack-sorting-v1`） | `policies/MANIFEST.json` 中 `π₀.₅` 与 `GR00T N1.7` 为预留槽位，暂未发布对应权重 |

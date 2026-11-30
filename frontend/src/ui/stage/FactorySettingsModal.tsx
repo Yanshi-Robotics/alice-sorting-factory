@@ -18,15 +18,20 @@ import type {
   ProactiveMode,
   RealtimeBillingSummary,
   RealtimeTransport,
+  RecordingConfigSettings,
   RenderQuality,
+  RunStorageSummary,
   VoiceLatencyTelemetry,
   VoicesCatalogResponse,
   VoiceTestOptions,
   VoiceTier,
 } from '../../types/factory'
 
+export type SettingsTab = 'voice_vlm' | 'pipeline' | 'recording' | 'visual' | 'hardware'
+
 export interface FactorySettingsModalProps {
   open: boolean
+  initialTab?: SettingsTab
   settings: AppRuntimeSettings
   health: HealthStatus | null
   voicesCatalog: VoicesCatalogResponse | null
@@ -39,6 +44,9 @@ export interface FactorySettingsModalProps {
   selectedUserCamDeviceId: string
   gazeCameraEnabled: boolean
   testingVoice: boolean
+  activeRunId?: string | null
+  videoRecordingActive?: boolean
+  onToggleLiveVideo?: (enabled: boolean) => Promise<void> | void
   onClose: () => void
   onSaveSettings: (next: AppRuntimeSettings) => Promise<string | null>
   onTestVoice: (opts?: VoiceTestOptions) => Promise<void>
@@ -48,7 +56,14 @@ export interface FactorySettingsModalProps {
   onOpenKeyModal: () => void
 }
 
-type SettingsTab = 'voice_vlm' | 'pipeline' | 'visual' | 'hardware'
+const DEFAULT_RECORDING: RecordingConfigSettings = {
+  video_enabled: true,
+  render_composite: true,
+  video_fps: 10,
+  video_max_runs: 15,
+  video_max_total_gb: 5.0,
+  record_audio: true,
+}
 
 function cloneSettings(s: AppRuntimeSettings): AppRuntimeSettings {
   return {
@@ -58,11 +73,13 @@ function cloneSettings(s: AppRuntimeSettings): AppRuntimeSettings {
     vlm: { ...s.vlm },
     cameras: { ...s.cameras },
     robot: { ...s.robot },
+    recording: { ...DEFAULT_RECORDING, ...(s.recording ?? {}) },
   }
 }
 
 export function FactorySettingsModal({
   open,
+  initialTab,
   settings,
   health,
   voicesCatalog,
@@ -75,6 +92,9 @@ export function FactorySettingsModal({
   selectedUserCamDeviceId,
   gazeCameraEnabled,
   testingVoice,
+  activeRunId,
+  videoRecordingActive,
+  onToggleLiveVideo,
   onClose,
   onSaveSettings,
   onTestVoice,
@@ -83,22 +103,47 @@ export function FactorySettingsModal({
   onToggleGazeCamera,
   onOpenKeyModal,
 }: FactorySettingsModalProps) {
-  const [tab, setTab] = useState<SettingsTab>('voice_vlm')
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'voice_vlm')
   const [draft, setDraft] = useState<AppRuntimeSettings>(() => cloneSettings(settings))
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [auditioningId, setAuditioningId] = useState<string | null>(null)
+  const [runStorage, setRunStorage] = useState<RunStorageSummary | null>(null)
+  const [togglingLiveVideo, setTogglingLiveVideo] = useState(false)
 
   useEffect(() => {
     if (open) {
       setDraft(cloneSettings(settings))
       setSaveError(null)
+      if (initialTab) setTab(initialTab)
     }
-  }, [open, settings])
+  }, [open, settings, initialTab])
 
-  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(settings), [draft, settings])
+  useEffect(() => {
+    if (!open || tab !== 'recording') return
+    let active = true
+    void fetch('/api/runs/current')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { storage?: RunStorageSummary } | null) => {
+        if (active && d?.storage) setRunStorage(d.storage)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [open, tab, videoRecordingActive])
+
+  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(cloneSettings(settings)), [draft, settings])
 
   if (!open) return null
+
+  const draftRec: RecordingConfigSettings = { ...DEFAULT_RECORDING, ...(draft.recording ?? {}) }
+  const updateRecording = (patch: Partial<RecordingConfigSettings>) => {
+    setDraft((p) => ({
+      ...p,
+      recording: { ...DEFAULT_RECORDING, ...(p.recording ?? {}), ...patch },
+    }))
+  }
 
   const voiceReadiness = evaluateAllVoiceTiersReadiness(health)
   const vlmReadiness = evaluateAllVlmBackendsReadiness(health)
@@ -240,6 +285,13 @@ export function FactorySettingsModal({
             </button>
             <button
               type="button"
+              className={`settings-nav-item ${tab === 'recording' ? 'active' : ''}`}
+              onClick={() => setTab('recording')}
+            >
+              🎥 运行录档与录像
+            </button>
+            <button
+              type="button"
               className={`settings-nav-item ${tab === 'visual' ? 'active' : ''}`}
               onClick={() => setTab('visual')}
             >
@@ -259,7 +311,7 @@ export function FactorySettingsModal({
               <div className="settings-pane">
                 {/* Section A: Interaction Mode & Voice Tier */}
                 <div className="settings-section-card">
-                  <div className="settings-section-hd">A. 实时语音与对话模型（独立于双摄 VLM）</div>
+                  <div className="settings-section-hd">A. 实时语音薄前端（听/说/闲聊 · 严禁直接控臂或看图）</div>
                   <div className="settings-row">
                     <label>交互模式</label>
                     <div className="seg-pair">
@@ -393,10 +445,10 @@ export function FactorySettingsModal({
                   )}
                 </div>
 
-                {/* Section B: Independent VLM Vision Understanding Model */}
+                {/* Section B: Unified VLM System-2 ReAct Orchestrator & Dual-Cam Vision */}
                 <div className="settings-section-card vlm-accent">
                   <div className="settings-section-hd">
-                    <span>B. VLM 视觉理解模型（TOP+WRIST 双摄识物 · 完全独立）</span>
+                    <span>B. VLM 唯一具身 ReAct 编排与双摄视觉大脑（System-2 + TOP/WRIST）</span>
                     <span className={`tier-pill ${draftVlmReady ? 'ok' : 'warn'}`}>
                       {draftVlmReady ? '✓ 已就绪' : vlmReadiness[draft.vlm.backend].reasonZh}
                     </span>
@@ -781,7 +833,7 @@ export function FactorySettingsModal({
                   </div>
 
                   <div className="settings-row">
-                    <label>主动值守互动频率</label>
+                    <label>主动闲聊频率（仅无对话/无任务且完全静默 5s 后开启）</label>
                     <div className="seg-pair">
                       {(['off', 'gentle', 'lively'] as ProactiveMode[]).map((pm) => (
                         <button
@@ -818,11 +870,11 @@ export function FactorySettingsModal({
                     </strong>
                   </div>
                   <div className="ssot-row">
-                    <span>2. 实时语音大脑 (Voice LLM)</span>
+                    <span>2. 实时语音薄前端 (Voice Front-End · 禁止直接控臂)</span>
                     <strong>
                       {backendPipe?.voice_llm
                         ? `${backendPipe.voice_llm.provider} · ${backendPipe.voice_llm.model}${backendPipe.voice_llm.transport ? ` · ${backendPipe.voice_llm.transport}` : ''}`
-                        : pipeline.brainLabel}
+                        : pipeline.voiceLabel}
                     </strong>
                   </div>
                   <div className="ssot-row">
@@ -833,16 +885,16 @@ export function FactorySettingsModal({
                         : pipeline.voiceLabel}
                     </strong>
                   </div>
-                  <div className="ssot-row">
-                    <span>4. 文字对话大脑 (Text SSE)</span>
+                  <div className="ssot-row highlight-vlm">
+                    <span>4. 唯一 System-2 VLM ReAct 编排大脑 (统一调度)</span>
                     <strong>
-                      {backendPipe?.text_chat_llm
-                        ? `${backendPipe.text_chat_llm.provider} · ${backendPipe.text_chat_llm.model}`
+                      {backendPipe?.react_orchestrator_vlm
+                        ? `${backendPipe.react_orchestrator_vlm.provider} · ${backendPipe.react_orchestrator_vlm.model} (${backendPipe.react_orchestrator_vlm.reasoning_effort ?? 'low'})`
                         : pipeline.brainLabel}
                     </strong>
                   </div>
                   <div className="ssot-row">
-                    <span>5. 主动迎宾播报 (Proactive)</span>
+                    <span>5. 主动迎宾播报 (Proactive · 静默≥5s)</span>
                     <strong>
                       {backendPipe?.proactive_tts
                         ? `${backendPipe.proactive_tts.provider} · ${backendPipe.proactive_tts.model}`
@@ -917,6 +969,159 @@ export function FactorySettingsModal({
                       </div>
                     )}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'recording' && (
+              <div className="settings-pane">
+                <div className="settings-info-box">
+                  <strong>始终全量录档铁律（永不关闭、永不被滚动清理）：</strong>
+                  <span>
+                    每次运行自动在 <code>temp/runs/&lt;YYYY-MM-DD&gt;/run-.../</code> 完整保存统一时间线
+                    <code>timeline.jsonl</code>、VLM 实发原图 <code>vlm/frames/*.jpg</code>、ReAct 思考与工具链、
+                    SO-101 轨迹、语音转写/音频、<code>subtitles.srt</code> 与 <code>report.md</code>。
+                  </span>
+                </div>
+
+                {activeRunId && onToggleLiveVideo && (
+                  <div className="settings-section-card">
+                    <div className="settings-section-hd">
+                      <span>当前活动 Run 实时录像控制</span>
+                      <span className={`tier-pill ${videoRecordingActive ? 'ok' : 'warn'}`}>
+                        {videoRecordingActive ? '● 录像中' : '仅全量日志'}
+                      </span>
+                    </div>
+                    <div className="settings-row">
+                      <label>
+                        当前场次：<code>{activeRunId}</code>
+                      </label>
+                      <button
+                        type="button"
+                        className={`seg-mini ${videoRecordingActive ? 'active' : ''}`}
+                        disabled={togglingLiveVideo}
+                        onClick={async () => {
+                          setTogglingLiveVideo(true)
+                          try {
+                            await onToggleLiveVideo(!videoRecordingActive)
+                          } finally {
+                            setTogglingLiveVideo(false)
+                          }
+                        }}
+                      >
+                        {videoRecordingActive ? '⏹ 立即停止本场录像（日志继续）' : '● 立即开启本场三摄录像'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="settings-section-card">
+                  <div className="settings-section-hd">三摄视频录制开关（0 MB 显存 CPU libx264）</div>
+                  <div className="settings-row">
+                    <label>默认在每次连接真机时开启三摄视频录像</label>
+                    <button
+                      type="button"
+                      className={`seg-mini ${draftRec.video_enabled ? 'active' : ''}`}
+                      onClick={() => updateRecording({ video_enabled: !draftRec.video_enabled })}
+                    >
+                      {draftRec.video_enabled ? '🎥 录像默认开启' : '⏸ 录像默认关闭（仅存日志）'}
+                    </button>
+                  </div>
+
+                  <div className="settings-row">
+                    <label>结束 Run 后后台合成三屏对齐复盘视频 (composite_sync.mp4)</label>
+                    <button
+                      type="button"
+                      className={`seg-mini ${draftRec.render_composite ? 'active' : ''}`}
+                      onClick={() => updateRecording({ render_composite: !draftRec.render_composite })}
+                    >
+                      {draftRec.render_composite ? '✓ 自动合成三屏 MP4' : '仅保留单摄 MP4'}
+                    </button>
+                  </div>
+
+                  <div className="settings-row">
+                    <label>同时录制语音双轨音频（操作员麦克风 + Alice 输出）</label>
+                    <button
+                      type="button"
+                      className={`seg-mini ${draftRec.record_audio ? 'active' : ''}`}
+                      onClick={() => updateRecording({ record_audio: !draftRec.record_audio })}
+                    >
+                      {draftRec.record_audio ? '🎙 开启双轨音频录档' : '仅存文字转写'}
+                    </button>
+                  </div>
+
+                  <div className="settings-row">
+                    <label>录像帧率（与实时流共享内存，零 V4L2 冲突）</label>
+                    <select
+                      className="settings-select"
+                      value={String(draftRec.video_fps)}
+                      onChange={(e) => updateRecording({ video_fps: Number.parseInt(e.target.value, 10) || 10 })}
+                    >
+                      <option value="5">5 fps（超省空间）</option>
+                      <option value="10">10 fps（推荐平衡）</option>
+                      <option value="15">15 fps（高流畅）</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="settings-section-card">
+                  <div className="settings-section-hd">视频滚动配额上限（仅清理最旧 MP4，永久保留全部日志与 VLM 原图）</div>
+                  <div className="settings-grid-2">
+                    <div className="settings-field">
+                      <label>最多保留含视频场次数 (video_max_runs)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        step={1}
+                        className="settings-input"
+                        value={draftRec.video_max_runs}
+                        onChange={(e) =>
+                          updateRecording({
+                            video_max_runs: Math.max(1, Math.min(200, Number.parseInt(e.target.value, 10) || 15)),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="settings-field">
+                      <label>视频总容量上限 GB (video_max_total_gb)</label>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={100}
+                        step={0.5}
+                        className="settings-input"
+                        value={draftRec.video_max_total_gb}
+                        onChange={(e) =>
+                          updateRecording({
+                            video_max_total_gb: Math.max(0.5, Math.min(100, Number.parseFloat(e.target.value) || 5.0)),
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {runStorage && (
+                    <div className="pipeline-ssot-grid" style={{ marginTop: 10 }}>
+                      <div className="ssot-row">
+                        <span>已存档场次（含视频 / 总计）</span>
+                        <strong>
+                          {runStorage.runs_with_video} / {runStorage.total_runs} 场
+                        </strong>
+                      </div>
+                      <div className="ssot-row">
+                        <span>当前视频总占用 / 配额上限</span>
+                        <strong>
+                          {runStorage.video_total_mb.toFixed(1)} MB ({runStorage.video_total_gb.toFixed(3)} GB) /{' '}
+                          {runStorage.video_max_total_gb} GB
+                        </strong>
+                      </div>
+                      <div className="ssot-row">
+                        <span>结构化日志 + VLM 原图占用（永不自动清理）</span>
+                        <strong>{runStorage.logs_total_mb.toFixed(2)} MB</strong>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

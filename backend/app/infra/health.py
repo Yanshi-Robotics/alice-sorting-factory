@@ -567,6 +567,23 @@ def build_active_pipeline_summary(
         for k, v in (keys or {}).items()
     }
 
+    react_orchestrator_vlm = {
+        **vision_vlm,
+        "role": "system2_vlm_react_orchestrator",
+        "role_label": "System-2 唯一 VLM ReAct 编排大脑（全模式统一）",
+        "cost_hint": "任务规划 + 双摄盘点统一走此 VLM（严禁 Realtime 直控机械臂）",
+    }
+    if not is_text_mode and settings.voice_tier in ("cloud_realtime", "gemini_live"):
+        voice_llm = {
+            **voice_llm,
+            "role": "voice_frontend_only",
+            "role_label": "低延迟语音薄前端（听/说/闲聊 + 仅 3 个桥接工具，零机械臂直控权）",
+        }
+        billing_notice = (
+            f"{billing_notice} 具身 ReAct 编排与双摄识物统一由 VLM（{vision_vlm['provider']} · {vision_vlm['model']}）承担，"
+            f"语音模型仅作薄前端。"
+        )
+
     return {
         "interaction_mode": settings.interaction_mode,
         "mode_id": settings.voice_tier,
@@ -576,7 +593,8 @@ def build_active_pipeline_summary(
         "voice_asr": voice_asr,
         "voice_llm": voice_llm,
         "voice_tts": voice_tts,
-        "text_chat_llm": text_chat_llm,
+        "text_chat_llm": react_orchestrator_vlm,
+        "react_orchestrator_vlm": react_orchestrator_vlm,
         "proactive_tts": proactive_tts,
         "vision_vlm": vision_vlm,
         "keys_ready": keys_ready,

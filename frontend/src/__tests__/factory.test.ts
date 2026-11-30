@@ -12,7 +12,13 @@ import {
   shouldTriggerEscEstop,
 } from '../console/estopGateState'
 import { FACTORY_CAMERA_PRESETS, computeAdaptivePullback } from '../stage/sceneConfig'
-import { SKU_META, type StationSnapshot } from '../types/factory'
+import { resolveActivePipeline } from '../core/pipelineSummary'
+import { canTriggerIdleBanter, PROACTIVE_SILENCE_GATE_MS } from '../core/voice/ProactiveHostEngine'
+import {
+  detectClientVoiceHallucination,
+  tagHydrationMessageIfExpired,
+} from '../core/voice/VoiceSessionClient'
+import { SKU_META, type AppRuntimeSettings, type StationSnapshot } from '../types/factory'
 
 function makeConnectedSnapshot(): StationSnapshot {
   return {
@@ -200,6 +206,67 @@ describe('E-Stop frozen dialog & disconnect-to-gate state transitions', () => {
         workerState: 'ready_holding',
       }),
     ).toBe(true)
+  })
+})
+
+describe('Proactive idle banter strict 5s silence gate (D2) & Voice Hallucination Guard', () => {
+  it('blocks idle banter during conversation, VLM ReAct, robot motion, or < 5s silence, and allows >= 5s silence', () => {
+    const base = {
+      active: true,
+      mode: 'gentle' as const,
+      seatState: 'workshop' as const,
+      busy: false,
+      estopLatched: false,
+      conversationActive: false,
+      stationAgentBusy: false,
+      robotMoving: false,
+      nowMs: 100_000,
+      lastActivityEndMs: 100_000 - PROACTIVE_SILENCE_GATE_MS,
+    }
+    expect(PROACTIVE_SILENCE_GATE_MS).toBe(5_000)
+    expect(canTriggerIdleBanter(base)).toBe(true)
+    expect(canTriggerIdleBanter({ ...base, lastActivityEndMs: 100_000 - 4_999 })).toBe(false)
+    expect(canTriggerIdleBanter({ ...base, conversationActive: true })).toBe(false)
+    expect(canTriggerIdleBanter({ ...base, stationAgentBusy: true })).toBe(false)
+    expect(canTriggerIdleBanter({ ...base, robotMoving: true })).toBe(false)
+    expect(canTriggerIdleBanter({ ...base, estopLatched: true })).toBe(false)
+    expect(canTriggerIdleBanter({ ...base, mode: 'off' })).toBe(false)
+  })
+
+  it('detects voice front-end vision/sort hallucination claims and tags expired hydrated history', () => {
+    expect(
+      detectClientVoiceHallucination('我看到绿垫上有一包夏威夷果仁酥和两包小麻花，现在准备分拣到左仓。'),
+    ).not.toBeNull()
+    expect(detectClientVoiceHallucination('好的，已交给后台视觉和分拣系统扫描工作台，请稍等。')).toBeNull()
+    expect(detectClientVoiceHallucination('你好！欢迎来到 01 号赛博分拣工厂！')).toBeNull()
+
+    expect(tagHydrationMessageIfExpired('assistant', '绿垫上还有两包南瓜仁酥')).toMatch(
+      /^\[HISTORICAL_EXPIRED_CONTEXT/,
+    )
+    expect(tagHydrationMessageIfExpired('assistant', '今天状态真不错')).toBe('今天状态真不错')
+  })
+
+  it('exposes unified VLM ReAct orchestrator & thin voice front-end honestly in top pipeline pill', () => {
+    const s = {
+      interaction_mode: 'voice',
+      voice_tier: 'cloud_realtime',
+      realtime_model: 'gpt-realtime',
+      realtime_voice: 'marin',
+      openai_chat_model: 'gpt-6.2-sol',
+      gemini_live_model: 'gemini-3.8-live',
+      gemini_voice: 'Kore',
+      gemini_chat_model: 'gemini-3.8-flash',
+      hybrid_llm_model: 'deepseek-v4-pro',
+      local_tts_engine: 'kokoro_v1_1',
+      kokoro_speaker_id: 57,
+      ollama: { chat_model: 'qwen3:4b', vlm_model: 'qwen3-vl:8b' },
+      vlm: { backend: 'openai', openai_model: 'gpt-6.2-astra', detail: 'high', max_image_dim: 768 },
+      robot: { policy_family: 'smolvla', policy_id: 'smolvla-sort-en3-72ep-v1' },
+    } as unknown as AppRuntimeSettings
+    const p = resolveActivePipeline(s, null)
+    expect(p.brainLabel).toContain('VLM ReAct')
+    expect(p.brainLabel).toContain('gpt-6.2-astra')
+    expect(p.topPillLabel).toContain('VLM编排/视觉 gpt-6.2-astra')
   })
 })
 

@@ -1,6 +1,6 @@
 # Alice Sorting Factory
 
-[![Release](https://img.shields.io/badge/Release-v1.4.0-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.0) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](docs/architecture.md) [![UI](https://img.shields.io/badge/UI-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](docs/configuration.md)
+[![Release](https://img.shields.io/badge/Release-v1.4.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.1) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](docs/architecture.md) [![UI](https://img.shields.io/badge/UI-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](docs/configuration.md)
 
 English · [简体中文](docs/i18n/zh/README.md)
 
@@ -11,7 +11,7 @@ English · [简体中文](docs/i18n/zh/README.md)
 [Quick Start](#quick-start) · [Models & Voice Tiers](#models--voice-tiers) · [Architecture](docs/architecture.md) · [Configuration & Hardware](docs/configuration.md) · [Safety & Limits](#safety--current-limits)
 
 <div align="center">
-  <img src="assets/readme/images/sorting-workshop-v140.jpg" alt="Alice Sorting Factory v1.4.0 3D Sorting Workshop showing Wasteland Alice, left 3-screen TOP/WRIST/MAIN camera bay, model status pill, and safety controls" width="960">
+  <img src="assets/readme/images/sorting-workshop-v140.jpg" alt="Alice Sorting Factory v1.4.1 3D Sorting Workshop showing Wasteland Alice, left 3-screen TOP/WRIST/MAIN camera bay, model status pill, and safety controls" width="960">
 </div>
 
 *3D Sorting Workshop standby preview (`?qaPreview=workshop`, zero hardware actuation) showing Wasteland Alice VRM 1.0, the left 3-screen `TOP`/`WRIST`/`MAIN` monitor bay, active voice + vision badges, and direct safety controls.*
@@ -19,18 +19,18 @@ English · [简体中文](docs/i18n/zh/README.md)
 <details>
 <summary>3D Cyber Gate Entrance — Decoupled Voice &amp; VLM Readiness Panel</summary>
 <div align="center">
-  <img src="assets/readme/images/cyber-gate-v140.jpg" alt="Alice Sorting Factory v1.4.0 3D Cyber Gate Entrance with Wasteland Alice and decoupled Voice/Dialogue vs TOP+WRIST VLM readiness panel" width="960">
+  <img src="assets/readme/images/cyber-gate-v140.jpg" alt="Alice Sorting Factory v1.4.1 3D Cyber Gate Entrance with Wasteland Alice and decoupled Voice/Dialogue vs TOP+WRIST VLM readiness panel" width="960">
 </div>
 <p>Pre-entry Gate screen displaying independent Voice/Dialogue tier selection, independent <code>TOP+WRIST</code> VLM model selection, and live readiness checks before unlocking SO-101 hardware access.</p>
 </details>
 
 ---
 
-## What's in v1.4.0
+## What's in v1.4.1
 
+- **Unified VLM System-2 ReAct + Thin Voice Front-End**: Backend `vlm:` (`UnifiedConversationHub` + `StationAgentBridge`) is the sole owner of `TOP + WRIST` visual inspection and multi-step ReAct orchestration across both 3D voice and 2D text modes. End-to-end audio models (`gpt-realtime`, `gemini-3.8-live`) stay strictly thin conversational front-ends (listening, speaking, barge-in, `>= 5 s` silence banter, `<1 ms` E-Stop, and thin bridge tools `dispatch_station_task` / `cancel_station_task` / `get_station_status`) and never directly invoke physical robot or VLM tools.
 - **Unified 3D GUI + Zero-WebGL 2D Debug**: Launch into the 3D Cyber Gate & Sorting Workshop (`make start` / `make run-gui`) with Wasteland Alice (`alice-wasteland-v1.vrm`), WASM `wLipSync`, and a live 3-screen camera rig (`TOP`, `WRIST`, `MAIN`), or switch in-place via the bottom-left **🔧 维修** button to the 2D Engineering Console (`make run-debug` for zero-WebGL launch) without disconnecting SO-101.
-- **Decoupled Voice/Dialogue & Vision (`vlm:`)**: Configure the `TOP + WRIST` vision inspection model independently from the 4-tier voice/dialogue stack across `config/config.yaml`, the 3D Gate, Settings, and dual-lane `/api/config/check` — mix any cloud or local provider freely.
-- **Hardened Closed-Loop ReAct & Workshop UX**: Enforces post-pick `stale` inventory rescanning, blocks mid-motion scans and blind post-timeout retries out of Rest, logs unified `tool_exec` traces, and adds draft-transaction Settings (`Cancel`/`Save`, per-voice audition, 6-slot active pipeline + GPU VRAM telemetry), SSE streaming chat with cancel, and Pure Showcase Mode (`H`).
+- **Hardened Precondition Guards & Per-Run Flight Recorder**: Enforces `precondition_stale_inventory`, `precondition_target_absent`, and `precondition_arm_out_of_rest` invariants before physical dispatch; archives complete correlated structured logs + VLM frames per run (`RunRecorder`, `temp/runs/YYYY-MM-DD/run-.../`) with toggleable rolling camera MP4 caps in Settings; includes draft-transaction Settings (`Cancel`/`Save`, per-voice audition, 6-slot active pipeline + GPU VRAM telemetry), SSE streaming chat with cancel, and Pure Showcase Mode (`H`).
 - **3 Physical Minimal Invariants**: Single-owner `SOFollower` thread (`0 ms` torque-drop task switching), `<1 ms` `SIGUSR1` hold-position E-Stop (`Goal_Position = Present_Position`), and exclusive `/dev/shm` V4L2 camera relay (`TOP` + `WRIST` only for VLM; `MAIN` human-only).
 
 ---
@@ -38,13 +38,13 @@ English · [简体中文](docs/i18n/zh/README.md)
 ## Architecture & Harness Orchestration
 
 <div align="center">
-  <img src="assets/readme/diagrams/en/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.0 — Three-Layer Embodied Architecture Overview" width="960">
+  <img src="assets/readme/diagrams/en/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.1 — Three-Layer Embodied Architecture Overview" width="960">
 </div>
 
 System 2 plans with 4 single-purpose atomic tools (`get_arm_pose_status`, `inspect_sorting_station`, `execute_vla_pick_and_place`, `return_arm_to_rest`), while System 1 runs native zero-clip 30 Hz LeRobot `0.6.1` inference and System 0 handles deterministic 3-waypoint anti-scrape Return-to-Rest and hold-position E-Stop.
 
 <div align="center">
-  <img src="assets/readme/diagrams/en/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.0 — Full 16-Node Harness Engineering Orchestration & Concurrency Safety Graph" width="960">
+  <img src="assets/readme/diagrams/en/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.1 — Full 16-Node Harness Engineering Orchestration & Concurrency Safety Graph" width="960">
 </div>
 
 See [`docs/architecture.md`](docs/architecture.md) for the standalone ReAct state machine diagram (`02`) and full safety invariants (all three diagrams are also interactive inside the 2D Debug **`🗺 Architecture`** tab).
@@ -149,7 +149,7 @@ make audit-oss  # Scan candidate files for secret leaks, host paths, USB serials
 
 ## Safety & Current Limits
 
-| Area | Current Status (`v1.4.0`) | Boundary / Operator Requirement |
+| Area | Current Status (`v1.4.1`) | Boundary / Operator Requirement |
 |---|---|---|
 | **Offline Verification** | Automated CPU tests pass across all 4 layers + `tsc`/`vite build` + `audit-oss` (`0` violations) | Offline checks verify software, IPC, and retract kinematics; they do not substitute for physical calibration |
 | **VLA Policies** | `SmolVLA` checkpoint shipped (`yanshi-robotics/so101-smolvla-snack-sorting-v1`) | `π₀.₅` and `GR00T N1.7` directories in `policies/MANIFEST.json` are reserved slots (weights not yet published) |

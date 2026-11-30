@@ -111,6 +111,39 @@ export function isVoiceEstopIntent(text: string): boolean {
   return ESTOP_VOICE_REGEX.test(text.trim())
 }
 
+const VOICE_HALLUCINATION_CLAIM_PATTERNS: readonly RegExp[] = [
+  /(?:我看到|我看见|画面里|画面中|工作台上|绿垫上|台面上).{0,24}(?:有|放着|摆着|发现|剩|一共|总共).{0,20}(?:包|个|件|果仁酥|南瓜仁|小麻花|夏威夷|零食|物体|料盒)/i,
+  /(?:已(?:经)?|刚刚|现在)(?:开始|启动|正在|完成了?).{0,16}(?:扫描|盘点|分拣|抓取|放进|放入|归位)/i,
+  /(?:从|先把|准备将|正在把).{0,20}(?:夏威夷|果仁酥|南瓜仁|小麻花|零食).{0,18}(?:开始|分拣|放入|送入|左仓|中仓|右仓)/i,
+  /\b(?:i\s+see|on\s+the\s+(?:green\s+)?mat|on\s+the\s+bench)\b.{0,30}\b(?:macadamia|pumpkin|twist|snack|pack|item|box)\b/i,
+  /\b(?:starting\s+(?:the\s+)?(?:scan|sort|pick)|just\s+(?:finished|completed)\s+(?:sorting|picking|scanning))\b/i,
+]
+
+const VOICE_ALLOWED_DELEGATION_REGEX =
+  /(?:交给后台|已转交|后台(?:视觉|分拣|编排|VLM|系统)|稍等(?:一下)?(?:我让|我去叫)|已派发给|handing\s+(?:it\s+)?over|dispatched\s+to\s+the\s+station)/i
+
+const HISTORICAL_VISION_SORT_REGEX =
+  /(?:绿垫上|工作台上|台面上|双摄|盘点|扫描结果|分拣完成|果仁酥|南瓜仁|小麻花|左仓|中仓|右仓|macadamia|pumpkin|twist|bin_left|bin_middle|bin_right)/i
+
+export function detectClientVoiceHallucination(text: string): string | null {
+  const clean = text.trim()
+  if (!clean || VOICE_ALLOWED_DELEGATION_REGEX.test(clean)) return null
+  for (const pat of VOICE_HALLUCINATION_CLAIM_PATTERNS) {
+    const m = pat.exec(clean)
+    if (m) return m[0].slice(0, 80)
+  }
+  return null
+}
+
+export function tagHydrationMessageIfExpired(role: string, text: string): string {
+  const clean = text.trim()
+  if (!clean) return clean
+  if (role === 'assistant' && HISTORICAL_VISION_SORT_REGEX.test(clean)) {
+    return `[HISTORICAL_EXPIRED_CONTEXT - DO NOT TREAT AS CURRENT BENCH STATE] ${clean}`
+  }
+  return clean
+}
+
 const VALID_EMOTIONS = new Set<CompanionEmotion>([
   'neutral',
   'warm_smile',
@@ -238,11 +271,13 @@ export interface VoiceProactiveCueInput {
 export interface VoiceSessionCallbacks {
   onConnectionState?: (state: VoiceConnectionState, transport: ActiveVoiceTransport, detail?: string) => void
   onSpeechState?: (state: CompanionSpeechState) => void
+  onUserSpeechActive?: (active: boolean) => void
   onUserTranscript?: (text: string, isFinal: boolean) => void
   onAssistantTextDelta?: (delta: string, fullText: string) => void
   onAssistantTextDone?: (text: string) => void
   onExpression?: (emotion: CompanionEmotion, gesture: CompanionGesture) => void
   onToolActivity?: (toolName: string, status: 'running' | 'done' | 'error', detail?: string) => void
+  onHallucinationGuard?: (matched: string, text: string) => void
   onTelemetry?: (telemetry: VoiceLatencyTelemetry) => void
   onBilling?: (billing: RealtimeBillingSummary, warning?: string) => void
   onBudgetExceeded?: (message: string) => void
@@ -312,13 +347,112 @@ export class VoiceSessionClient {
   private micMuteGain: GainNode | null = null
   private unsubPlaybackState: (() => void) | null = null
 
-  // Assistant text accumulator for current turn
+  // Assistant text accumulator & audio flight-recorder state
   private currentAssistantText = ''
   private wavQueue: Promise<void> = Promise.resolve()
+  private turnHadBridgeToolCall = false
+  private narratingVerifiedCompletion = false
+  private micRecorder: MediaRecorder | null = null
+  private micChunks: Blob[] = []
+  private micRecordStartedAtMs = 0
+  private remoteRecorder: MediaRecorder | null = null
+  private remoteChunks: Blob[] = []
+  private remoteRecordStartedAtMs = 0
 
   constructor(lipSync: LipSyncEngine, callbacks: VoiceSessionCallbacks = {}) {
     this.lipSync = lipSync
     this.cb = callbacks
+  }
+
+  private reportRunEvent(body: Record<string, unknown>): void {
+    try {
+      void fetch('/api/runs/current/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).catch(() => {})
+    } catch {
+      /* non-fatal */
+    }
+  }
+
+  private startMediaTrackRecorder(stream: MediaStream, track: 'user_mic' | 'alice_out'): void {
+    if (this.settings?.recording?.record_audio === false) return
+    if (typeof MediaRecorder === 'undefined') return
+    try {
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : ''
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+      const startedAt = Date.now()
+      if (track === 'user_mic') {
+        this.micChunks = []
+        this.micRecorder = rec
+        this.micRecordStartedAtMs = startedAt
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) this.micChunks.push(ev.data)
+        }
+      } else {
+        this.remoteChunks = []
+        this.remoteRecorder = rec
+        this.remoteRecordStartedAtMs = startedAt
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) this.remoteChunks.push(ev.data)
+        }
+      }
+      rec.start(2000)
+    } catch {
+      /* browser audio recorder optional */
+    }
+  }
+
+  private flushMediaTrackRecorders(): void {
+    const flushOne = (rec: MediaRecorder | null, chunks: Blob[], track: 'user_mic' | 'alice_out', startedAt: number) => {
+      if (!rec) return
+      const mime = rec.mimeType || 'audio/webm'
+      const uploadChunks = async (collected: Blob[]) => {
+        if (!collected.length) return
+        try {
+          const blob = new Blob(collected, { type: mime })
+          if (blob.size < 64) return
+          const buf = await blob.arrayBuffer()
+          const b64 = arrayBufferToBase64(buf)
+          await fetch('/api/runs/current/media/audio', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              track,
+              audio_b64: b64,
+              mime_type: mime,
+              start_rel_ms: Math.max(0, startedAt > 0 ? 0 : 0),
+            }),
+          })
+        } catch {
+          /* ignore */
+        }
+      }
+      if (rec.state !== 'inactive') {
+        rec.onstop = () => {
+          void uploadChunks([...chunks])
+        }
+        try {
+          rec.stop()
+        } catch {
+          void uploadChunks([...chunks])
+        }
+      } else {
+        void uploadChunks([...chunks])
+      }
+    }
+
+    flushOne(this.micRecorder, this.micChunks, 'user_mic', this.micRecordStartedAtMs)
+    flushOne(this.remoteRecorder, this.remoteChunks, 'alice_out', this.remoteRecordStartedAtMs)
+    this.micRecorder = null
+    this.remoteRecorder = null
+    this.micChunks = []
+    this.remoteChunks = []
   }
 
   getState(): VoiceConnectionState {
@@ -564,16 +698,17 @@ export class VoiceSessionClient {
       const msgs = data.messages ?? []
       if (!msgs.length || !this.dc || this.dc.readyState !== 'open') return
       for (const m of msgs) {
-        const contentText = String(m.content ?? '').trim()
-        if (!contentText) continue
+        const rawText = String(m.content ?? '').trim()
+        if (!rawText) continue
         const role = m.role === 'assistant' ? 'assistant' : 'user'
+        const safeText = tagHydrationMessageIfExpired(role, rawText)
         this.dc.send(
           JSON.stringify({
             type: 'conversation.item.create',
             item: {
               type: 'message',
               role,
-              content: [{ type: role === 'assistant' ? 'text' : 'input_text', text: contentText.slice(0, 600) }],
+              content: [{ type: role === 'assistant' ? 'text' : 'input_text', text: safeText.slice(0, 600) }],
             },
           }),
         )
@@ -608,7 +743,10 @@ export class VoiceSessionClient {
       },
     }
     if (this.sessionInstructions) sessionPatch.instructions = this.sessionInstructions
-    if (this.sessionTools.length > 0) sessionPatch.tools = this.sessionTools
+    if (this.sessionTools.length > 0) {
+      sessionPatch.tools = this.sessionTools
+      sessionPatch.tool_choice = 'auto'
+    }
 
     this.dc.send(JSON.stringify({ type: 'session.update', session: sessionPatch }))
     return true
@@ -631,6 +769,9 @@ export class VoiceSessionClient {
     this.fullDuplex = enabled
     if (enabled) this.pttActive = false
     this.syncMicTrackGate()
+    const vadConfig = enabled
+      ? { type: 'semantic_vad', eagerness: 'medium', create_response: true, interrupt_response: true }
+      : null
     if (this.transport === 'openai_webrtc' && this.dc?.readyState === 'open' && !this.budgetExceeded) {
       this.dc.send(
         JSON.stringify({
@@ -639,9 +780,7 @@ export class VoiceSessionClient {
             type: 'realtime',
             audio: {
               input: {
-                turn_detection: enabled
-                  ? { type: 'server_vad', threshold: 0.65, prefix_padding_ms: 300, silence_duration_ms: 600, create_response: true, interrupt_response: true }
-                  : null,
+                turn_detection: vadConfig,
               },
             },
           },
@@ -655,9 +794,7 @@ export class VoiceSessionClient {
             type: 'realtime',
             audio: {
               input: {
-                turn_detection: enabled
-                  ? { type: 'server_vad', threshold: 0.65, prefix_padding_ms: 300, silence_duration_ms: 600, create_response: true, interrupt_response: true }
-                  : null,
+                turn_detection: vadConfig,
               },
             },
           },
@@ -729,11 +866,13 @@ export class VoiceSessionClient {
       if (epoch !== this.sessionEpoch) return
       const remoteStream = ev.streams?.[0] ?? new MediaStream([ev.track])
       void this.lipSync.attachRemoteMediaStream(remoteStream)
+      this.startMediaTrackRecorder(remoteStream, 'alice_out')
     }
 
     for (const track of stream.getAudioTracks()) {
       pc.addTrack(track, stream)
     }
+    this.startMediaTrackRecorder(stream, 'user_mic')
     void this.lipSync.attachMicLevelAnalyser(stream, (rms) => this.cb.onMicLevel?.(rms))
 
     const dc = pc.createDataChannel('oai-events')
@@ -1060,9 +1199,27 @@ export class VoiceSessionClient {
       const errObj = msg.error as { message?: string; code?: string } | undefined
       const errMsg = String(errObj?.message ?? 'OpenAI Realtime 错误')
       this.responseCreateInFlight = false
+      this.reportRunEvent({
+        category: 'voice',
+        event_type: 'realtime_error',
+        provider: 'openai_webrtc',
+        summary: errMsg.slice(0, 200),
+        payload: { code: errObj?.code ?? null, message: errMsg },
+      })
       if (!/already has an active response/i.test(errMsg)) {
         this.cb.onError?.(errMsg)
       }
+      return
+    }
+
+    if (type === 'session.updated' && via === 'webrtc') {
+      this.reportRunEvent({
+        category: 'voice',
+        event_type: 'session_updated',
+        provider: 'openai_webrtc',
+        summary: 'WebRTC session.updated confirmed',
+        payload: { tool_count: this.sessionTools.length, asr_language: this.sessionAsrLanguage },
+      })
       return
     }
 
@@ -1070,6 +1227,14 @@ export class VoiceSessionClient {
       const resp = msg.response as { id?: string } | undefined
       this.activeResponseId = resp?.id ?? `resp_${Date.now()}`
       this.responseCreateInFlight = false
+      this.turnHadBridgeToolCall = false
+      this.reportRunEvent({
+        category: 'voice',
+        event_type: 'response_created',
+        provider: 'openai_webrtc',
+        summary: `WebRTC response.created (${this.activeResponseId})`,
+        payload: { response_id: this.activeResponseId },
+      })
       return
     }
 
@@ -1078,6 +1243,7 @@ export class VoiceSessionClient {
       if (item?.type === 'function_call' && item.call_id) {
         this.pendingToolCalls.add(item.call_id)
         if (item.name && !SILENT_TOOLS.has(item.name)) {
+          this.turnHadBridgeToolCall = true
           this.cb.onToolActivity?.(item.name, 'running')
           this.cb.onSpeechState?.('thinking')
         }
@@ -1088,25 +1254,87 @@ export class VoiceSessionClient {
     if (type === 'input_audio_buffer.speech_started' || type === 'relay.interrupted') {
       this.lipSync.stopPlayback()
       this.currentAssistantText = ''
+      this.cb.onUserSpeechActive?.(true)
       this.cb.onSpeechState?.('listening')
+      if (via === 'webrtc') {
+        this.reportRunEvent({
+          category: 'voice',
+          event_type: 'speech_started',
+          provider: 'openai_webrtc',
+          summary: 'VAD speech_started',
+        })
+      }
+      return
+    }
+
+    if (type === 'input_audio_buffer.speech_stopped') {
+      this.cb.onUserSpeechActive?.(false)
+      if (via === 'webrtc') {
+        this.reportRunEvent({
+          category: 'voice',
+          event_type: 'speech_stopped',
+          provider: 'openai_webrtc',
+          summary: 'VAD speech_stopped',
+        })
+      }
+      return
+    }
+
+    if (type === 'conversation.item.input_audio_transcription.failed') {
+      this.cb.onUserSpeechActive?.(false)
+      if (via === 'webrtc') {
+        this.reportRunEvent({
+          category: 'voice',
+          event_type: 'asr_transcription_failed',
+          provider: 'openai_webrtc',
+          summary: 'WebRTC input audio transcription failed (cancelling phantom reply if active)',
+          payload: { error: msg.error ?? null, item_id: msg.item_id ?? null },
+        })
+        if (this.activeResponseId && this.dc?.readyState === 'open') {
+          this.dc.send(JSON.stringify({ type: 'response.cancel' }))
+        }
+      }
       return
     }
 
     if (type === 'conversation.item.input_audio_transcription.completed') {
+      this.cb.onUserSpeechActive?.(false)
       const text = String(msg.transcript ?? '').trim()
-      if (text && !isAsrSilenceHallucination(text)) {
-        this.lastUserTranscript = text
-        this.cb.onUserTranscript?.(text, true)
+      if (!text || isAsrSilenceHallucination(text)) {
         if (via === 'webrtc') {
-          void fetch(`/api/conversation/${encodeURIComponent(this.sessionId)}/events`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ role: 'user', source: 'openai_webrtc', text }),
-          }).catch(() => {})
+          this.reportRunEvent({
+            category: 'voice',
+            event_type: 'asr_filtered_hallucination',
+            provider: 'openai_webrtc',
+            role: 'user',
+            text,
+            summary: `Filtered ASR phantom transcript: ${text.slice(0, 80)}`,
+          })
+          // Prevent dropped phantom noise from causing an ungrounded assistant response
+          if (this.activeResponseId && this.dc?.readyState === 'open') {
+            this.dc.send(JSON.stringify({ type: 'response.cancel' }))
+          }
         }
-        if (isVoiceEstopIntent(text)) {
-          this.triggerEstopFastPath(text)
-        }
+        return
+      }
+      this.lastUserTranscript = text
+      this.cb.onUserTranscript?.(text, true)
+      if (via === 'webrtc') {
+        void fetch(`/api/conversation/${encodeURIComponent(this.sessionId)}/events`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: 'user', source: 'openai_webrtc', text }),
+        }).catch(() => {})
+        this.reportRunEvent({
+          category: 'voice',
+          event_type: 'user_transcript',
+          provider: 'openai_webrtc',
+          role: 'user',
+          text,
+        })
+      }
+      if (isVoiceEstopIntent(text)) {
+        this.triggerEstopFastPath(text)
       }
       return
     }
@@ -1159,6 +1387,27 @@ export class VoiceSessionClient {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ role: 'assistant', source: 'openai_webrtc', text: parsed.cleanText }),
           }).catch(() => {})
+          this.reportRunEvent({
+            category: 'voice',
+            event_type: 'assistant_transcript',
+            provider: 'openai_webrtc',
+            role: 'assistant',
+            text: parsed.cleanText,
+          })
+          // Client-side anti-hallucination guard when WebRTC voice front-end makes ungrounded vision/sort claims
+          if (!this.turnHadBridgeToolCall && !this.narratingVerifiedCompletion) {
+            const matched = detectClientVoiceHallucination(parsed.cleanText)
+            if (matched) {
+              this.reportRunEvent({
+                category: 'guard',
+                event_type: 'hallucination_guard',
+                provider: 'openai_webrtc',
+                summary: `Voice front-end hallucination detected (${matched})`,
+                payload: { matched, text: parsed.cleanText },
+              })
+              this.cb.onHallucinationGuard?.(matched, parsed.cleanText)
+            }
+          }
           void this.inspectWebRtcLanguageDrift(parsed.cleanText)
         }
         this.cb.onAssistantTextDone?.(parsed.cleanText)
@@ -1169,12 +1418,21 @@ export class VoiceSessionClient {
 
     if (type === 'response.done') {
       if (via === 'webrtc') {
-        const resp = msg.response as { usage?: Record<string, unknown> } | undefined
+        const resp = msg.response as { usage?: Record<string, unknown>; status?: string; id?: string } | undefined
         if (resp?.usage) {
           this.checkWebRtcBudget(resp.usage)
         }
+        this.reportRunEvent({
+          category: 'voice',
+          event_type: 'response_done',
+          provider: 'openai_webrtc',
+          summary: `WebRTC response.done (${resp?.status ?? 'ok'})`,
+          payload: { response_id: resp?.id ?? this.activeResponseId, status: resp?.status ?? null },
+        })
         this.activeResponseId = null
         this.responseCreateInFlight = false
+        this.turnHadBridgeToolCall = false
+        this.narratingVerifiedCompletion = false
         this.maybeFlushWebRtcPostToolResponse()
       }
       if (!this.lipSync.hasActiveScheduledPlayback() && this.pendingToolCalls.size === 0) {
@@ -1231,7 +1489,8 @@ export class VoiceSessionClient {
             call_id: callId,
             name,
             arguments: args,
-            async_dispatch: true,
+            source: 'openai_webrtc',
+            allowed_scope: 'voice_front',
           }),
         })
         const wrapper = (await res.json()) as { ok?: boolean; name?: string; result?: Record<string, unknown> }
@@ -1246,10 +1505,10 @@ export class VoiceSessionClient {
           toolOk ? 'done' : 'error',
           String(toolResult.message ?? toolResult.reason ?? toolResult.error ?? ''),
         )
-        if (name === 'inspect_sorting_station' && toolOk) {
-          this.cb.onExpression?.('curious', 'point_monitors')
-        } else if (name === 'execute_vla_pick_and_place' && toolOk) {
+        if (name === 'dispatch_station_task' && toolOk) {
           this.cb.onExpression?.('focused_serving', 'dispatch')
+        } else if (name === 'get_station_status' && toolOk) {
+          this.cb.onExpression?.('curious', 'point_monitors')
         } else if (!toolOk) {
           this.cb.onExpression?.('apologetic', 'shrug')
         }
@@ -1582,6 +1841,18 @@ export class VoiceSessionClient {
     }
     if (this.transport === 'openai_webrtc' && this.dc?.readyState === 'open') {
       this.lastUserTranscript = clean
+      void fetch(`/api/conversation/${encodeURIComponent(this.sessionId)}/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'user', source: 'openai_webrtc_text', text: clean }),
+      }).catch(() => {})
+      this.reportRunEvent({
+        category: 'voice',
+        event_type: 'user_send_text',
+        provider: 'openai_webrtc',
+        role: 'user',
+        text: clean,
+      })
       this.dc.send(
         JSON.stringify({
           type: 'conversation.item.create',
@@ -1625,12 +1896,45 @@ export class VoiceSessionClient {
   }
 
   /**
-   * Trigger a proactive spoken announcement or factual robot-completion report.
-   * CRITICAL SAFETY INVARIANT: ALWAYS enforces `tool_choice: 'none'` and preserves base system instructions
-   * so completion reports can NEVER autonomously hallucinate a duplicate pick-and-place call!
+   * Narrate a backend-verified VLM ReAct completion reply strictly verbatim-grounded (`tool_choice: 'none'`).
+   * Marks `narratingVerifiedCompletion` so the hallucination guard distinguishes legitimate VLM facts from voice fabrication.
+   */
+  narrateVerifiedCompletion(reply: string, ok: boolean, isEn: boolean): boolean {
+    const cleanReply = reply.trim()
+    if (!cleanReply || !this.isConnected() || this.budgetExceeded) return false
+    this.narratingVerifiedCompletion = true
+    const factualEventText = `[VERIFIED_VLM_AGENT_RESULT status=${ok ? 'ok' : 'error'}] ${cleanReply}`
+    const prompt = isEn
+      ? `The backend VLM station agent just completed its real tool run with the verified result above. Speak this exact factual conclusion warmly and concisely in 1-2 English sentences. Do NOT add unverified claims and do NOT call tools.`
+      : `后台 VLM 编排大脑刚完成了真实的视觉/机械臂任务，上方是经工具核验的唯一真实结论。请仅基于该结论用 1-2 句自然口语中文向操作员汇报（严禁自行添油加醋或调用工具）。`
+    return this.triggerProactiveCue({
+      trigger: 'robot_milestone',
+      factualEventText,
+      prompt,
+      emotion: ok ? 'celebrating' : 'apologetic',
+      gesture: ok ? 'celebrate' : 'shrug',
+    })
+  }
+
+  /**
+   * Trigger a proactive spoken announcement or backend-verified VLM completion readout.
+   * CRITICAL SAFETY INVARIANT: ALWAYS enforces `tool_choice: 'none'` and logs every cue to RunRecorder.
    */
   triggerProactiveCue(cue: VoiceProactiveCueInput): boolean {
     if (!this.isConnected() || this.budgetExceeded) return false
+    const isVerifiedResult = cue.trigger === 'robot_milestone' && Boolean(cue.factualEventText?.startsWith('[VERIFIED_VLM_AGENT_RESULT'))
+    if (isVerifiedResult) {
+      this.narratingVerifiedCompletion = true
+    }
+    this.reportRunEvent({
+      category: 'voice',
+      event_type: 'proactive_cue',
+      provider: this.transport,
+      role: 'system',
+      text: cue.prompt.slice(0, 240),
+      summary: `Proactive cue (${cue.trigger})`,
+      payload: { trigger: cue.trigger, has_factual_event: Boolean(cue.factualEventText) },
+    })
     if (this.transport === 'openai_webrtc' && this.dc?.readyState === 'open') {
       if (this.activeResponseId !== null || this.responseCreateInFlight || this.pendingToolCalls.size > 0) {
         if (cue.trigger === 'robot_milestone') {
@@ -1694,6 +1998,7 @@ export class VoiceSessionClient {
   }
 
   private cleanupTransportOnly(): void {
+    this.flushMediaTrackRecorders()
     if (this.webrtcRotationTimer !== null) {
       window.clearTimeout(this.webrtcRotationTimer)
       this.webrtcRotationTimer = null

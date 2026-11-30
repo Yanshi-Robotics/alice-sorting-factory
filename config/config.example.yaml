@@ -100,3 +100,13 @@ cameras:
 network:
   proxy_mode: "auto"           # auto | direct | socks5
   socks5_proxy_url: "socks5://127.0.0.1:1081"
+
+recording:
+  # 每次 Run 的结构化日志（timeline / VLM原图 / ReAct / 机械臂遥测 / 语音转写与音频 / 复盘报告）始终自动完整留档；
+  # 以下参数控制三摄视频录像的手动开启/关闭与视频滚动上限（超限时仅滚删最旧 MP4，完整日志永不删除）
+  video_enabled: true
+  render_composite: true
+  video_fps: 10
+  video_max_runs: 20
+  video_max_total_gb: 10.0
+  record_audio: true

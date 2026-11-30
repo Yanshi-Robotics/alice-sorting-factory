@@ -201,8 +201,8 @@ def build_diagram_1(lang: str) -> str:
     {card(24, 48, 200, 190, "3D GUI / 2D DEBUG" if is_en else "3D GUI / 2D 调试", 122 if is_en else 118, "Gate, Workshop & Shell" if is_en else "3D 车间与零 LLM 直控",
           ["· Cyber Gate + Workshop + VRM", "· 4-tier voice & SSE text chat", "· Zero-LLM direct pick / rest", "· Hold-position E-Stop (Esc)"] if is_en else ["· 3D 闸门/车间 + Alice VRM", "· 四档实时语音 & SSE 文字", "· 直抓单品 / ↩回Rest / ⏸暂停", "· 持位急停物理按钮 (Esc)"], "entry")}
 
-    {card(286, 48, 236, 190, "SYSTEM 2 · REACT" if is_en else "SYSTEM 2 · 解耦ReAct", 136, "Decoupled Voice & VLM" if is_en else "解耦语音/对话 & 双摄 VLM",
-          ["· Voice/LLM + independent vlm:", "· 4 single-purpose atomic tools", "· Stale-rescan & retry guards"] if is_en else ["· 语音/对话与独立 vlm: 混搭", "· 4 原子单职责工具（无嵌套）", "· 陈旧重扫 & 防盲重抓守卫"], "prompt", hero=True,
+    {card(286, 48, 236, 190, "SYSTEM 2 · VLM REACT" if is_en else "SYSTEM 2 · VLM中枢", 148 if is_en else 136, "Unified VLM ReAct Brain" if is_en else "统一 VLM 视觉规划大脑",
+          ["· Thin voice -> StationBridge", "· VLM owns 4 atomic tools", "· Stale/absent/Rest guards"] if is_en else ["· 语音薄前端 -> StationBridge", "· 后端 VLM 独占 4 原子工具", "· 陈旧/无物/未归位前置门禁"], "prompt", hero=True,
           cta="Live System Prompt & Snapshot" if is_en else "实时编译 System Prompt + 实况快照")}
 
     {card(596, 48, 232, 190, "SYSTEM 1 · 30 Hz", 124, "Native SmolVLA Cerebellum" if is_en else "SmolVLA 原生小脑",
@@ -215,9 +215,9 @@ def build_diagram_1(lang: str) -> str:
     return wrap_svg(
         1120,
         438,
-        "Alice Sorting Factory v1.4.0 — Three-Layer Embodied Architecture Overview" if is_en else "Alice Sorting Factory v1.4.0 — 三层具身架构总览图",
+        "Alice Sorting Factory v1.4.1 — Three-Layer Embodied Architecture Overview" if is_en else "Alice Sorting Factory v1.4.1 — 三层具身架构总览图",
         "Three-layer embodied architecture pairing 3D GUI/2D Debug and decoupled Voice+VLM System 2 with native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.",
-        "ALICE SORTING FACTORY v1.4.0 · DIAGRAM 01 / THREE-LAYER OVERVIEW" if is_en else "ALICE SORTING FACTORY v1.4.0 · 图 ① 三层具身总览",
+        "ALICE SORTING FACTORY v1.4.1 · DIAGRAM 01 / THREE-LAYER OVERVIEW" if is_en else "ALICE SORTING FACTORY v1.4.1 · 图 ① 三层具身总览",
         "Three-Layer Embodied Architecture (System 2 / System 1 / System 0)" if is_en else "三层具身架构总览（System 2 / System 1 / System 0）",
         "3 Physical Minimal Invariants: Single-Owner SOFollower Handle (0 ms torque drop) · SIGUSR1 Hold-Position E-Stop · Exclusive /dev/shm V4L2 Relay" if is_en else "严守 3 条物理最小不变量：单句柄 0 ms 掉力矩切换 · SIGUSR1 持位急停 · /dev/shm 独占双摄零 EBUSY 中继",
         edges,
@@ -321,9 +321,9 @@ def build_diagram_2(lang: str) -> str:
     return wrap_svg(
         1160,
         1002,
-        "Alice Sorting Factory v1.4.0 — Closed-Loop ReAct State Machine & 4 Single-Purpose Tools" if is_en else "Alice Sorting Factory v1.4.0 — 闭环 ReAct 状态机与 4 大单职责工具调用图",
+        "Alice Sorting Factory v1.4.1 — Closed-Loop ReAct State Machine & 4 Single-Purpose Tools" if is_en else "Alice Sorting Factory v1.4.1 — 闭环 ReAct 状态机与 4 大单职责工具调用图",
         "Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, staleness/timeout guards, and 5 clean exit states.",
-        "ALICE SORTING FACTORY v1.4.0 · DIAGRAM 02 / REACT STATE MACHINE & 4 TOOLS" if is_en else "ALICE SORTING FACTORY v1.4.0 · 图 ② 独立 ReAct 状态机与 4 工具专图",
+        "ALICE SORTING FACTORY v1.4.1 · DIAGRAM 02 / REACT STATE MACHINE & 4 TOOLS" if is_en else "ALICE SORTING FACTORY v1.4.1 · 图 ② 独立 ReAct 状态机与 4 工具专图",
         "Closed-Loop ReAct State Machine & 4 Single-Purpose Registered Tools" if is_en else "闭环 ReAct 具身状态机 & 4 大单职责注册工具调用全景图",
         "Single-purpose atomic tools · Post-pick stale rescan · Post-timeout anti-ghost-pick guard · Full <35 ms preemption" if is_en else "单职责原子工具 · 抓后库存标 stale 重扫 · 超时未归位防盲重抓 · 全向 <35 ms 零掉臂热切换",
         body,
@@ -399,18 +399,18 @@ def build_diagram_3(lang: str) -> str:
               "仅 TOP+WRIST 可见（MAIN 严格隔离）",
               "中英双语同步 + 自然句领域 ASR 提示",
           ], "prompt", hero=True, cta="Inspected Live via /api/harness/inspect" if is_en else "控制台内支持实时弹窗全文查看与复制")}
-    {card(772, 244, 318, 196, "S1", 32, "ReAct S1 · Decoupled Voice & LLM" if is_en else "ReAct S1 · 解耦语音与规划中枢",
+    {card(772, 244, 318, 196, "S1", 32, "ReAct S1 · Unified VLM Brain" if is_en else "ReAct S1 · 统一 VLM 编排中枢",
           [
-              "4-tier Voice/Dialogue (Realtime / Live / Local)",
-              "Independent TOP+WRIST vlm: config",
+              "Sole System-2 owner (settings.vlm)",
+              "Voice front-end: thin bridge only",
               "Standard Tool-Calling · <=8 rounds",
-              "Checks Rest occlusion & stale inventory",
-              "Draft-transaction live switch in Settings",
+              "Precondition stale/absent/Rest gate",
+              "Draft-transaction live switch in UI",
           ] if is_en else [
-              "四档语音/对话（Realtime / Live / 本地）",
-              "完全独立配置的 TOP+WRIST vlm: 通道",
+              "唯一 System-2 编排（settings.vlm）",
+              "语音前端仅保留薄桥接（禁物理工具）",
               "标准 Tool-Calling · 上限 8 轮",
-              "拍照前自检 Rest 遮挡与库存新鲜度",
+              "陈旧/缺物/未归位三重前置门禁",
               "设置中心草稿事务实时热切模型",
           ], "llm")}
 
@@ -463,8 +463,8 @@ def build_diagram_3(lang: str) -> str:
               "每 tick 1.2° @ 30Hz · <35 ms 随时响应急停/新任务/暂停热切换",
           ], "s0")}
 
-    {card(60, 1102, 498, 68, "10", 32, "DebugTraceLedger Redacted Audit Trail (Isolated Test Logs)" if is_en else "DebugTraceLedger 脱敏追踪账本（测试日志隔离）",
-          ["Records voice/text turns, tool_exec & E-Stop · Auto-redacts keys/paths"] if is_en else ["记录语音/文字对话、tool_exec 与急停 · 自动脱敏路径与密钥"], "infra", compact=True)}
+    {card(60, 1102, 498, 68, "10", 32, "RunRecorder & DebugTraceLedger (Per-Run Flight Recorder)" if is_en else "RunRecorder 全链路飞行记录仪 & 脱敏账本",
+          ["Structured logs + VLM frames always saved · Optional rolling MP4"] if is_en else ["每轮结构化日志+VLM原图完整留档 · 三摄录像按上限手动滚删"], "infra", compact=True)}
     {card(592, 1102, 498, 68, "11", 32, "Isolated API Key Vault (.api.key 0600 + Env)" if is_en else "共享风险隔离 API Key 管理系统（.api.key 0600）",
           ["Memory-only load · Active Voice+VLM key protection · Never echoed"] if is_en else ["只读内存加载 (.api.key 0600) · 保护激活语音/VLM 密钥 · 永不回传明文"], "infra", compact=True)}
   </g>
@@ -472,9 +472,9 @@ def build_diagram_3(lang: str) -> str:
     return wrap_svg(
         1160,
         1296,
-        "Alice Sorting Factory v1.4.0 — Full 16-Node Engineering Orchestration & Concurrency Safety Graph" if is_en else "Alice Sorting Factory v1.4.0 — 完整 16 节点工程编排与并发安全架构图",
+        "Alice Sorting Factory v1.4.1 — Full 16-Node Engineering Orchestration & Concurrency Safety Graph" if is_en else "Alice Sorting Factory v1.4.1 — 完整 16 节点工程编排与并发安全架构图",
         "Full 5-lane 16-node engineering graph covering 3D/2D entry routing, decoupled Voice+VLM System 2 loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.",
-        "ALICE SORTING FACTORY v1.4.0 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH" if is_en else "ALICE SORTING FACTORY v1.4.0 · 图 ③ 16 节点完整工程编排图",
+        "ALICE SORTING FACTORY v1.4.1 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH" if is_en else "ALICE SORTING FACTORY v1.4.1 · 图 ③ 16 节点完整工程编排图",
         "Full 16-Node Engineering Orchestration & Concurrency Safety Architecture" if is_en else "完整 16 节点工程编排与并发安全架构图",
         "Zero software action clipping · Zero EBUSY camera races · Zero cross-thread serial violations · Generation-guarded <35 ms hot-switching" if is_en else "零软件动作限幅 · 零 V4L2 抢占死锁 · 零跨线程串口违例 · 世代守卫全向 <35 ms 热切换",
         body,

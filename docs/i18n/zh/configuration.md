@@ -1,4 +1,4 @@
-# 配置、硬件接入与操作指南（`v1.4.0`）
+# 配置、硬件接入与操作指南（`v1.4.1`）
 
 [English](../../configuration.md) · [简体中文](configuration.md) · [← 返回首页](README.md)
 
@@ -72,6 +72,14 @@ robot:
   follower_port: "/dev/serial/by-id/..."
   max_duration_s: 20.0              # 原生 VLA 单次超时上限
   stop_on_rest: true                # 设为 false 可退化为纯固定时长裸跑
+
+recording:
+  video_enabled: true               # 可在设置中心手动开关；结构化日志始终完整留档
+  render_composite: true
+  video_fps: 10
+  video_max_runs: 20                # 仅滚删最旧 MP4，永不删除结构化日志与 VLM 原图
+  video_max_total_gb: 10.0
+  record_audio: true
 ```
 
 > [!NOTE]

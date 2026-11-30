@@ -558,3 +558,28 @@ def test_sim_driver_partial_camera_failure_releases_already_opened_cameras(monke
     assert "/fake/top" in released
     assert drv._caps == {}
     assert drv.torque_enabled is False
+
+
+def test_load_profile_protocol_supports_arbitrary_dynamic_canonical_tasks(tmp_path: Path) -> None:
+    from vla_runtime.worker import load_profile_protocol
+
+    profile = tmp_path / "custom-parts.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "protocol_id": "parts-sort-v2",
+                "canonical_tasks": {
+                    "bolt_m4": {"bin": "alpha", "instruction": "Put the silver M4 bolt into slot A."},
+                    "nut_m4": {"bin": "beta", "instruction": "Put the brass M4 nut into slot B."},
+                    "washer": {"bin": "gamma", "instruction": "Put the steel washer into slot C."},
+                    "spring": {"bin": "delta", "instruction": "Put the coil spring into slot D."},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    proto, tasks = load_profile_protocol(profile)
+    assert proto == "parts-sort-v2"
+    assert len(tasks) == 4
+    assert tasks[0] == "Put the silver M4 bolt into slot A."
+    assert tasks[3] == "Put the coil spring into slot D."

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1002" viewBox="0 0 1160 1002" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory v1.4.0 — Closed-Loop ReAct State Machine &amp; 4 Single-Purpose Tools</title>
+  <title id="svg-title">Alice Sorting Factory v1.4.1 — Closed-Loop ReAct State Machine &amp; 4 Single-Purpose Tools</title>
   <desc id="svg-desc">Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, staleness/timeout guards, and 5 clean exit states.</desc>
   <style>
   text {
@@ -83,7 +83,7 @@
   </defs>
 
   <rect x="1" y="1" width="1158" height="1000" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.0 · DIAGRAM 02 / REACT STATE MACHINE &amp; 4 TOOLS</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.1 · DIAGRAM 02 / REACT STATE MACHINE &amp; 4 TOOLS</text>
   <text x="28" y="54" class="canvas-hdr-title">Closed-Loop ReAct State Machine &amp; 4 Single-Purpose Registered Tools</text>
   <text x="28" y="73" class="canvas-hdr-sub">Single-purpose atomic tools · Post-pick stale rescan · Post-timeout anti-ghost-pick guard · Full &lt;35 ms preemption</text>
   <line x1="24" y1="86" x2="1136" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>

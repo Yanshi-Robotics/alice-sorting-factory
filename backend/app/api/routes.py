@@ -5,13 +5,14 @@ import asyncio
 import base64
 import contextlib
 import json
+import mimetypes
 import time
 from typing import Any, Literal
 
 import httpx
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from factory_harness import DEFAULT_SKU_REGISTRY, OPENING_GREETINGS, is_asr_hallucination
@@ -28,6 +29,7 @@ from app.core.harness_runtime import (
     ProactiveHostEngine,
     broadcast_harness_session_update,
 )
+from app.core.station_agent_bridge import resolve_vlm_orchestrator_for_settings
 from app.core.tool_executor import ToolExecutionContext, ToolExecutor
 from app.infra.health import collect_health_status, detect_sherpa_models, query_ollama_status
 from app.infra.secrets import (
@@ -152,7 +154,36 @@ class ToolExecuteRequest(BaseModel):
     call_id: str | None = None
     name: str
     arguments: dict[str, Any] | str = Field(default_factory=dict)
+    source: str | None = None
+    allowed_scope: Literal["react", "voice_front"] | None = None
     async_dispatch: bool = False
+
+
+class RunEventIngestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    category: str = Field(default="voice", max_length=64)
+    event_type: str = Field(min_length=1, max_length=128)
+    role: str = Field(default="system", max_length=32)
+    provider: str = Field(default="openai_webrtc", max_length=64)
+    text: str = Field(default="", max_length=8000)
+    summary: str = Field(default="", max_length=400)
+    turn_id: str | None = None
+    task_id: str | None = None
+    call_id: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunVideoToggleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+class RunAudioUploadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    track: Literal["user_mic", "alice_out"] = "user_mic"
+    audio_b64: str = Field(min_length=4)
+    mime_type: str = Field(default="audio/webm", max_length=64)
+    start_rel_ms: int | None = None
 
 
 class ChatCancelRequest(BaseModel):
@@ -256,7 +287,7 @@ async def get_health(request: Request) -> dict[str, Any]:
     return {
         **base,
         "app": "alice-sorting-factory",
-        "version": "1.4.0",
+        "version": "1.4.1",
         "default_ui_mode": getattr(request.app.state, "default_ui_mode", "gui"),
         "worker_state": mgr.worker_state,
         "config_status": store.get_config_status(),
@@ -310,6 +341,11 @@ async def put_settings(
         hub = getattr(request.app.state, "camera_hub", None)
         if hub is not None:
             await asyncio.to_thread(hub.close_all_channels, "switched_to_simulation")
+    rec = getattr(request.app.state, "run_recorder", None)
+    if rec is not None and updated.recording != prev_settings.recording:
+        if updated.recording.video_enabled != prev_settings.recording.video_enabled and rec.current_run_id is not None:
+            await asyncio.to_thread(rec.set_video_recording, updated.recording.video_enabled)
+        await asyncio.to_thread(rec.enforce_video_retention)
     if (
         updated.language != prev_settings.language
         or updated.language_drift_policy != prev_settings.language_drift_policy
@@ -1056,67 +1092,89 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
     keys = check_all_keys_readiness()
 
     tools_detail: list[dict[str, Any]] = []
-    for spec in executor.list_specs():
+    for spec in executor.list_specs("react"):
         tools_detail.append(
             {
                 "name": spec.name,
                 "description": spec.description,
                 "parameters": spec.parameters,
+                "scopes": list(spec.scopes),
                 "mutating": spec.mutating,
                 "requires_estop_clear": spec.requires_estop_clear,
                 "silent": spec.silent,
             }
         )
+    voice_tools_detail: list[dict[str, Any]] = [
+        {
+            "name": spec.name,
+            "description": spec.description,
+            "parameters": spec.parameters,
+            "scopes": list(spec.scopes),
+            "mutating": spec.mutating,
+            "requires_estop_clear": spec.requires_estop_clear,
+            "silent": spec.silent,
+        }
+        for spec in executor.list_specs("voice_front")
+    ]
 
+    station_profile = getattr(request.app.state, "station_profile", None)
+    sku_entries = station_profile.skus if station_profile is not None else tuple(DEFAULT_SKU_REGISTRY.values())
     canonical_tasks = [
         {
-            "sku_id": sku_id,
+            "sku_id": entry.sku_id,
             "name_zh": entry.short_name_zh,
             "bin": entry.target_bin,
             "bin_label_zh": entry.bin_label_zh,
             "canonical_instruction": entry.vla_canonical_instruction,
         }
-        for sku_id, entry in DEFAULT_SKU_REGISTRY.items()
+        for entry in sku_entries
     ]
 
+    orch_provider, orch_model, orch_effort = resolve_vlm_orchestrator_for_settings(settings)
+    is_oa_responses = orch_provider == "openai" and orch_model.lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
     active_api = (
         {
+            "role": "system2_vlm_react_orchestrator",
             "provider": "openai",
-            "model": settings.openai_chat_model,
-            "api_mode": "responses" if settings.openai_chat_model.lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")) else "chat_completions",
-            "endpoint": "https://api.openai.com/v1/responses" if settings.openai_chat_model.lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")) else "https://api.openai.com/v1/chat/completions",
-            "reasoning_effort": settings.openai_reasoning_effort,
-            "cot_source": "OpenAI Responses reasoning.summary=detailed",
+            "model": orch_model,
+            "api_mode": "responses" if is_oa_responses else "chat_completions",
+            "endpoint": "https://api.openai.com/v1/responses" if is_oa_responses else "https://api.openai.com/v1/chat/completions",
+            "reasoning_effort": orch_effort,
+            "cot_source": "OpenAI Responses VLM ReAct Brain",
         }
-        if settings.voice_tier == "cloud_realtime"
+        if orch_provider == "openai"
         else {
+            "role": "system2_vlm_react_orchestrator",
             "provider": "deepseek",
-            "model": settings.hybrid_llm_model,
+            "model": orch_model,
             "api_mode": "chat_completions",
             "endpoint": "https://api.deepseek.com/chat/completions",
             "reasoning_effort": "native",
             "cot_source": "DeepSeek delta.reasoning_content (full verbatim CoT)",
         }
-        if settings.voice_tier == "hybrid_balanced"
+        if orch_provider == "deepseek"
         else {
+            "role": "system2_vlm_react_orchestrator",
             "provider": "gemini",
-            "model": settings.gemini_chat_model,
+            "model": orch_model,
             "api_mode": "chat_completions",
             "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             "reasoning_effort": "default",
-            "cot_source": "Gemini OpenAI-compatible stream",
+            "cot_source": "Gemini Vision OpenAI-compatible stream",
         }
-        if settings.voice_tier == "gemini_live"
+        if orch_provider == "gemini"
         else {
+            "role": "system2_vlm_react_orchestrator",
             "provider": "ollama",
-            "model": settings.ollama.chat_model,
+            "model": orch_model,
             "api_mode": "ollama_native",
             "endpoint": f"{settings.ollama.base_url.rstrip('/')}/api/chat",
             "reasoning_effort": "disabled" if settings.ollama.disable_thinking else "thinking",
-            "cot_source": "Ollama message.thinking",
+            "cot_source": "Ollama VLM message.thinking",
         }
     )
 
+    rec = getattr(request.app.state, "run_recorder", None)
     return {
         "ok": True,
         "fingerprint": bundle.fingerprint,
@@ -1125,6 +1183,8 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
         "system_prompt": bundle.instructions,
         "system_prompt_chars": len(bundle.instructions),
         "tools": tools_detail,
+        "voice_frontend_tools": voice_tools_detail,
+        "active_run_id": rec.current_run_id if rec is not None else None,
         "world_snapshot": {
             "robot_backend": snap.robot_backend,
             "worker_state": snap.worker_state,
@@ -1134,17 +1194,21 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
             "max_rest_delta_deg": snap.max_rest_delta_deg,
             "arm_layer": snap.arm_layer,
             "active_queue_count": snap.active_queue_count,
+            "last_motion_outcome": snap.last_motion_outcome,
+            "active_agent_task": snap.active_agent_task,
             "inventory": snap.inventory.to_dict(),
         },
         "canonical_tasks": canonical_tasks,
         "safety_contracts": {
-            "version": "1.4.0",
-            "architecture": "Minimalist 3-Primitive Harness + Native LeRobot 0.6.1 Passthrough",
+            "version": "1.4.1",
+            "architecture": "Unified VLM System-2 ReAct Brain + Thin Voice Front-End + Native LeRobot 0.6.1 Passthrough",
             "actor_model": "single_owner_thread (so101-control-actor · 4 states: IDLE / VLA_RUN / GO_REST / ESTOP_HOLD)",
             "vla_passthrough": "Native SOFollower.send_action (zero software slew clipping; hardware gripper torque protection via SOFollower.configure)",
             "react_engine": {
+                "orchestrator": f"{orch_provider}:{orch_model}",
                 "max_rounds": MAX_REACT_ROUNDS,
                 "single_purpose_tools": 4,
+                "voice_frontend_bridge_tools": 3,
             },
             "rest_pose_deg": [0.9, -103.5, 93.9, 74.1, 14.3, 1.0],
             "retract_waypoints": ["s1_release (optional)", "s2_lift (pan frozen, z>=98mm)", "s3_hover_rest (shoulder settle barrier)", "s3_park_rest"],
@@ -1271,10 +1335,27 @@ async def get_conversation_history(session_id: str, request: Request, max_turns:
 
 @router.post("/api/conversation/{session_id}/events")
 async def post_mirror_event(session_id: str, payload: MirrorEventRequest, request: Request) -> dict[str, Any]:
+    rec = getattr(request.app.state, "run_recorder", None)
     if payload.role == "user" and is_asr_hallucination(payload.text):
+        if rec is not None:
+            rec.record_voice_event(
+                event_type="asr_filtered_hallucination",
+                provider=payload.source,
+                role="user",
+                text=payload.text,
+                payload={"session_id": session_id},
+            )
         return {"ok": True, "ignored": True, "reason": "asr_silence_hallucination"}
     hub: UnifiedConversationHub = request.app.state.conversation_hub
     ev = hub.record_event(session_id, source=payload.source, role=payload.role, event_type="message", text=payload.text)
+    if rec is not None:
+        rec.record_voice_event(
+            event_type="user_transcript" if payload.role == "user" else "assistant_transcript",
+            provider=payload.source,
+            role=payload.role,
+            text=ev.text,
+            payload={"session_id": session_id, "seq": ev.seq},
+        )
     tracer: DebugTraceLedger | None = getattr(request.app.state, "debug_tracer", None)
     if tracer is not None:
         tracer.record(
@@ -1299,14 +1380,117 @@ async def delete_conversation(session_id: str, request: Request) -> dict[str, An
 @router.post("/api/tools/execute")
 async def post_tools_execute(payload: ToolExecuteRequest, request: Request) -> dict[str, Any]:
     executor: ToolExecutor = request.app.state.tool_executor
+    raw_source = (payload.source or ("realtime" if payload.async_dispatch else "api")).strip()
+    is_voice_front_caller = (
+        payload.allowed_scope == "voice_front"
+        or payload.async_dispatch
+        or raw_source in ("realtime", "openai_webrtc", "gemini_live", "voice_front")
+    )
+    eff_scope = "voice_front" if is_voice_front_caller else payload.allowed_scope
     ctx = ToolExecutionContext(
         session_id=payload.session_id or "default",
         call_id=payload.call_id,
-        source="realtime" if payload.async_dispatch else "api",
-        async_dispatch=bool(payload.async_dispatch),
+        source=raw_source,
+        allowed_scope=eff_scope,
     )
     result = await executor.execute(payload.name, payload.arguments, ctx)
     return {"ok": bool(result.get("ok")), "name": payload.name, "result": result}
+
+
+@router.get("/api/runs")
+async def get_runs_list(request: Request, limit: int = 50) -> dict[str, Any]:
+    rec = request.app.state.run_recorder
+    return await asyncio.to_thread(rec.list_runs, limit)
+
+
+@router.get("/api/runs/current")
+async def get_current_run(request: Request) -> dict[str, Any]:
+    rec = request.app.state.run_recorder
+    return await asyncio.to_thread(rec.get_current_status)
+
+
+@router.post("/api/runs/current/video")
+async def post_current_run_video_toggle(payload: RunVideoToggleRequest, request: Request) -> dict[str, Any]:
+    """Manually enable or disable camera video recording (structured logs remain ON unconditionally)."""
+    store: SettingsStore = request.app.state.settings_store
+    rec = request.app.state.run_recorder
+    store.update({"recording": {"video_enabled": bool(payload.enabled)}})
+    status = await asyncio.to_thread(rec.set_video_recording, bool(payload.enabled))
+    return {"ok": True, "video_enabled": bool(payload.enabled), **status}
+
+
+@router.post("/api/runs/current/stop")
+async def post_current_run_stop(request: Request) -> dict[str, Any]:
+    rec = request.app.state.run_recorder
+    manifest = await asyncio.to_thread(rec.stop_run, reason="manual_stop", wait_composite=False)
+    return {"ok": True, "stopped": manifest is not None, "manifest": manifest}
+
+
+@router.get("/api/runs/{run_id}")
+async def get_run_detail(run_id: str, request: Request) -> dict[str, Any]:
+    rec = request.app.state.run_recorder
+    detail = await asyncio.to_thread(rec.get_run_detail, run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found")
+    return detail
+
+
+@router.post("/api/runs/{run_id}/events")
+async def post_run_event(run_id: str, payload: RunEventIngestRequest, request: Request) -> dict[str, Any]:
+    rec = request.app.state.run_recorder
+    if payload.category == "voice":
+        entry = await asyncio.to_thread(
+            rec.record_voice_event,
+            event_type=payload.event_type,
+            provider=payload.provider,
+            role=payload.role,
+            text=payload.text,
+            turn_id=payload.turn_id,
+            task_id=payload.task_id,
+            call_id=payload.call_id,
+            payload={**payload.payload, "client_run_id": run_id},
+        )
+        return {"ok": True, "run_id": rec.current_run_id, "event": entry}
+    entry = await asyncio.to_thread(
+        rec.record_event,
+        category=payload.category,
+        event_type=payload.event_type,
+        turn_id=payload.turn_id,
+        task_id=payload.task_id,
+        call_id=payload.call_id,
+        summary=payload.summary or payload.text[:200] or payload.event_type,
+        payload={**payload.payload, "provider": payload.provider, "role": payload.role, "text": payload.text, "client_run_id": run_id},
+    )
+    return {"ok": True, "run_id": rec.current_run_id, "event": entry}
+
+
+@router.post("/api/runs/{run_id}/media/audio")
+async def post_run_audio(run_id: str, payload: RunAudioUploadRequest, request: Request) -> dict[str, Any]:
+    rec = request.app.state.run_recorder
+    raw_b64 = payload.audio_b64.split(",", 1)[1] if payload.audio_b64.startswith("data:") else payload.audio_b64
+    try:
+        audio_bytes = base64.b64decode(raw_b64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 audio payload: {exc}") from exc
+    eff_run_id = None if run_id in ("current", "active") else run_id
+    return await asyncio.to_thread(
+        rec.save_audio_track,
+        run_id=eff_run_id,
+        track=payload.track,
+        audio_bytes=audio_bytes,
+        mime_type=payload.mime_type,
+        start_rel_ms=payload.start_rel_ms,
+    )
+
+
+@router.get("/api/runs/{run_id}/files/{rel_path:path}")
+async def get_run_file(run_id: str, rel_path: str, request: Request) -> FileResponse:
+    rec = request.app.state.run_recorder
+    fpath = await asyncio.to_thread(rec.resolve_run_file, run_id, rel_path)
+    if fpath is None:
+        raise HTTPException(status_code=404, detail="Run artifact not found")
+    media_type, _ = mimetypes.guess_type(str(fpath))
+    return FileResponse(fpath, media_type=media_type or "application/octet-stream")
 
 
 @router.post("/api/chat/cancel")

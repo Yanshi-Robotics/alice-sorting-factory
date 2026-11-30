@@ -20,6 +20,7 @@ from app.core.expression_tags import (
     infer_expression_from_text,
 )
 from app.core.harness_runtime import FactoryHarnessRuntime
+from app.core.station_agent_bridge import resolve_vlm_orchestrator_for_settings
 from app.core.tool_executor import ToolExecutionContext, ToolExecutor
 from app.infra.secrets import check_key_readiness
 from app.infra.settings import AppRuntimeSettings, SettingsStore
@@ -31,7 +32,7 @@ class TurnCancelledError(RuntimeError):
 
 DEFAULT_HYDRATION_MAX_TURNS = 12
 MAX_HISTORY_MESSAGES = 24
-MAX_REACT_ROUNDS = 8
+MAX_REACT_ROUNDS = 12
 
 
 def split_sentences_for_tts(text: str) -> list[str]:
@@ -43,13 +44,9 @@ def split_sentences_for_tts(text: str) -> list[str]:
 
 
 def _active_provider_for_settings(settings: AppRuntimeSettings) -> tuple[str, str]:
-    if settings.voice_tier == "cloud_realtime":
-        return "openai", settings.openai_chat_model
-    if settings.voice_tier == "gemini_live":
-        return "gemini", settings.gemini_chat_model
-    if settings.voice_tier == "hybrid_balanced":
-        return "deepseek", settings.hybrid_llm_model
-    return "ollama", settings.ollama.chat_model
+    """Dragon-Level Invariant: System-2 ReAct orchestration ALWAYS uses the configured VLM (`settings.vlm`)."""
+    provider, model, _ = resolve_vlm_orchestrator_for_settings(settings)
+    return provider, model
 
 
 def _summarize_tool_result(tool_name: str, res: dict[str, Any]) -> str:
@@ -112,6 +109,7 @@ class UnifiedConversationHub:
         robot_worker: Any,
         harness: FactoryHarnessRuntime,
         debug_tracer: Any | None = None,
+        run_recorder: Any | None = None,
         max_sessions: int = 32,
     ) -> None:
         self._settings_store = settings_store
@@ -120,6 +118,7 @@ class UnifiedConversationHub:
         self._robot_worker = robot_worker
         self._harness = harness
         self._debug_tracer = debug_tracer
+        self._run_recorder = run_recorder
         self._max_sessions = max_sessions
         self._sessions: OrderedDict[str, list[TimelineEvent]] = OrderedDict()
         self._session_locks: dict[str, asyncio.Lock] = {}
@@ -127,6 +126,9 @@ class UnifiedConversationHub:
         self._active_cancels: dict[str, asyncio.Event] = {}
         self._drift_sessions: set[str] = set()
         self._tool_executor.set_event_recorder(self.record_event)
+
+    def set_run_recorder(self, recorder: Any | None) -> None:
+        self._run_recorder = recorder
 
     def _get_lock(self, session_id: str) -> asyncio.Lock:
         sid = (session_id or "default").strip() or "default"
@@ -388,6 +390,8 @@ class UnifiedConversationHub:
         self,
         *,
         provider: str,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
         messages: list[dict[str, Any]],
         settings: AppRuntimeSettings,
         tools: list[dict[str, Any]],
@@ -407,6 +411,8 @@ class UnifiedConversationHub:
             messages,
             settings,
             provider=provider,
+            model=model,
+            reasoning_effort=reasoning_effort,
             tools=tools or None,
             tool_choice="auto",
             temperature=temp,
@@ -453,6 +459,7 @@ class UnifiedConversationHub:
         *,
         source: str = "text_chat",
         turn_id: str | None = None,
+        task_id: str | None = None,
         cancel_event: asyncio.Event | None = None,
         on_sentence: Callable[[str, int, bool], Awaitable[None]] | None = None,
         on_tool_call: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
@@ -503,17 +510,19 @@ class UnifiedConversationHub:
                     self._settings_store, self._robot_worker, target="chat_sse", drift_reinforcement=drift_flag
                 )
                 self._drift_sessions.discard(sid)
-                provider, configured_model = _active_provider_for_settings(settings)
+                provider, configured_model, vlm_reasoning_effort = resolve_vlm_orchestrator_for_settings(settings)
 
                 if on_meta is not None:
                     await on_meta(
                         {
                             "provider": provider,
                             "model": configured_model,
+                            "orchestrator_role": "system2_vlm_react",
                             "harness_fingerprint": bundle.fingerprint,
                             "tools_count": len(bundle.tools),
                             "language": bundle.language,
                             "turn_id": tid,
+                            "task_id": task_id,
                         }
                     )
 
@@ -580,6 +589,8 @@ class UnifiedConversationHub:
                         try:
                             cur = await self._run_single_llm_stream(
                                 provider=provider,
+                                model=configured_model,
+                                reasoning_effort=vlm_reasoning_effort,
                                 messages=messages,
                                 settings=settings,
                                 tools=bundle.tools,
@@ -616,7 +627,15 @@ class UnifiedConversationHub:
                         non_silent_tcs = [tc for tc in pass_tcs if not self._tool_executor.is_silent(str(tc.get("name") or ""))]
 
                         for stc in silent_tcs:
-                            s_ctx = ToolExecutionContext(session_id=sid, call_id=str(stc.get("id") or f"tc_{uuid.uuid4().hex[:6]}"), source=source, turn_id=tid, send_client=send_client)
+                            s_ctx = ToolExecutionContext(
+                                session_id=sid,
+                                call_id=str(stc.get("id") or f"tc_{uuid.uuid4().hex[:6]}"),
+                                source=source,
+                                turn_id=tid,
+                                task_id=task_id,
+                                allowed_scope="react",
+                                send_client=send_client,
+                            )
                             sres = await self._tool_executor.execute(str(stc.get("name") or ""), stc.get("arguments") or "{}", s_ctx)
                             if sres.get("ok"):
                                 emotion = str(sres.get("emotion") or emotion)
@@ -659,7 +678,15 @@ class UnifiedConversationHub:
                                 await on_tool_call({"call_id": tc_id, "name": tname, "arguments": parsed_args, "silent": False})
 
                             t_t0 = time.monotonic()
-                            tc_ctx = ToolExecutionContext(session_id=sid, call_id=tc_id, source=source, turn_id=tid, send_client=send_client)
+                            tc_ctx = ToolExecutionContext(
+                                session_id=sid,
+                                call_id=tc_id,
+                                source=source,
+                                turn_id=tid,
+                                task_id=task_id,
+                                allowed_scope="react",
+                                send_client=send_client,
+                            )
                             res = await self._tool_executor.execute(tname, raw_args, tc_ctx)
                             tool_ms = round((time.monotonic() - t_t0) * 1000.0, 1)
                             action = tname
@@ -720,6 +747,22 @@ class UnifiedConversationHub:
                 llm_meta["total_latency_ms"] = llm_meta["latency_ms"]
 
                 self.record_event(sid, source=source, role="assistant", event_type="message", text=reply_text, turn_id=tid, payload={"action": action, "react_rounds": round_idx, "reasoning": full_reasoning, "llm_meta": llm_meta})
+                if self._run_recorder is not None:
+                    self._run_recorder.record_react_turn(
+                        session_id=sid,
+                        turn_id=tid,
+                        task_id=task_id,
+                        source=source,
+                        user_text=clean_user,
+                        reply_text=reply_text,
+                        reasoning=full_reasoning,
+                        action=action,
+                        react_rounds=round_idx,
+                        prompt_fingerprint=bundle.fingerprint,
+                        harness_steps=harness_steps,
+                        tool_events=tool_events,
+                        llm_meta=llm_meta,
+                    )
                 if self._debug_tracer is not None:
                     self._debug_tracer.record(
                         kind="llm_turn",

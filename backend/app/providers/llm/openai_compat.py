@@ -209,6 +209,7 @@ class OpenAICompatLLMProvider:
         *,
         provider: str | None = None,
         model: str | None = None,
+        reasoning_effort: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] = "auto",
         json_schema: dict[str, Any] | None = None,
@@ -221,6 +222,7 @@ class OpenAICompatLLMProvider:
             async for delta in self._stream_ollama(
                 messages,
                 settings,
+                model_override=model,
                 tools=tools,
                 json_schema=json_schema,
                 json_system_prompt=json_system_prompt,
@@ -234,6 +236,7 @@ class OpenAICompatLLMProvider:
             settings,
             provider=eff_provider,
             model_override=model,
+            reasoning_effort=reasoning_effort,
             tools=tools,
             tool_choice=tool_choice,
             json_schema=json_schema,
@@ -248,12 +251,14 @@ class OpenAICompatLLMProvider:
         messages: list[dict[str, Any]],
         settings: AppRuntimeSettings,
         *,
+        model_override: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         json_schema: dict[str, Any] | None = None,
         json_system_prompt: str | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> AsyncIterator[StreamDelta]:
         url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
+        eff_model = (model_override or "").strip() or settings.ollama.chat_model
         eff_num_gpu, num_gpu_clamped = effective_ollama_num_gpu(settings)
         t0 = time.monotonic()
 
@@ -265,7 +270,7 @@ class OpenAICompatLLMProvider:
                 else _with_system_prompt(messages, json_system_prompt)
             )
             payload: dict[str, Any] = {
-                "model": settings.ollama.chat_model,
+                "model": eff_model,
                 "messages": eff_messages,
                 "stream": bool(can_stream),
                 "think": not settings.ollama.disable_thinking,
@@ -359,7 +364,7 @@ class OpenAICompatLLMProvider:
                     kind="done",
                     meta={
                         "provider": "ollama_native",
-                        "model": settings.ollama.chat_model,
+                        "model": eff_model,
                         "streamed": True,
                         "tools_supported": not retry_without_tools,
                         "num_gpu": eff_num_gpu,
@@ -381,7 +386,7 @@ class OpenAICompatLLMProvider:
             raw_content = str(msg.get("content") or "")
             meta = {
                 "provider": "ollama_native",
-                "model": settings.ollama.chat_model,
+                "model": eff_model,
                 "streamed": False,
                 "num_gpu": eff_num_gpu,
                 "num_gpu_clamped_for_vram": num_gpu_clamped,
@@ -425,6 +430,7 @@ class OpenAICompatLLMProvider:
         *,
         provider: str,
         model_override: str | None = None,
+        reasoning_effort: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] = "auto",
         json_schema: dict[str, Any] | None = None,
@@ -462,7 +468,12 @@ class OpenAICompatLLMProvider:
                         force_chat = bool(getattr(self._client_factory, "force_chat_completions", False))
                         if provider == "openai" and _is_openai_reasoning_model(model) and not force_chat:
                             instructions, resp_input = _messages_to_responses_input(messages)
-                            raw_effort = getattr(settings, "openai_reasoning_effort", "low") or "low"
+                            raw_effort = (
+                                reasoning_effort
+                                or getattr(settings.vlm, "reasoning_effort", "")
+                                or getattr(settings, "openai_reasoning_effort", "low")
+                                or "low"
+                            )
                             effort = normalize_openai_reasoning_effort(model, raw_effort)
                             resp_payload: dict[str, Any] = {
                                 "model": model,

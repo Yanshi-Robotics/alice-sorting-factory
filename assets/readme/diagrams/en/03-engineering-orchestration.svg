@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1296" viewBox="0 0 1160 1296" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory v1.4.0 — Full 16-Node Engineering Orchestration &amp; Concurrency Safety Graph</title>
+  <title id="svg-title">Alice Sorting Factory v1.4.1 — Full 16-Node Engineering Orchestration &amp; Concurrency Safety Graph</title>
   <desc id="svg-desc">Full 5-lane 16-node engineering graph covering 3D/2D entry routing, decoupled Voice+VLM System 2 loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
   <style>
   text {
@@ -83,7 +83,7 @@
   </defs>
 
   <rect x="1" y="1" width="1158" height="1294" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.0 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.1 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH</text>
   <text x="28" y="54" class="canvas-hdr-title">Full 16-Node Engineering Orchestration &amp; Concurrency Safety Architecture</text>
   <text x="28" y="73" class="canvas-hdr-sub">Zero software action clipping · Zero EBUSY camera races · Zero cross-thread serial violations · Generation-guarded &lt;35 ms hot-switching</text>
   <line x1="24" y1="86" x2="1136" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
@@ -186,12 +186,12 @@
   <rect x="772" y="244" width="318" height="196" rx="11" class="card-llm"/>
   <rect x="783" y="253" width="32" height="19" rx="9.5" class="badge-llm"/>
   <text x="799.0" y="266" text-anchor="middle" class="mono badge-txt">S1</text>
-  <text x="784" y="290" class="card-title">ReAct S1 · Decoupled Voice &amp; LLM</text>
-  <text x="784" y="309.0" class="mono card-sub">4-tier Voice/Dialogue (Realtime / Live / Local)</text>
-  <text x="784" y="327.0" class="mono card-sub">Independent TOP+WRIST vlm: config</text>
+  <text x="784" y="290" class="card-title">ReAct S1 · Unified VLM Brain</text>
+  <text x="784" y="309.0" class="mono card-sub">Sole System-2 owner (settings.vlm)</text>
+  <text x="784" y="327.0" class="mono card-sub">Voice front-end: thin bridge only</text>
   <text x="784" y="345.0" class="mono card-sub">Standard Tool-Calling · &lt;=8 rounds</text>
-  <text x="784" y="363.0" class="mono card-sub">Checks Rest occlusion &amp; stale inventory</text>
-  <text x="784" y="381.0" class="mono card-sub">Draft-transaction live switch in Settings</text>
+  <text x="784" y="363.0" class="mono card-sub">Precondition stale/absent/Rest gate</text>
+  <text x="784" y="381.0" class="mono card-sub">Draft-transaction live switch in UI</text>
   </g>
 
     <g>
@@ -264,8 +264,8 @@
   <rect x="60" y="1102" width="498" height="68" rx="11" class="card-infra"/>
   <rect x="71" y="1111" width="32" height="19" rx="9.5" class="badge-infra"/>
   <text x="87.0" y="1124" text-anchor="middle" class="mono badge-txt">10</text>
-  <text x="72" y="1141" class="card-title">DebugTraceLedger Redacted Audit Trail (Isolated Test Logs)</text>
-  <text x="72" y="1158.0" class="mono card-sub">Records voice/text turns, tool_exec &amp; E-Stop · Auto-redacts keys/paths</text>
+  <text x="72" y="1141" class="card-title">RunRecorder &amp; DebugTraceLedger (Per-Run Flight Recorder)</text>
+  <text x="72" y="1158.0" class="mono card-sub">Structured logs + VLM frames always saved · Optional rolling MP4</text>
   </g>
     <g>
   <rect x="592" y="1102" width="498" height="68" rx="11" class="card-infra"/>

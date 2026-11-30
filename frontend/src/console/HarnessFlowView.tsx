@@ -162,97 +162,94 @@ const FLOW_NODE_SPECS: FlowNodeSpec[] = [
   {
     id: 'tools_schema',
     badge: '3B',
-    title: '4 大单职责原子工具 Schema 契约',
+    title: '双域隔离工具契约（语音薄前端 3 桥接 + VLM ReAct 4 物理工具）',
     layer: 's2',
-    layerLabel: 'System 2 · 注册工具说明书（严守单一职责）',
+    layerLabel: 'System 2 · Profile 驱动工具与内核权限防火墙',
     file: 'core-harness/factory_harness/prompt_compiler.py + backend/app/domains/factory/domain.py',
-    summary: '彻底移除隐藏 checkpoint_vlm 嵌套回调，每个工具只做一件事并如实返回物理/视觉观测。',
-    inputs: ['build_localized_tool_definitions()', 'so101-sort-en3.json 单源 SKU 枚举（guoren / nangua / mahua）'],
+    summary: '语音薄前端仅可见 3 个桥接工具（dispatch_station_task / cancel_station_task / get_station_status + 静默表情），严禁直触机械臂或视觉；4 大物理/视觉工具仅供统一 VLM System-2 ReAct 调用，参数与枚举全部从 Station Profile 动态编译。',
+    inputs: ['build_voice_frontend_tool_definitions()', 'build_react_tool_definitions(profile)', 'hardware/profiles/*.json 单源工位 Profile'],
     mechanics: [
-      'T1 get_arm_pose_status()：<2 ms 只读读取 6 关节角与 in_rest_envelope。',
-      'T2 inspect_sorting_station(reason?)：TOP+WRIST 双摄 VLM 盘点绿垫、三仓与未知异物（严禁 MAIN）。',
-      'T3 execute_vla_pick_and_place(sku_id, max_duration_s=20.0)：跑一次原生 30Hz 零限幅 LeRobot VLA 并返回耗时、Hz、stop_reason 与最终关节角。',
-      'T4 return_arm_to_rest(reason?)：抢占当前动作并通过 3 路点防刮板 + 肩轴收敛栅栏归位 Rest。',
+      '语音薄前端工具（scope="voice_front"）：dispatch_station_task / cancel_station_task / get_station_status，非阻塞转交后台 VLM ReAct。',
+      'VLM System-2 工具（scope="react"）：T1 get_arm_pose_status / T2 inspect_sorting_station / T3 execute_vla_pick_and_place / T4 return_arm_to_rest。',
+      'ToolExecutor 内核防火墙：若 voice_front 越权请求物理或 VLM 工具，直接拒绝返回 tool_scope_forbidden 并记入 RunRecorder。',
     ],
-    outputs: ['注入 ReAct S1_REASON 供模型自主多轮组合调用'],
+    outputs: ['语音薄前端 → StationAgentBridge → 统一 VLM ReAct 闭环'],
   },
   {
     id: 'system_prompt',
     badge: '3C',
-    title: '极简实时 System Prompt（核心产物）',
+    title: 'Profile 驱动双 Prompt 编译器（纯一般原则 · 零硬编码脚本）',
     layer: 'prompt',
     layerLabel: 'System 2 · Core-Harness Prompt 编译器',
     file: 'core-harness/factory_harness/prompt_compiler.py',
-    summary: '砍掉冗长官僚条款后压缩至 ~500 字以内：聚焦 Alice 角色、三仓映射、TOP+WRIST 视角红线、真机实调原则与实时工位快照。',
-    inputs: ['3A WorldSnapshot（每轮实时刷新）', '3B 4 大单职责原子工具契约', '语言双锁'],
+    summary: '彻底拆分两份严格隔离的 System Prompt：语音前端只管听/说/闲聊与桥接派发；VLM ReAct 仅含通用物理具身与证据原则，物料与料盒清单全部动态加载自 Profile。',
+    inputs: ['3A WorldSnapshot（每轮实时刷新）', 'StationProfileSpec 动态物料/料盒契约', '语言双锁'],
     mechanics: [
-      '严禁空口假装执行：必须调用真实工具并依据工具返回值汇报。',
-      '看不清台面或抓放后需要确认结果时显式调用 inspect_sorting_station；机械臂偏离 Rest 可能遮挡 TOP 时先调 return_arm_to_rest。',
-      '零 10s 切片 / X1–X7 / checkpoint_vlm 历史包袱，保持最高指令信噪比。',
+      '严禁语音模型空口宣称看到物品或虚报动作进度；主动闲聊严格限制在无对话/无任务且完全静默 ≥5s 后触发。',
+      'VLM ReAct 通用原则：先证据后行动、抓前须新鲜有效库存且数量>0、未回 Rest 遮挡镜头先归位、每步基于真实观测闭环收敛。',
     ],
-    outputs: ['CompiledPromptBundle（完整 instructions + tools + SHA-256 指纹）'],
+    outputs: ['CompiledPromptBundle（instructions + scoped tools + SHA-256 指纹）'],
   },
   {
     id: 'llm_round1',
     badge: 'S1',
-    title: 'ReAct S1 · REASON（标准多轮 Tool-Calling 中枢）',
+    title: 'ReAct S1 · REASON（唯一 System-2 VLM 多轮编排中枢）',
     layer: 'llm',
-    layerLabel: 'ReAct 核心态 · System 2 VLM/LLM Agent',
-    file: 'backend/app/core/conversation_hub.py + providers/llm/openai_compat.py',
-    summary: '教科书级标准 Tool-Calling 循环（上限 8 轮）：每轮结合上一轮真实物理/视觉 role="tool" 观测自主决策调用工具或自然收敛回复。',
-    inputs: ['每轮刷新后的极简 System Prompt', '历史对话 + 本轮累计 assistant(tool_calls) 与 role=tool 真实观测'],
+    layerLabel: 'ReAct 核心态 · 统一 VLM System-2 Agent (settings.vlm)',
+    file: 'backend/app/core/conversation_hub.py + backend/app/core/station_agent_bridge.py',
+    summary: '无论语音前端（dispatch_station_task）还是文字控制台，所有具身操作统一进入由 settings.vlm 驱动的标准 ReAct 多轮循环（上限 12 轮），结合每轮真实 role="tool" 观测自主决策与收敛。',
+    inputs: ['每轮刷新的 Profile-driven System Prompt', '历史对话 + 累计 assistant(tool_calls) 与 role=tool 真实观测'],
     mechanics: [
-      '支持 OpenAI /v1/responses、DeepSeek Chat Completions、Gemini 与本机 Ollama，支持在门禁和控制台一键切换模型。',
-      '彻底移除 MAX_PICKS_PER_SKU_TURN=2 硬拦截、X1–X7 状态机与伪造用户消息的 posture_guardrail。',
-      '拿到真实观测确认完成后不再发 tool_call，直接流式输出简洁口语汇报。',
+      '唯一大脑：统一解析 settings.vlm（OpenAI / Gemini / DeepSeek / Ollama），确保语音与文字共享同等视觉理解与多步推理智力。',
+      '非阻塞协同：语音前端派发后立即友好确认并保持双工对话；后台 VLM ReAct 完成后经 /ws/state 推送 station_agent_completed 由 Alice 忠实播报。',
     ],
-    outputs: ['有 tool_call → 进入 S2 ToolExecutor', '无 tool_call → 自然完成退出'],
+    outputs: ['有 tool_call → 进入 S2 ToolExecutor', '无 tool_call → 经 station_agent_completed 收敛播报'],
   },
   {
     id: 'tool_executor',
     badge: 'S2',
-    title: 'ReAct S2 · ToolExecutor 非阻塞安全闸门',
+    title: 'ReAct S2 · ToolExecutor 作用域防火墙与全量 RunRecorder',
     layer: 'tool',
-    layerLabel: 'ReAct 派发态 · 单一安全执行闸门 & 并发语音派发',
-    file: 'backend/app/core/tool_executor.py + backend/app/api/routes.py',
-    summary: '执行 Pydantic 强校验、E-Stop 互锁与精确 call_id 去重；在 3D 实时语音链路上支持 async_dispatch 后台派发，使开始分拣与 Alice 语音确认同步进行，任务结束后由 /ws/state 触发结果播报。',
-    inputs: ['S1_REASON 或实时语音发出的 function_call（T1 / T2 / T3 / T4）'],
+    layerLabel: 'ReAct 派发态 · 安全闸门 & 每次运行全量录档',
+    file: 'backend/app/core/tool_executor.py + backend/app/core/run_recorder.py',
+    summary: '执行 Scope 防火墙、Pydantic 强校验、E-Stop 互锁、通用前提条件守卫（离位/过期库存/目标为0拒绝）与精确 call_id 去重，并实时写入关联 ID 的 RunRecorder 时间线。',
+    inputs: ['VLM ReAct (scope="react") 或语音桥接 (scope="voice_front") 发出的 function_call'],
     mechanics: [
-      'Pydantic extra="forbid" 严格校验；estop_latched=True 时无条件拦截 T3/T4 运动调用。',
-      '叶锁仅覆盖纳秒级内存字典操作；实时语音启用 async_dispatch=True 时 <5 ms 返回 dispatched_running，彻底消除 15–20 s 语音静默卡顿。',
-      '同 call_id 精确去重；不同 call_id 连续调用同一 SKU 100% 放行。',
+      '内核作用域防火墙：voice_front 仅允许调用桥接与静默表情工具，任何直接调用物理/视觉工具的尝试一律硬拦截。',
+      '通用前提守卫：execute_vla_pick_and_place 自动校验 arm_in_rest_envelope、inventory 新鲜度及目标数量 > 0（纯状态检查，零任务特化硬编码）。',
+      '全量 RunRecorder：每次运行自动落盘 timeline.jsonl、VLM 实发原图、ReAct 思考、SO-101 轨迹、语音转写/音频与可开关的三摄 MP4。',
     ],
-    outputs: ['分发至 4 大单职责工具处理器执行真实硬件/双摄动作'],
+    outputs: ['分发至对应作用域工具并同步写入 temp/runs/ 全量复盘档案'],
   },
   {
     id: 'vlm_planner',
     badge: 'T2',
-    title: '注册工具 T2 · inspect_sorting_station（双摄 VLM）',
+    title: '注册工具 T2 · inspect_sorting_station（双摄 VLM + 原图留档）',
     layer: 's2',
     layerLabel: 'ReAct S3 工具 · 双机器人视角感知',
     file: 'backend/app/providers/vision/vlm_inspector.py + domains/factory/domain.py',
-    summary: '仅抓取 TOP 俯视 + WRIST 腕部两路机器人实拍帧（严格排除人类观察用的 MAIN），结构化盘点绿垫 3 类零食、三仓计数与未知异物。',
+    summary: '仅抓取 TOP 俯视 + WRIST 腕部两路机器人实拍帧（严格排除人类观察用的 MAIN），按当前 Station Profile 动态生成 JSON Schema 盘点，并将实发 JPEG 原图逐帧存档至 vlm/frames/。',
     inputs: ['TOP (/dev/shm 原子帧或 V4L2) + WRIST (/dev/shm 原子帧, already_oriented=True 防双重翻转)'],
     mechanics: [
-      '由 System 2 显式调用或操作员点击直控栏「🔍 双摄扫描」触发，不再暗中嵌套在 VLA 工具内部。',
-      '自动附带 arm_in_rest_envelope 与遮挡提示，帮助 Agent 决定是否先回 Rest 再复检。',
+      '由统一 VLM System-2 显式调用或直控按钮触发；空垫时诚实返回全 0，严禁脑补或沿用过期记忆。',
+      '自动附带 inspection_id、实发原图路径与 arm_in_rest_envelope 遮挡提示，方便在「运行录档复盘」逐帧核验。',
     ],
-    outputs: ['结构化库存 JSON 回传 S4_OBSERVE 或直控面板'],
+    outputs: ['结构化库存 JSON + inspection_id 回传 S4_OBSERVE 与 RunRecorder'],
   },
   {
     id: 'llm_round2',
     badge: 'S4',
-    title: 'ReAct S4 · OBSERVE 真实观测回流',
+    title: 'ReAct S4 · OBSERVE 真实观测回流与统一复盘',
     layer: 'llm',
     layerLabel: 'ReAct 观测态 & 终态收敛',
-    file: 'backend/app/core/conversation_hub.py',
-    summary: '将 T1–T4 返回的真实关节角、耗时、stop_reason 与双摄库存原样封装为 role="tool" 送回 S1_REASON，无任何隐藏状态改写。',
+    file: 'backend/app/core/conversation_hub.py + backend/app/core/run_recorder.py',
+    summary: '将 T1–T4 返回的真实关节角、耗时、stop_reason 与双摄库存原样封装为 role="tool" 送回 S1_REASON，并全量归档至 temp/runs/ 供视频/语音/VLM/ReAct 同步复盘。',
     inputs: ['T1–T4 返回的真实结构化字典（自动剥离前端内部表情元组）'],
     mechanics: [
-      '清晰收敛路径：无 tool_call 正常结束、回 Rest 结束、达 8 轮上限收尾、新指令/暂停热抢占或 SIGUSR1 急停硬中断。',
-      '每轮步骤耗时、工具明细与完整 CoT 实时推送前端气泡并持久化写入 DebugTraceLedger。',
+      '清晰收敛路径：无 tool_call 正常结束、回 Rest 结束、达 12 轮上限收尾、新指令/暂停热抢占或 SIGUSR1 急停硬中断。',
+      '每轮步骤耗时、工具明细、完整 CoT 与实发帧统一以 turn_id/task_id/inspection_id/pick_id 关联入库。',
     ],
-    outputs: ['继续下一轮 S1_REASON，或输出最终口语汇报并干净退出循环'],
+    outputs: ['继续下一轮 S1_REASON，或输出最终核验结论经由 Alice 口语汇报'],
   },
   {
     id: 'vla_system1',
@@ -688,7 +685,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
     <div className="eng-subpage eng-flow-page">
       <div className="eng-flow-container">
         <header className="eng-flow-hero">
-          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.4.0 · 3D GUI + REALTIME VOICE + MINIMALIST HARNESS</div>
+          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.4.1 · 3D GUI + REALTIME VOICE + MINIMALIST HARNESS</div>
           <h2>
             {isEn
               ? 'Embodied 3-Layer Architecture, ReAct Tool Loop & Complete Harness Orchestration Map'
@@ -697,14 +694,14 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
           <p className="eng-flow-hero-desc">
             {isEn ? (
               <>
-                Aligned with the Season 1 EP17/EP26 course diagrams and running live on v1.4.0:{' '}
+                Aligned with the Season 1 EP17/EP26 course diagrams and running live on v1.4.1:{' '}
                 <strong>① Three-Layer Embodied Stack</strong> (System 2 Brain → 3 Canonical VLA Prompts → System 1 30 Hz VLA → System 0 Spine + 3-Package Full-Stack) →{' '}
                 <strong>② ReAct Tool Loop &amp; 3 Concrete Snack Sorting Calls</strong> (with real snack thumbnails) →{' '}
                 <strong>③ Complete ①→⑥ Harness Orchestration Map</strong>. Click any card to inspect live prompts, schemas, and safety contracts.
               </>
             ) : (
               <>
-                与课程 EP17 / EP26 架构图谱保持同源并实时接入 v1.4.0 真机状态：<strong>① 三层具身架构总览</strong>（System 2 大脑 → 3 条规范英文指令契约 → System 1 30 Hz 小脑 → System 0 安全脊髓 + 三包全栈边界） →{' '}
+                与课程 EP17 / EP26 架构图谱保持同源并实时接入 v1.4.1 真机状态：<strong>① 三层具身架构总览</strong>（System 2 大脑 → 3 条规范英文指令契约 → System 1 30 Hz 小脑 → System 0 安全脊髓 + 三包全栈边界） →{' '}
                 <strong>② 极简 ReAct 工具闭环 &amp; 3 个具象零食 VLA 分拣调用</strong>（附实物图与仓位映射） →{' '}
                 <strong>③ 完整 ①→⑥ Harness 工程编排总图</strong>。点击任意模块均可弹窗查看实时 Prompt、工具 Schema 与源码契约。
               </>
@@ -827,8 +824,8 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                 </text>
                 <text x="76" y="206" fontSize="14" style={{ fill: 'var(--hd-text-body)' }}>
                   {isEn
-                    ? `• ReAct (≤${maxRounds} rounds) dispatches 4 tools; Realtime voice runs async_dispatch concurrently`
-                    : `• 多轮 ReAct（≤${maxRounds} 轮）拆分单包步骤；实时语音支持并发派发边说边分拣`}
+                    ? `• Unified VLM ReAct (≤${maxRounds} rounds) runs 4 tools; Voice Front-End only dispatches tasks`
+                    : `• 统一 VLM ReAct（≤${maxRounds} 轮）调度 4 工具；语音薄前端仅桥接派发、边聊边分拣`}
                 </text>
                 <rect x="76" y="218" width="598" height="24" rx="12" style={{ fill: 'var(--hd-teal-pill)' }} />
                 <text x="375" y="234" textAnchor="middle" fontSize="12" fontWeight="700" fill="#ffffff">
@@ -955,10 +952,10 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
               </g>
 
               {/* Right Companion Cards (Aligned with EP26 Full-Stack 3-Package Architecture & Live Status) */}
-              <g {...clickableProps('api_key_vault', isEn ? 'v1.4.0 3-Package Full-Stack Boundary' : 'v1.4.0 全栈三包架构边界', false)}>
+              <g {...clickableProps('api_key_vault', isEn ? 'v1.4.1 3-Package Full-Stack Boundary' : 'v1.4.1 全栈三包架构边界', false)}>
                 <rect x="738" y="118" width="276" height="306" rx="14" style={{ fill: 'var(--hd-slate-soft)', stroke: 'var(--hd-slate-border)' }} strokeWidth="1.8" strokeDasharray="6 4" />
                 <text x="756" y="146" fontSize="14.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
-                  {isEn ? 'v1.4.0 3-Package Full-Stack' : 'v1.4.0 全栈三包工程边界'}
+                  {isEn ? 'v1.4.1 3-Package Full-Stack' : 'v1.4.1 全栈三包工程边界'}
                 </text>
                 <text x="756" y="178" fontSize="13.5" fontWeight="700" style={{ fill: 'var(--hd-indigo-title)' }}>
                   {isEn ? '1. frontend/ (:8178) Dual Mode' : '1. frontend/ (:8178) 双模前端'}
@@ -1209,8 +1206,8 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                 </text>
                 <text x="404" y="258" fontSize="13" style={{ fill: 'var(--hd-amber-sub)' }}>
                   {isEn
-                    ? 'Dispatches 1-of-3 canonical prompts to System 1 (30 Hz VLA · concurrent voice async_dispatch):'
-                    : '3 选 1 派发规范英文指令给 System 1（30 Hz 原生 VLA · 实时语音支持并发播报）：'}
+                    ? 'Dispatches canonical profile prompt to System 1 (30 Hz VLA · orchestrated solely by VLM ReAct):'
+                    : '从工位 Profile 派发规范英文指令给 System 1（30 Hz 原生 VLA · 仅由统一 VLM ReAct 调度）：'}
                 </text>
 
                 {/* Call 1: Macadamia -> Left Bin */}
@@ -1539,8 +1536,8 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                   <rect x="48" y="798" width="944" height="26" rx="6" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1" />
                   <text x="60" y="815" className="hd-mono" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
                     {isEn
-                      ? 'Baseline: Alice Sorting Factory Harness v1.4.0 · 3D GUI + Realtime Voice + Minimalist 3-Primitive Harness'
-                      : '基线版本：Alice Sorting Factory Harness v1.4.0 · 3D 车间 + 实时语音 + 极简三层具身 Harness'}
+                      ? 'Baseline: Alice Sorting Factory Harness v1.4.1 · 3D GUI + Realtime Voice + Minimalist 3-Primitive Harness'
+                      : '基线版本：Alice Sorting Factory Harness v1.4.1 · 3D 车间 + 实时语音 + 极简三层具身 Harness'}
                   </text>
                 </svg>
               </div>

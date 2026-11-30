@@ -1,4 +1,4 @@
-# Configuration, Hardware Setup & Operation Guide (`v1.4.0`)
+# Configuration, Hardware Setup & Operation Guide (`v1.4.1`)
 
 [English](configuration.md) · [简体中文](i18n/zh/configuration.md) · [← Back to README](../README.md)
 
@@ -72,6 +72,14 @@ robot:
   follower_port: "/dev/serial/by-id/..."
   max_duration_s: 20.0              # Native VLA rollout timeout cap
   stop_on_rest: true                # Set false for pure fixed-duration rollout
+
+recording:
+  video_enabled: true               # Toggleable in Settings; structured logs always persist
+  render_composite: true
+  video_fps: 10
+  video_max_runs: 20                # Rolling cap prunes oldest MP4s only (never structured logs)
+  video_max_total_gb: 10.0
+  record_audio: true
 ```
 
 > [!NOTE]

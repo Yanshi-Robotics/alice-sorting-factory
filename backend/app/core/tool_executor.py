@@ -1,7 +1,10 @@
-"""Minimal ToolSpec registry and ToolExecutor: Schema validation, E-Stop gate, exact call_id dedup, and event recording.
+"""Scoped ToolSpec registry and ToolExecutor: Schema validation, Dragon scope firewall, E-Stop gate, exact call_id dedup, and recording.
 
-Note: No 3-second semantic deduplication window — operators and agents can freely re-trigger or hot-switch
-the same SKU back-to-back without calls being silently swallowed.
+Dragon-Level Architecture Invariant (INC-20261130-ALICE-REALTIME-HIJACK-VLM-REACT):
+- Physical & VLM tools are scoped strictly to `("react",)` (System-2 VLM `UnifiedConversationHub` only).
+- Audio-native Voice Front-End (`openai_realtime` / `gemini_live` / WebRTC `/api/tools/execute`) executes under
+  `allowed_scope="voice_front"` and can ONLY invoke thin bridge tools (`dispatch_station_task`,
+  `cancel_station_task`, `get_station_status`) + silent `set_avatar_expression`.
 """
 from __future__ import annotations
 
@@ -26,7 +29,9 @@ class ToolExecutionContext:
     call_id: str | None = None
     source: str = "api"
     turn_id: str | None = None
-    async_dispatch: bool = False
+    task_id: str | None = None
+    allowed_scope: str | None = None
+    async_dispatch: bool = False  # deprecated no-op retained for backward signature compatibility
     send_client: Callable[[dict[str, Any]], Awaitable[None]] | None = None
 
 
@@ -40,6 +45,7 @@ class ToolSpec:
     parameters: dict[str, Any]
     handler: ToolHandler
     args_model: type[BaseModel] | None = None
+    scopes: tuple[str, ...] = ("react",)
     silent: bool = False
     mutating: bool = False
     requires_estop_clear: bool = False
@@ -105,7 +111,7 @@ class _DedupEntry:
 
 
 class ToolExecutor:
-    """Centralized tool registry and guarded executor shared by every modality."""
+    """Centralized scoped tool registry and guarded executor shared across System-2 VLM and Voice Front-End."""
 
     def __init__(
         self,
@@ -113,6 +119,7 @@ class ToolExecutor:
         event_bus: EventBus | None = None,
         estop_checker: Callable[[], bool] | None = None,
         debug_tracer: Any | None = None,
+        run_recorder: Any | None = None,
         max_call_id_cache: int = 256,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -120,6 +127,7 @@ class ToolExecutor:
         self._event_bus = event_bus
         self._estop_checker = estop_checker
         self._debug_tracer = debug_tracer
+        self._run_recorder = run_recorder
         self._max_call_id_cache = max(16, int(max_call_id_cache))
         self._clock = clock
         # Leaf lock: ONLY held across nanosecond dict ops, NEVER across `await handler`
@@ -130,6 +138,9 @@ class ToolExecutor:
 
     def set_debug_tracer(self, tracer: Any | None) -> None:
         self._debug_tracer = tracer
+
+    def set_run_recorder(self, recorder: Any | None) -> None:
+        self._run_recorder = recorder
 
     def set_event_recorder(self, recorder: Callable[..., Any] | None) -> None:
         self._event_recorder = recorder
@@ -143,18 +154,22 @@ class ToolExecutor:
     def get(self, name: str) -> ToolSpec | None:
         return self._specs.get(name)
 
-    def list_specs(self) -> list[ToolSpec]:
-        return list(self._specs.values())
+    def list_specs(self, scope: str | None = None) -> list[ToolSpec]:
+        if scope is None:
+            return list(self._specs.values())
+        return [s for s in self._specs.values() if scope in s.scopes]
 
     def is_silent(self, name: str) -> bool:
         spec = self._specs.get(name)
         return bool(spec and spec.silent)
 
-    def realtime_tools(self) -> list[dict[str, Any]]:
-        return [spec.to_realtime_tool() for spec in self._specs.values()]
+    def realtime_tools(self, scope: str = "voice_front") -> list[dict[str, Any]]:
+        """Return ONLY voice-front-end scoped bridge tools (NEVER physical/VLM tools)."""
+        return [spec.to_realtime_tool() for spec in self.list_specs(scope)]
 
-    def openai_chat_tools(self) -> list[dict[str, Any]]:
-        return [spec.to_openai_chat_tool() for spec in self._specs.values()]
+    def openai_chat_tools(self, scope: str = "react") -> list[dict[str, Any]]:
+        """Return System-2 VLM ReAct scoped tools."""
+        return [spec.to_openai_chat_tool() for spec in self.list_specs(scope)]
 
     def clear_session(self, session_id: str) -> None:
         for key in [k for k in self._call_id_cache if k[0] == session_id]:
@@ -210,6 +225,31 @@ class ToolExecutor:
         spec = self._specs.get(name)
         if spec is None:
             return {"ok": False, "error": f"Unknown tool: {name}"}
+
+        # Dragon-Level Kernel Scope Firewall: Voice Front-End can NEVER directly invoke physical/VLM tools.
+        if eff_ctx.allowed_scope is not None and eff_ctx.allowed_scope not in spec.scopes:
+            blocked_scope_res = {
+                "ok": False,
+                "reason": "tool_scope_forbidden",
+                "tool": name,
+                "allowed_scope": eff_ctx.allowed_scope,
+                "error": (
+                    f"Tool '{name}' is forbidden for scope '{eff_ctx.allowed_scope}'. "
+                    "Voice front-ends must delegate embodied tasks via dispatch_station_task to the unified VLM ReAct brain."
+                ),
+            }
+            self._record_hub_event(eff_ctx, event_type="tool_result", tool_name=name, payload=blocked_scope_res)
+            if self._run_recorder is not None:
+                self._run_recorder.record_event(
+                    category="guard",
+                    event_type="tool_scope_forbidden",
+                    turn_id=eff_ctx.turn_id,
+                    task_id=eff_ctx.task_id,
+                    call_id=eff_ctx.call_id,
+                    summary=f"Scope firewall blocked {name} from {eff_ctx.source} (scope={eff_ctx.allowed_scope})",
+                    payload=blocked_scope_res,
+                )
+            return blocked_scope_res
 
         if raw_args is None:
             args_dict: dict[str, Any] = {}
@@ -317,20 +357,37 @@ class ToolExecutor:
             await self._emit_expression(eff_ctx, str(expr_hint[0]), str(expr_hint[1]))
 
         self._record_hub_event(eff_ctx, event_type="tool_result", tool_name=name, payload=result)
-        # Record non-chat_sse tool executions (WebRTC /api/tools/execute, WS Relay, Gemini Live) in debug_tracer
-        # (`chat_sse` already records enriched round-indexed tool_exec entries inside conversation_hub).
+        summary_txt = str(
+            result.get("message")
+            or result.get("reason")
+            or result.get("error")
+            or result.get("status")
+            or ("ok" if result.get("ok") is not False else "failed")
+        )[:140]
+        if self._run_recorder is not None and not spec.silent:
+            self._run_recorder.record_event(
+                category="tool",
+                event_type="tool_exec",
+                turn_id=eff_ctx.turn_id,
+                task_id=eff_ctx.task_id or result.get("task_id"),
+                call_id=eff_ctx.call_id,
+                inspection_id=(result.get("meta") or {}).get("inspection_id") if isinstance(result.get("meta"), dict) else None,
+                pick_id=result.get("pick_id"),
+                summary=f"{name} ({eff_ctx.source}) -> {summary_txt}",
+                payload={
+                    "tool": name,
+                    "source": eff_ctx.source,
+                    "allowed_scope": eff_ctx.allowed_scope,
+                    "latency_ms": tool_ms,
+                    "arguments": norm_args,
+                    "result": result,
+                },
+            )
         if (
             self._debug_tracer is not None
             and not spec.silent
             and eff_ctx.source != "chat_sse"
         ):
-            summary_txt = str(
-                result.get("message")
-                or result.get("reason")
-                or result.get("error")
-                or result.get("status")
-                or ("ok" if result.get("ok") is not False else "failed")
-            )[:140]
             self._debug_tracer.record(
                 kind="tool_exec",
                 title=f"Voice/API Tool · {name} ({eff_ctx.source})",
@@ -340,10 +397,10 @@ class ToolExecutor:
                 latency_ms=tool_ms,
                 provider=eff_ctx.source,
                 session_id=eff_ctx.session_id,
+                turn_id=eff_ctx.turn_id,
                 payload={
                     "tool": name,
                     "call_id": eff_ctx.call_id,
-                    "async_dispatch": eff_ctx.async_dispatch,
                     "arguments": norm_args,
                     "result": result,
                 },

@@ -166,6 +166,96 @@ export interface RealtimeBillingSummary {
   max_usd?: number
 }
 
+export interface RecordingConfigSettings {
+  video_enabled: boolean
+  render_composite: boolean
+  video_fps: number
+  video_max_runs: number
+  video_max_total_gb: number
+  record_audio: boolean
+}
+
+export interface RunStorageSummary {
+  total_runs: number
+  runs_with_video: number
+  video_total_bytes: number
+  video_total_mb: number
+  video_total_gb: number
+  logs_total_bytes: number
+  logs_total_mb: number
+  video_max_runs: number
+  video_max_total_gb: number
+  video_enabled_setting: boolean
+  render_composite_setting: boolean
+  video_fps_setting: number
+}
+
+export interface RunManifestSummary {
+  schema_version?: string
+  run_id: string
+  trigger: string
+  status: string
+  started_at_iso: string
+  ended_at_iso?: string | null
+  duration_s?: number
+  orchestrator_vlm?: { provider?: string; model?: string; reasoning_effort?: string }
+  voice_tier?: string
+  realtime_model?: string
+  policy_id?: string
+  policy_family?: string
+  recording?: {
+    logs_always_complete?: boolean
+    video_enabled?: boolean
+    video_active?: boolean
+    render_composite?: boolean
+    video_fps?: number
+  }
+  counters?: Record<string, number>
+  files?: {
+    timeline?: string
+    react_turns?: string
+    vlm_inspections?: string
+    vlm_frames?: string[]
+    robot_rollouts?: string
+    robot_retracts?: string
+    robot_joints?: string
+    voice_transcripts?: string
+    audio_files?: string[]
+    video_files?: string[]
+    subtitles?: string | null
+    report?: string | null
+  }
+  video_pruned_at?: string | null
+  video_pruned_reason?: string | null
+}
+
+export interface RunTimelineEvent {
+  run_id: string
+  seq: number
+  timestamp_iso: string
+  t_rel_ms: number
+  category: string
+  event_type: string
+  turn_id?: string | null
+  task_id?: string | null
+  call_id?: string | null
+  inspection_id?: string | null
+  pick_id?: string | null
+  summary: string
+  payload: Record<string, unknown>
+}
+
+export interface RunDetailResponse {
+  ok: boolean
+  manifest: RunManifestSummary
+  timeline: RunTimelineEvent[]
+  react_turns: Array<Record<string, unknown>>
+  vlm_inspections: Array<Record<string, unknown>>
+  robot_rollouts: Array<Record<string, unknown>>
+  voice_transcripts: Array<Record<string, unknown>>
+  audio_tracks: Array<Record<string, unknown>>
+}
+
 export interface AppRuntimeSettings {
   startup: {
     auto_enter_on_pass: boolean
@@ -250,6 +340,7 @@ export interface AppRuntimeSettings {
     stop_on_rest: boolean
     n_action_steps: number
   }
+  recording?: RecordingConfigSettings
 }
 
 export interface PipelineSlotInfo {
@@ -279,6 +370,7 @@ export interface ActivePipelineTelemetry {
   voice_asr?: PipelineSlotInfo
   voice_llm?: PipelineSlotInfo
   voice_tts?: PipelineSlotInfo
+  react_orchestrator_vlm?: PipelineSlotInfo
   text_chat_llm?: PipelineSlotInfo
   proactive_tts?: PipelineSlotInfo
   vision_vlm?: PipelineSlotInfo
@@ -552,6 +644,8 @@ export interface StationSnapshot {
   arm_pose: ArmPoseState
   inventory: StationInventory
   queue: SortingQueueItem[]
+  active_run_id?: string | null
+  video_recording_active?: boolean
 }
 
 export interface ChatBubble {

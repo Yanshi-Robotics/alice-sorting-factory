@@ -14,6 +14,8 @@ export interface TopFactoryBarProps {
   language: LanguageMode
   modelPillLabel: string
   modelPillBillable: boolean
+  activeRunId?: string | null
+  videoRecordingActive?: boolean
   inspectorOpen: boolean
   drawerOpen: boolean
   pureShowcase: boolean
@@ -23,6 +25,7 @@ export interface TopFactoryBarProps {
   onToggleDrawer: () => void
   onTogglePureShowcase: () => void
   onOpenSettings: () => void
+  onOpenRecordingSettings?: () => void
   onEstopClick: () => void
 }
 
@@ -79,6 +82,8 @@ export function TopFactoryBar({
   language,
   modelPillLabel,
   modelPillBillable,
+  activeRunId,
+  videoRecordingActive,
   inspectorOpen,
   drawerOpen,
   pureShowcase,
@@ -88,6 +93,7 @@ export function TopFactoryBar({
   onToggleDrawer,
   onTogglePureShowcase,
   onOpenSettings,
+  onOpenRecordingSettings,
   onEstopClick,
 }: TopFactoryBarProps) {
   if (pureShowcase) {
@@ -120,12 +126,30 @@ export function TopFactoryBar({
             type="button"
             className={`model-pill-btn ${modelPillBillable ? 'cloud' : 'local'}`}
             onClick={onOpenSettings}
-            title="当前生效语音与双摄 VLM 模型（点击打开设置中心修改）"
+            title="当前生效语音薄前端与统一 VLM 编排/视觉大脑（点击打开设置中心修改）"
           >
             <span className="model-pill-dot" />
             <span>{modelPillLabel}</span>
             {!modelPillBillable && <em className="model-pill-free">$0</em>}
           </button>
+          {(activeRunId || videoRecordingActive) && (
+            <button
+              type="button"
+              className="ghost-cyber-btn"
+              onClick={onOpenRecordingSettings ?? onOpenSettings}
+              title={
+                videoRecordingActive
+                  ? `当前 Run (${activeRunId ?? ''}) 正在录制全量日志 + 三摄视频（点击进入录像与配额设置）`
+                  : `当前 Run (${activeRunId ?? ''}) 正在记录全量结构化日志/VLM原图（录像已关，点击配置）`
+              }
+              style={{
+                borderColor: videoRecordingActive ? 'rgba(255, 86, 86, 0.7)' : 'rgba(84, 214, 180, 0.45)',
+                color: videoRecordingActive ? '#ff9696' : '#9eead4',
+              }}
+            >
+              {videoRecordingActive ? '● REC 录像' : '📝 全量录档'}
+            </button>
+          )}
         </div>
 
         <div className="top-right-group">

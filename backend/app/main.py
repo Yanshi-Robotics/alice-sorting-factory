@@ -14,6 +14,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
+from factory_harness import load_station_profile
+
 from app.api.cameras import router as cameras_router, ws_router as cameras_ws_router
 from app.api.routes import router as core_router
 from app.api.vla import router as vla_router
@@ -21,9 +23,11 @@ from app.core.conversation_hub import UnifiedConversationHub
 from app.core.debug_tracer import DebugTraceLedger
 from app.core.event_bus import EventBus
 from app.core.harness_runtime import FactoryHarnessRuntime, ProactiveHostEngine
+from app.core.run_recorder import RunRecorder
+from app.core.station_agent_bridge import StationAgentBridge
 from app.core.tool_executor import ToolExecutor
 from app.domains.factory.domain import register_factory_tools
-from app.infra.settings import DEFAULT_MODELS_DIR, DEFAULT_SETTINGS_PATH, SettingsStore
+from app.infra.settings import DEFAULT_MODELS_DIR, DEFAULT_SETTINGS_PATH, SettingsStore, resolve_repo_path
 from app.providers.llm.openai_compat import OpenAICompatLLMProvider
 from app.providers.speech.local_sherpa import LocalSpeechEngine
 from app.providers.speech.openai_realtime import DEFAULT_REALTIME_MAX_SESSION_S, default_upstream_connector
@@ -31,7 +35,7 @@ from app.providers.vision.camera_hub import CameraHub
 from app.providers.vision.vlm_inspector import VlmInventoryService
 from app.robotics.supervisor import VlaSupervisorManager
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 DEFAULT_FRONTEND_DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 mimetypes.add_type("model/gltf-binary", ".vrm")
@@ -91,6 +95,7 @@ def create_app(
     *,
     settings_path: Path | None = None,
     models_dir: Path | None = None,
+    runs_dir: Path | None = None,
     http_client_factory: Any = httpx.AsyncClient,
     realtime_upstream_connector: Any = default_upstream_connector,
     frontend_dist_dir: Path | None = None,
@@ -104,6 +109,12 @@ def create_app(
     async def lifespan(_app: FastAPI):
         yield
         shutdown_event.set()
+        bridge: StationAgentBridge | None = getattr(_app.state, "station_bridge", None)
+        if bridge is not None:
+            await bridge.aclose()
+        rec: RunRecorder | None = getattr(_app.state, "run_recorder", None)
+        if rec is not None:
+            await asyncio.to_thread(rec.stop_run, reason="gateway_shutdown", wait_composite=False)
         mgr: VlaSupervisorManager | None = getattr(_app.state, "robot_worker", None)
         if mgr is not None:
             await mgr.disconnect_vla_worker(reason="gateway_shutdown")
@@ -130,17 +141,33 @@ def create_app(
     )
 
     settings_store = SettingsStore(settings_path)
+    init_settings = settings_store.get()
+    station_profile = load_station_profile(resolve_repo_path(init_settings.robot.profile_path))
     resolved_models_dir = models_dir or DEFAULT_MODELS_DIR
-    harness = FactoryHarnessRuntime()
     event_bus = EventBus()
     trace_persist_path = ((settings_path or DEFAULT_SETTINGS_PATH).parent) / "debug_traces.jsonl"
     debug_tracer = DebugTraceLedger(max_entries=200, event_bus=event_bus, persist_path=trace_persist_path)
     camera_hub = CameraHub(settings_store)
+
+    resolved_runs_dir = runs_dir or ((settings_path.parent / "runs") if settings_path is not None else None)
+    run_recorder = RunRecorder(
+        settings_store,
+        camera_hub=camera_hub,
+        runs_root=resolved_runs_dir,
+        event_bus=event_bus,
+    )
+    harness = FactoryHarnessRuntime(
+        station_profile=station_profile,
+        run_recorder=run_recorder,
+    )
+
     vlm_service = VlmInventoryService(
         settings_store,
         camera_hub,
         client_factory=http_client_factory,
         debug_tracer=debug_tracer,
+        run_recorder=run_recorder,
+        station_profile=station_profile,
     )
     rollout_log_dir = (settings_path.parent / "rollout_logs") if settings_path is not None else None
     robot_worker = VlaSupervisorManager(
@@ -151,6 +178,7 @@ def create_app(
         rollout_log_dir=rollout_log_dir,
         client_disconnect_grace_s=client_disconnect_grace_s,
     )
+    robot_worker.set_run_recorder(run_recorder)
     camera_hub.set_v4l2_access_guard(lambda _role: robot_worker.is_hardware_connected())
     robot_worker.set_vlm_service(vlm_service)
     speech_engine = LocalSpeechEngine(models_dir=resolved_models_dir)
@@ -160,10 +188,7 @@ def create_app(
         event_bus=event_bus,
         estop_checker=lambda: robot_worker.estop_latched,
         debug_tracer=debug_tracer,
-    )
-    register_factory_tools(
-        tool_executor,
-        {"robot_worker": robot_worker, "vlm_service": vlm_service, "settings_store": settings_store},
+        run_recorder=run_recorder,
     )
     conversation_hub = UnifiedConversationHub(
         settings_store=settings_store,
@@ -172,6 +197,26 @@ def create_app(
         robot_worker=robot_worker,
         harness=harness,
         debug_tracer=debug_tracer,
+        run_recorder=run_recorder,
+    )
+    station_bridge = StationAgentBridge(
+        settings_store=settings_store,
+        conversation_hub=conversation_hub,
+        robot_worker=robot_worker,
+        event_bus=event_bus,
+        debug_tracer=debug_tracer,
+        run_recorder=run_recorder,
+    )
+    harness.set_station_bridge(station_bridge)
+    register_factory_tools(
+        tool_executor,
+        {
+            "robot_worker": robot_worker,
+            "vlm_service": vlm_service,
+            "settings_store": settings_store,
+            "station_bridge": station_bridge,
+            "station_profile": station_profile,
+        },
     )
     robot_worker.set_conversation_hub(conversation_hub)
     proactive_host = ProactiveHostEngine(
@@ -186,10 +231,12 @@ def create_app(
     app.state.default_ui_mode = resolved_ui_mode
     app.state.shutdown_event = shutdown_event
     app.state.settings_store = settings_store
+    app.state.station_profile = station_profile
     app.state.models_dir = resolved_models_dir
     app.state.harness = harness
     app.state.event_bus = event_bus
     app.state.debug_tracer = debug_tracer
+    app.state.run_recorder = run_recorder
     app.state.camera_hub = camera_hub
     app.state.vlm_service = vlm_service
     app.state.robot_worker = robot_worker
@@ -197,6 +244,7 @@ def create_app(
     app.state.llm_provider = llm_provider
     app.state.tool_executor = tool_executor
     app.state.conversation_hub = conversation_hub
+    app.state.station_bridge = station_bridge
     app.state.proactive_host = proactive_host
     app.state.http_client_factory = http_client_factory
     app.state.realtime_upstream_connector = realtime_upstream_connector

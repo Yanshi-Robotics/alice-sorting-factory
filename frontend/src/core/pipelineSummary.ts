@@ -279,11 +279,11 @@ export function resolveActivePipeline(settings: AppRuntimeSettings, health?: Hea
     tier: settings.voice_tier,
     tierTitle: meta.title,
     interactionMode: settings.interaction_mode,
-    brainLabel: `${meta.provider.toUpperCase()} · ${brainLabel}`,
+    brainLabel: `VLM ReAct · ${settings.vlm.backend.toUpperCase()} · ${vlmModel}`,
     voiceLabel,
     vlmLabel: `${settings.vlm.backend.toUpperCase()} · ${vlmModel} (TOP:${settings.vlm.detail ?? 'high'}/${settings.vlm.max_image_dim}px)`,
     vlaLabel: `${settings.robot.policy_family.toUpperCase()} · ${settings.robot.policy_id}`,
     billable: effectiveBillable,
-    topPillLabel: `${shortVoice} · 视觉 ${vlmModel}`,
+    topPillLabel: isText ? `文字 · VLM编排/视觉 ${vlmModel}` : `语音 ${shortVoice} · VLM编排/视觉 ${vlmModel}`,
   }
 }

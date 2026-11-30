@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dual-mode launcher for alice-sorting-factory v1.4.0.
+"""Dual-mode launcher for alice-sorting-factory v1.4.1.
 
 Supports two explicit launch modes backed by the exact same FastAPI + SO-101 VLA gateway:
   1. 3D GUI mode  (`--mode gui`)   : Full 3D Cyber Gate Entrance + Sorting Workshop + Wasteland Alice + 3-Screen Bay
@@ -51,7 +51,7 @@ def _print_banner(mode: str, url: str, dev: bool, backend_port: int | None = Non
     )
     alt_mode = "debug" if mode == "gui" else "gui"
     print("=" * 76, flush=True)
-    print(f"  Alice Sorting Factory v1.4.0 — {mode_label}", flush=True)
+    print(f"  Alice Sorting Factory v1.4.1 — {mode_label}", flush=True)
     print(f"  Mode         : {mode} ({'Vite HMR + FastAPI' if dev else 'Unified single-process'})", flush=True)
     print(f"  URL          : {url}", flush=True)
     if dev and backend_port is not None:

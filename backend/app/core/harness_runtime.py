@@ -37,31 +37,31 @@ class TurnDriftInspection:
 
 _FACTORY_IDLE_REMARKS_ZH: tuple[tuple[str, str, str], ...] = (
     ("三联监控墙信号稳定，机械臂正在停泊位持位待命——随时把物品放上绿垫叫我开始分拣哦。", "warm_smile", "point_wall"),
-    ("SmolVLA 30Hz 策略随时可以开工，要不要试试先让我用双摄视觉扫一眼工作台？", "curious", "scan_console"),
-    ("Station-01 运行顺畅！放几包零食到绿垫上，看看左中右三个分拣仓怎么被我安排得明明白白～", "playful", "nod"),
-    ("俯视 TOP 和腕部 WRIST 两路镜头清晰在线，放好夏威夷果仁酥、南瓜仁酥或小麻花直接喊我就行。", "warm_smile", "scan_console"),
-    ("左仓果仁酥、中仓南瓜仁酥、右仓小麻花，三个分拣位都空着等你投料呢！", "playful", "point_wall"),
+    ("VLA 策略随时可以开工，要不要试试先让我用双摄视觉扫一眼工作台？", "curious", "scan_console"),
+    ("Station-01 运行顺畅！放几件物品到绿垫上，看看各个分拣仓怎么被我安排得明明白白～", "playful", "nod"),
+    ("俯视 TOP 和腕部 WRIST 两路镜头清晰在线，放好待分拣物品后直接喊我就行。", "warm_smile", "scan_console"),
+    ("各个分拣位都排好队等着投料啦，需要我先扫一下台面吗？", "playful", "point_wall"),
     ("悄悄说一句，按一下 Esc 就能在 35 毫秒内原地持位急停，做实验完全不用紧张。", "warm_smile", "nod"),
     ("机械臂现在稳稳停在 Rest 包络里，完全不挡俯视镜头，想随时扫描台面都可以。", "curious", "scan_console"),
-    ("要不要来一轮连贯测试？把不同口味的零食摆上绿垫，看我先双摄盘点再逐包归仓。", "playful", "wave"),
-    ("双摄视觉理解模型已经独立就位，随时可以帮咱们数清楚绿垫和三个分拣仓里的数量。", "focused_dispatch", "scan_console"),
-    ("工位温控和串口心跳一切正常，需要我先帮机械臂做一次回 Rest 确认吗？", "warm_smile", "nod"),
+    ("要不要来一轮多步连贯测试？把几件物品摆上绿垫，看 VLM 大脑自主盘点再逐件归仓。", "playful", "wave"),
+    ("双摄 VLM 视觉与 ReAct 编排大脑统一在线，随时可以帮咱们数清楚绿垫和分拣仓里的数量。", "focused_dispatch", "scan_console"),
+    ("工位串口心跳一切正常，需要我先帮机械臂做一次回 Rest 确认吗？", "warm_smile", "nod"),
     ("如果你刚好在调整摄像头或补货，不用着急，等你摆好跟我说一声「开始分拣」就好。", "warm_smile", "wave"),
     ("三屏监控可以点击放大细看俯视、腕部和第三视角，想切回去随时按 Esc 就行。", "curious", "point_wall"),
 )
 _FACTORY_IDLE_REMARKS_EN: tuple[tuple[str, str, str], ...] = (
     ("All three telemetry feeds look crisp—drop any items onto the green mat and tell me to start sorting!", "warm_smile", "point_wall"),
     ("Station-01 is standing by. Want me to scan the sorting bench with dual robot cameras first?", "curious", "scan_console"),
-    ("SmolVLA 30 Hz policy is warm and ready—place macadamia, pumpkin seed, or twist snacks on the mat anytime.", "playful", "nod"),
-    ("Left bin for macadamia, middle for pumpkin seed, right for yellow twist—everything is aligned and ready.", "warm_smile", "point_wall"),
+    ("The 30 Hz VLA policy is warm and ready—place target items on the mat anytime to start a run.", "playful", "nod"),
+    ("All sorting bins are aligned and waiting for your next batch on the green mat.", "warm_smile", "point_wall"),
     ("TOP and WRIST cameras are crystal clear, and the SO-101 arm is parked cleanly in its Rest envelope.", "focused_dispatch", "scan_console"),
     ("Quick reminder: hitting Esc triggers a sub-35 ms hold-position E-Stop anytime you need instant safety.", "warm_smile", "nod"),
-    ("Want to test a full scan-and-sort cycle? Toss a couple of pouches on the green mat whenever you're ready.", "playful", "wave"),
-    ("Our decoupled VLM inspector is ready to count both the green mat and all three sorting bins on command.", "curious", "scan_console"),
+    ("Want to test a full multi-step scan-and-sort loop? Place a few items on the green mat whenever you're ready.", "playful", "wave"),
+    ("Our unified VLM orchestrator and vision brain is standing by to count both the green mat and all bins on command.", "curious", "scan_console"),
     ("Click the tri-monitor wall anytime to zoom into TOP, WRIST, or MAIN feeds—press Esc to return.", "warm_smile", "point_wall"),
     ("Serial heartbeat and torque hold look rock solid. Just say 'start sorting' once you've replenished the mat!", "warm_smile", "nod"),
     ("Take your time arranging the bench—I'll hold position quietly until you call me.", "warm_smile", "wave"),
-    ("Curious how many snacks are in each bin right now? Ask me to inspect the sorting station!", "curious", "scan_console"),
+    ("Curious what's currently on the bench? Just ask me to inspect the sorting station!", "curious", "scan_console"),
 )
 
 
@@ -97,13 +97,40 @@ async def broadcast_harness_session_update(
 
 
 class FactoryHarnessRuntime:
-    def __init__(self) -> None:
-        self.compiler = PromptCompiler()
+    def __init__(
+        self,
+        *,
+        station_profile: Any | None = None,
+        station_bridge: Any | None = None,
+        run_recorder: Any | None = None,
+    ) -> None:
+        self.station_profile = station_profile
+        self.station_bridge = station_bridge
+        self.run_recorder = run_recorder
+        self.compiler = PromptCompiler(profile=station_profile)
+
+    def set_station_bridge(self, bridge: Any | None) -> None:
+        self.station_bridge = bridge
+
+    def set_run_recorder(self, recorder: Any | None) -> None:
+        self.run_recorder = recorder
 
     def build_snapshot(self, settings_store: SettingsStore, supervisor: Any | None) -> WorldSnapshot:
         settings = settings_store.get()
+        from app.core.station_agent_bridge import resolve_vlm_orchestrator_for_settings
+
+        vlm_prov, vlm_model, _ = resolve_vlm_orchestrator_for_settings(settings)
+        active_task_snap = self.station_bridge.active_task_snapshot() if self.station_bridge is not None else None
+        active_task_label = str(active_task_snap.get("goal") or "")[:80] if active_task_snap else None
+        active_run_id = self.run_recorder.current_run_id if self.run_recorder is not None else None
         if supervisor is None:
-            return WorldSnapshot(robot_backend=settings.robot.backend, task_protocol=settings.robot.task_protocol)
+            return WorldSnapshot(
+                robot_backend=settings.robot.backend,
+                task_protocol=settings.robot.task_protocol,
+                active_agent_task=active_task_label,
+                active_run_id=active_run_id,
+                orchestrator_vlm_label=f"{vlm_prov}:{vlm_model}",
+            )
         active_q = sum(
             1 for i in getattr(supervisor, "queue", ()) if getattr(i, "status", "") in ("queued", "scanning", "sorting", "verifying")
         )
@@ -120,6 +147,10 @@ class FactoryHarnessRuntime:
             arm_layer=str(pose_info.get("layer", "idle")),
             joints_deg=dict(pose_info.get("joints_deg") or {}),
             vla_capabilities=supervisor.vla_capabilities,
+            last_motion_outcome=getattr(supervisor, "last_motion_outcome", "none"),
+            active_agent_task=active_task_label,
+            active_run_id=active_run_id,
+            orchestrator_vlm_label=f"{vlm_prov}:{vlm_model}",
         )
 
     def compile_prompt(

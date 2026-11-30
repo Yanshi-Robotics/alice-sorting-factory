@@ -1,4 +1,4 @@
-"""Config-driven runtime settings (`config/config.yaml` SSOT), policy scanner, and voice catalogs for alice-sorting-factory v1.4.0."""
+"""Config-driven runtime settings (`config/config.yaml` SSOT), policy scanner, and voice catalogs for alice-sorting-factory v1.4.1."""
 from __future__ import annotations
 
 import json
@@ -234,6 +234,19 @@ class VramGuardrailConfig(BaseModel):
     enforce_ollama_cpu_with_pi05: bool = Field(default=True)
 
 
+class RecordingConfig(BaseModel):
+    """Settings-controlled camera video recording + video-only rolling cap (structured logs are ALWAYS ON)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    video_enabled: bool = Field(default=True)
+    render_composite: bool = Field(default=True)
+    video_fps: int = Field(default=10, ge=2, le=30)
+    video_max_runs: int = Field(default=20, ge=1, le=500)
+    video_max_total_gb: float = Field(default=10.0, ge=0.5, le=500.0)
+    record_audio: bool = Field(default=True)
+
+
 class AppRuntimeSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -276,6 +289,7 @@ class AppRuntimeSettings(BaseModel):
     cameras: CameraMappingConfig = Field(default_factory=CameraMappingConfig)
     robot: RobotConfig = Field(default_factory=RobotConfig)
     vram_guardrail: VramGuardrailConfig = Field(default_factory=VramGuardrailConfig)
+    recording: RecordingConfig = Field(default_factory=RecordingConfig)
 
     @field_validator("realtime_voice", mode="before")
     @classmethod
@@ -447,11 +461,19 @@ def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
         f"  mjpeg_fps: {int(settings.cameras.mjpeg_fps)}\n\n"
         "network:\n"
         f"  proxy_mode: {_yaml_quote(settings.proxy_mode)}\n"
-        f"  socks5_proxy_url: {_yaml_quote(settings.socks5_proxy_url)}\n"
+        f"  socks5_proxy_url: {_yaml_quote(settings.socks5_proxy_url)}\n\n"
+        "recording:\n"
+        "  # 每次 Run 的结构化日志（timeline/ReAct/VLM原图/机械臂/语音）始终自动完整留档；此处控制三摄视频录像与滚动上限\n"
+        f"  video_enabled: {'true' if settings.recording.video_enabled else 'false'}\n"
+        f"  render_composite: {'true' if settings.recording.render_composite else 'false'}\n"
+        f"  video_fps: {int(settings.recording.video_fps)}  # 2-30 (推荐 10)\n"
+        f"  video_max_runs: {int(settings.recording.video_max_runs)}  # 超限时仅滚删最旧 MP4，完整日志永久保留\n"
+        f"  video_max_total_gb: {float(settings.recording.video_max_total_gb)}\n"
+        f"  record_audio: {'true' if settings.recording.record_audio else 'false'}\n"
     )
 
 
-_ALLOWED_TOP_SECTIONS = {"startup", "ai", "vlm", "voice", "robot", "cameras", "network"}
+_ALLOWED_TOP_SECTIONS = {"startup", "ai", "vlm", "voice", "robot", "cameras", "network", "recording"}
 _ALLOWED_SECTION_KEYS: dict[str, set[str]] = {
     "startup": {"auto_enter_on_pass"},
     "ai": {"provider", "model", "reasoning_effort", "vlm_timeout_s", "ollama_base_url"},
@@ -496,6 +518,14 @@ _ALLOWED_SECTION_KEYS: dict[str, set[str]] = {
     },
     "cameras": {"top", "wrist", "wrist_rotate_180", "main", "mjpeg_fps"},
     "network": {"proxy_mode", "socks5_proxy_url"},
+    "recording": {
+        "video_enabled",
+        "render_composite",
+        "video_fps",
+        "video_max_runs",
+        "video_max_total_gb",
+        "record_audio",
+    },
 }
 
 
@@ -702,6 +732,16 @@ def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> Ap
         merged["proxy_mode"] = str(net_sec["proxy_mode"]).strip().lower()
     if "socks5_proxy_url" in net_sec:
         merged["socks5_proxy_url"] = str(net_sec["socks5_proxy_url"]).strip()
+
+    rec_sec = parsed.get("recording") or {}
+    for rec_bool in ("video_enabled", "render_composite", "record_audio"):
+        if rec_bool in rec_sec and rec_sec[rec_bool] is not None:
+            if not isinstance(rec_sec[rec_bool], bool):
+                raise ValueError(f"字段 'recording.{rec_bool}' 必须为 true 或 false。")
+            merged["recording"][rec_bool] = rec_sec[rec_bool]
+    for rec_num in ("video_fps", "video_max_runs", "video_max_total_gb"):
+        if rec_num in rec_sec and rec_sec[rec_num] is not None:
+            merged["recording"][rec_num] = rec_sec[rec_num]
 
     try:
         return AppRuntimeSettings.model_validate(merged)

@@ -13,7 +13,7 @@ FRONTEND_PORT ?= 8178
 MODE ?= gui
 
 help:
-	@echo "alice-sorting-factory v1.4.0 — Cyber Sorting Factory (3D GUI & Zero-3D Debug)"
+	@echo "alice-sorting-factory v1.4.1 — Cyber Sorting Factory (3D GUI & Zero-3D Debug)"
 	@echo ""
 	@echo "  make setup            Create backend/.venv, install gateway + core-harness + frontend deps"
 	@echo "  make setup-vla        Create isolated vla-runtime/.venv (LeRobot 0.6.1 + PyTorch CUDA)"

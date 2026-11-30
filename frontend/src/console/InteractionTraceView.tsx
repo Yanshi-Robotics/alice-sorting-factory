@@ -1,4 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  RunDetailResponse,
+  RunManifestSummary,
+  RunStorageSummary,
+  RunTimelineEvent,
+} from '../types/factory'
 
 export interface HarnessStepRecord {
   step: number
@@ -84,11 +90,100 @@ function extractHarnessSteps(payload: Record<string, unknown>): HarnessStepRecor
     }))
 }
 
+function formatRelTime(ms: number): string {
+  const clamped = Math.max(0, Math.round(ms))
+  const totalSec = clamped / 1000
+  const mins = Math.floor(totalSec / 60)
+  const secs = (totalSec % 60).toFixed(1).padStart(4, '0')
+  return `${String(mins).padStart(2, '0')}:${secs}`
+}
+
 export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh' }: InteractionTraceViewProps) {
   const isEn = uiLang === 'en'
+  const [viewMode, setViewMode] = useState<'live' | 'runs'>('live')
   const [kindFilter, setKindFilter] = useState<string>('all')
   const [search, setSearch] = useState<string>('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+
+  // Correlated Runs Archive Replay state
+  const [runsList, setRunsList] = useState<RunManifestSummary[]>([])
+  const [runsStorage, setRunsStorage] = useState<RunStorageSummary | null>(null)
+  const [runsLoading, setRunsLoading] = useState(false)
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+  const [runDetail, setRunDetail] = useState<RunDetailResponse | null>(null)
+  const [runDetailLoading, setRunDetailLoading] = useState(false)
+  const [runCategoryFilter, setRunCategoryFilter] = useState<string>('all')
+  const [selectedVideoRel, setSelectedVideoRel] = useState<string | null>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+
+  const loadRunsList = useCallback(async () => {
+    setRunsLoading(true)
+    try {
+      const r = await fetch('/api/runs?limit=50')
+      if (!r.ok) return
+      const d = (await r.json()) as {
+        runs?: RunManifestSummary[]
+        storage?: RunStorageSummary
+      }
+      const list = Array.isArray(d.runs) ? d.runs : []
+      setRunsList(list)
+      if (d.storage) setRunsStorage(d.storage)
+      if (list.length > 0 && !selectedRunId) {
+        setSelectedRunId(list[0].run_id)
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      setRunsLoading(false)
+    }
+  }, [selectedRunId])
+
+  const loadRunDetail = useCallback(async (runId: string) => {
+    setRunDetailLoading(true)
+    try {
+      const r = await fetch(`/api/runs/${encodeURIComponent(runId)}`)
+      if (!r.ok) return
+      const d = (await r.json()) as RunDetailResponse
+      setRunDetail(d)
+      const vids = d.manifest?.files?.video_files ?? []
+      const preferred = vids.find((v) => v.endsWith('composite_sync.mp4')) ?? vids[0] ?? null
+      setSelectedVideoRel(preferred)
+    } catch {
+      /* ignore */
+    } finally {
+      setRunDetailLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (viewMode === 'runs') {
+      void loadRunsList()
+    }
+  }, [viewMode, loadRunsList])
+
+  useEffect(() => {
+    if (viewMode === 'runs' && selectedRunId) {
+      void loadRunDetail(selectedRunId)
+    }
+  }, [viewMode, selectedRunId, loadRunDetail])
+
+  const seekToEvent = (ev: RunTimelineEvent) => {
+    const el = videoRef.current
+    if (!el || !Number.isFinite(ev.t_rel_ms)) return
+    const targetSec = Math.max(0, ev.t_rel_ms / 1000)
+    try {
+      el.currentTime = targetSec
+      void el.play().catch(() => {})
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const filteredRunTimeline = useMemo(() => {
+    const list = runDetail?.timeline ?? []
+    if (runCategoryFilter === 'all') return list
+    return list.filter((ev) => ev.category === runCategoryFilter)
+  }, [runDetail, runCategoryFilter])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -157,19 +252,295 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
           </p>
         </div>
         <div className="eng-subpage-actions">
-          <button type="button" className="eng-btn" onClick={onRefresh}>
-            {isEn ? 'Refresh' : '刷新'}
+          <button
+            type="button"
+            className={`eng-chip-btn ${viewMode === 'live' ? 'tone-primary' : ''}`}
+            onClick={() => setViewMode('live')}
+          >
+            {isEn ? 'Live Traces' : '📡 实时事件流'}
           </button>
-          <button type="button" className="eng-btn" disabled={filtered.length === 0} onClick={exportSanitizedJson}>
-            {isEn ? 'Export Redacted JSON' : '导出脱敏 JSON'}
+          <button
+            type="button"
+            className={`eng-chip-btn ${viewMode === 'runs' ? 'tone-primary' : ''}`}
+            onClick={() => setViewMode('runs')}
+          >
+            {isEn ? '📼 Runs Archive Replay' : '📼 运行录档与视频复盘'}
           </button>
-          <button type="button" className="eng-btn" disabled={traces.length === 0} onClick={onClear}>
-            {isEn ? 'Clear Logs' : '清空记录'}
-          </button>
+          {viewMode === 'live' ? (
+            <>
+              <button type="button" className="eng-btn" onClick={onRefresh}>
+                {isEn ? 'Refresh' : '刷新'}
+              </button>
+              <button type="button" className="eng-btn" disabled={filtered.length === 0} onClick={exportSanitizedJson}>
+                {isEn ? 'Export Redacted JSON' : '导出脱敏 JSON'}
+              </button>
+              <button type="button" className="eng-btn" disabled={traces.length === 0} onClick={onClear}>
+                {isEn ? 'Clear Logs' : '清空记录'}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="eng-btn" onClick={() => void loadRunsList()}>
+              {runsLoading ? (isEn ? 'Loading…' : '加载中…') : isEn ? 'Refresh Runs' : '刷新录档列表'}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Filter & Search Bar */}
+      {viewMode === 'runs' ? (
+        <>
+          {runsStorage && (
+            <div className="eng-trace-toolbar" style={{ justifyContent: 'space-between' }}>
+              <span>
+                {isEn
+                  ? `Runs: ${runsStorage.total_runs} total (${runsStorage.runs_with_video} with MP4) · Video: ${runsStorage.video_total_mb.toFixed(1)} MB / ${runsStorage.video_max_total_gb} GB cap · Logs & VLM frames: ${runsStorage.logs_total_mb.toFixed(2)} MB (never pruned)`
+                  : `已归档 ${runsStorage.total_runs} 场（含视频 ${runsStorage.runs_with_video} 场）· 视频占用 ${runsStorage.video_total_mb.toFixed(1)} MB / 上限 ${runsStorage.video_max_total_gb} GB（最多保留 ${runsStorage.video_max_runs} 场 MP4）· 全量日志与 VLM 原图 ${runsStorage.logs_total_mb.toFixed(2)} MB（永久保留）`}
+              </span>
+            </div>
+          )}
+
+          <div className="eng-trace-split">
+            <div className="eng-card eng-trace-list-pane">
+              <div className="eng-card-hd">
+                <span>{isEn ? 'Recorded Runs (Newest First)' : '历史运行场次（最新在顶）'}</span>
+              </div>
+              <div className="eng-trace-list">
+                {runsList.length === 0 ? (
+                  <div className="eng-empty-state">
+                    {isEn
+                      ? 'No persisted runs found under temp/runs/ yet. Connect SO-101 or trigger a VLM ReAct turn to generate a correlated run archive.'
+                      : '当前 temp/runs/ 尚无运行录档。连接 SO-101 或发起一次 VLM 盘点/分拣后，此处将展示完整时间线、VLM 原图、语音与视频复盘。'}
+                  </div>
+                ) : (
+                  runsList.map((run) => {
+                    const hasVideo = (run.files?.video_files?.length ?? 0) > 0
+                    const guards = run.counters?.hallucination_guards ?? 0
+                    return (
+                      <button
+                        key={run.run_id}
+                        type="button"
+                        className={`eng-trace-row ${selectedRunId === run.run_id ? 'selected' : ''} ${guards > 0 ? 'st-warning' : 'st-ok'}`}
+                        onClick={() => setSelectedRunId(run.run_id)}
+                      >
+                        <div className="eng-trace-row-top">
+                          <span className={`eng-kind-badge ${hasVideo ? 'kind-vlm_inspect' : 'kind-ws_event'}`}>
+                            {hasVideo ? '🎬 MP4' : run.video_pruned_at ? '✂ 已清视频' : '📝 全量日志'}
+                          </span>
+                          <strong className="eng-trace-row-title">{run.run_id}</strong>
+                          <span className="eng-mono-muted">{run.duration_s != null ? `${run.duration_s}s` : run.status}</span>
+                        </div>
+                        <div className="eng-trace-row-mid">
+                          VLM: {run.orchestrator_vlm?.model ?? '—'} · Voice: {run.voice_tier ?? '—'} · {run.trigger}
+                        </div>
+                        <div className="eng-trace-row-foot">
+                          <div className="eng-trace-row-tags">
+                            <span className="eng-pill neutral">ReAct {run.counters?.react_turns ?? 0}</span>
+                            <span className="eng-pill neutral">VLM {run.counters?.vlm_inspections ?? 0}</span>
+                            <span className="eng-pill neutral">VLA {run.counters?.rollouts ?? 0}</span>
+                            <span className="eng-pill neutral">语音 {run.counters?.voice_events ?? 0}</span>
+                            {guards > 0 && <span className="eng-pill err">⚠ 幻觉拦截 {guards}</span>}
+                          </div>
+                        </div>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="eng-card eng-trace-detail-pane">
+              {runDetailLoading ? (
+                <div className="eng-empty-state">{isEn ? 'Loading run detail…' : '正在加载该场运行录档…'}</div>
+              ) : !runDetail ? (
+                <div className="eng-empty-state">
+                  {isEn ? 'Select a run on the left to inspect correlated video, audio, VLM frames, and timeline.' : '在左侧选择任意一场运行录档以查看视频、双轨音频、VLM 实发原图与统一时间线。'}
+                </div>
+              ) : (
+                <div className="eng-trace-detail-scroll">
+                  <div className="eng-trace-detail-hd">
+                    <div>
+                      <strong>📼 {runDetail.manifest.run_id}</strong>
+                      <div className="eng-mono-muted" style={{ marginTop: 4 }}>
+                        {runDetail.manifest.started_at_iso} → {runDetail.manifest.ended_at_iso ?? 'RUNNING'} · VLM{' '}
+                        {runDetail.manifest.orchestrator_vlm?.model ?? '—'}
+                      </div>
+                    </div>
+                    <div className="eng-trace-detail-badges">
+                      {runDetail.manifest.files?.report && (
+                        <a
+                          className="eng-btn"
+                          href={`/api/runs/${encodeURIComponent(runDetail.manifest.run_id)}/files/${runDetail.manifest.files.report}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          📄 report.md
+                        </a>
+                      )}
+                      {runDetail.manifest.files?.subtitles && (
+                        <a
+                          className="eng-btn"
+                          href={`/api/runs/${encodeURIComponent(runDetail.manifest.run_id)}/files/${runDetail.manifest.files.subtitles}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          💬 subtitles.srt
+                        </a>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Synchronized Video Player */}
+                  {(runDetail.manifest.files?.video_files?.length ?? 0) > 0 ? (
+                    <div className="eng-trace-section">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                        <h4>{isEn ? '🎬 Synchronized Video (Click any timeline event below to seek)' : '🎬 三摄同步视频（点击下方任意事件即精准跳转至对应秒数）'}</h4>
+                        <div className="eng-filter-pills">
+                          {(runDetail.manifest.files?.video_files ?? []).map((vf) => (
+                            <button
+                              key={vf}
+                              type="button"
+                              className={`eng-chip-btn ${selectedVideoRel === vf ? 'tone-primary' : ''}`}
+                              onClick={() => setSelectedVideoRel(vf)}
+                            >
+                              {vf.replace('video/', '')}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {selectedVideoRel && (
+                        <video
+                          ref={videoRef}
+                          key={`${runDetail.manifest.run_id}/${selectedVideoRel}`}
+                          src={`/api/runs/${encodeURIComponent(runDetail.manifest.run_id)}/files/${selectedVideoRel}`}
+                          controls
+                          style={{ width: '100%', maxHeight: 360, borderRadius: 8, background: '#070b10' }}
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <div className="eng-muted-box" style={{ marginBottom: 12 }}>
+                      {runDetail.manifest.video_pruned_at
+                        ? `本场视频已按滚动配额于 ${runDetail.manifest.video_pruned_at} 自动清理，下方全量时间线、VLM 原图、ReAct 链路与语音记录完好无损。`
+                        : '本场运行未开启视频录像（仅保留完整结构化日志、VLM 原图与语音记录）。'}
+                    </div>
+                  )}
+
+                  {/* Recorded Dual-Track Audio */}
+                  {(runDetail.manifest.files?.audio_files?.length ?? 0) > 0 && (
+                    <div className="eng-trace-section">
+                      <h4>{isEn ? '🎙 Dual-Track Voice Audio' : '🎙 语音双轨录音'}</h4>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+                        {(runDetail.manifest.files?.audio_files ?? []).map((af) => (
+                          <div key={af} className="eng-io-box">
+                            <div className="eng-mono-muted" style={{ marginBottom: 4 }}>{af}</div>
+                            <audio
+                              controls
+                              src={`/api/runs/${encodeURIComponent(runDetail.manifest.run_id)}/files/${af}`}
+                              style={{ width: '100%', height: 32 }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Exact VLM Input Frames Side-by-Side with Grounded JSON */}
+                  {runDetail.vlm_inspections.length > 0 && (
+                    <div className="eng-trace-section">
+                      <h4>
+                        {isEn
+                          ? `👁 Exact VLM Input Frames & Counts (${runDetail.vlm_inspections.length})`
+                          : `👁 VLM 实际送审双摄原图与识别结论（${runDetail.vlm_inspections.length} 次）`}
+                      </h4>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        {runDetail.vlm_inspections.map((insp, idx) => {
+                          const frames = (insp.frame_files && typeof insp.frame_files === 'object'
+                            ? insp.frame_files
+                            : {}) as Record<string, string>
+                          const tMs = typeof insp.t_rel_ms === 'number' ? insp.t_rel_ms : 0
+                          return (
+                            <div key={String(insp.inspection_id ?? idx)} className="eng-io-box">
+                              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                                <strong>
+                                  {String(insp.inspection_id ?? `insp-${idx + 1}`)} · {formatRelTime(tMs)} · {String(insp.provider ?? '')}/{String(insp.model ?? '')}
+                                </strong>
+                                <span className="eng-mono-muted">{String(insp.latency_ms ?? 0)} ms</span>
+                              </div>
+                              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                                {Object.entries(frames).map(([viewName, relPath]) => (
+                                  <div key={viewName} style={{ textAlign: 'center' }}>
+                                    <img
+                                      src={`/api/runs/${encodeURIComponent(runDetail.manifest.run_id)}/files/${relPath}`}
+                                      alt={`${viewName} VLM input`}
+                                      style={{ maxWidth: 200, maxHeight: 150, borderRadius: 6, border: '1px solid rgba(255,255,255,0.14)' }}
+                                    />
+                                    <div className="eng-mono-muted">{viewName.toUpperCase()}</div>
+                                  </div>
+                                ))}
+                                <pre className="eng-code-block" style={{ flex: 1, minWidth: 220, margin: 0, maxHeight: 165 }}>
+                                  {JSON.stringify(insp.parsed ?? {}, null, 2)}
+                                </pre>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Unified Correlated Timeline (click to seek video) */}
+                  <div className="eng-trace-section">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <h4>
+                        {isEn
+                          ? `⛓ Unified Correlated Timeline (${filteredRunTimeline.length} events)`
+                          : `⛓ 统一对齐时间线（${filteredRunTimeline.length} 条 · 点击跳转视频时间点）`}
+                      </h4>
+                      <div className="eng-filter-pills">
+                        {(['all', 'voice', 'react', 'vlm', 'robot', 'guard'] as const).map((cat) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            className={`eng-chip-btn ${runCategoryFilter === cat ? 'tone-primary' : ''}`}
+                            onClick={() => setRunCategoryFilter(cat)}
+                          >
+                            {cat.toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <ol className="eng-step-timeline">
+                      {filteredRunTimeline.map((ev) => (
+                        <li
+                          key={ev.seq}
+                          className={`eng-step-item ${ev.category === 'guard' ? 'st-error' : 'st-ok'}`}
+                          onClick={() => seekToEvent(ev)}
+                          style={{ cursor: selectedVideoRel ? 'pointer' : 'default' }}
+                          title={selectedVideoRel ? `点击跳转视频至 ${formatRelTime(ev.t_rel_ms)}` : undefined}
+                        >
+                          <span className="eng-step-num">{formatRelTime(ev.t_rel_ms)}</span>
+                          <div className="eng-step-content">
+                            <div className="eng-step-top">
+                              <strong>
+                                [{ev.category.toUpperCase()}] {ev.event_type}
+                              </strong>
+                              <span className="eng-step-stage">
+                                {[ev.turn_id, ev.task_id, ev.inspection_id, ev.pick_id].filter(Boolean).join(' · ') || `#${ev.seq}`}
+                              </span>
+                            </div>
+                            <div className="eng-step-detail">{ev.summary}</div>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          {/* Filter & Search Bar */}
       <div className="eng-trace-toolbar">
         <div className="eng-filter-pills">
           {KIND_FILTERS.map((f) => (
@@ -404,6 +775,8 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   )
 }

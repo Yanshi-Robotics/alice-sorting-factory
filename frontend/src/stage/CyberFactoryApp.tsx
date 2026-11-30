@@ -190,6 +190,14 @@ const DEFAULT_SETTINGS: AppRuntimeSettings = {
     stop_on_rest: true,
     n_action_steps: 30,
   },
+  recording: {
+    video_enabled: true,
+    render_composite: true,
+    video_fps: 10,
+    video_max_runs: 15,
+    video_max_total_gb: 5.0,
+    record_audio: true,
+  },
 }
 
 function unwrapSettingsPayload(raw: unknown): Partial<AppRuntimeSettings> {
@@ -210,11 +218,18 @@ function mergeRuntimeSettings(prev: AppRuntimeSettings, next: Partial<AppRuntime
     vlm: { ...prev.vlm, ...(next.vlm ?? {}) },
     cameras: { ...prev.cameras, ...(next.cameras ?? {}) },
     robot: { ...prev.robot, ...(next.robot ?? {}) },
+    recording: {
+      ...(prev.recording ?? DEFAULT_SETTINGS.recording!),
+      ...(next.recording ?? {}),
+    },
   }
 }
 
 function formatToolActivityChip(name: string, status: 'running' | 'done' | 'error'): string | null {
   if (status !== 'running') return null
+  if (name === 'dispatch_station_task') return '🧠 转交后台 VLM ReAct 编排…'
+  if (name === 'cancel_station_task') return '⏹ 取消后台分拣任务…'
+  if (name === 'get_station_status') return '📡 读取工位实时状态…'
   if (name === 'inspect_sorting_station') return '🔍 双摄 VLM 盘点中…'
   if (name === 'execute_vla_pick_and_place') return '🦾 下发 SmolVLA 分拣…'
   if (name === 'return_arm_to_rest') return '↩ 机械臂平滑归位…'
@@ -324,6 +339,7 @@ export default function CyberFactoryApp({
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(boot.inspectorOverride)
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false)
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false)
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'voice_vlm' | 'pipeline' | 'recording' | 'visual' | 'hardware'>('voice_vlm')
   const [keyModalOpen, setKeyModalOpen] = useState<boolean>(false)
   const [aliceLoaded, setAliceLoaded] = useState<boolean>(false)
 
@@ -393,9 +409,14 @@ export default function CyberFactoryApp({
   const [statusNotice, setStatusNotice] = useState<string | null>(null)
   const [waitingMessage, setWaitingMessage] = useState<string>(FACTORY_AFK_LINE_ZH)
 
-  // Proactive / AFK interaction tracking
+  // Proactive / AFK & strict 5s complete-silence activity tracking
   const [hasInteractedOnce, setHasInteractedOnce] = useState<boolean>(false)
   const [lastInteractionMs, setLastInteractionMs] = useState<number>(() => Date.now())
+  const [lastActivityEndMs, setLastActivityEndMs] = useState<number>(() => Date.now())
+  const [userSpeaking, setUserSpeaking] = useState<boolean>(false)
+  const [stationAgentBusy, setStationAgentBusy] = useState<boolean>(false)
+  const [activeRunId, setActiveRunId] = useState<string | null>(null)
+  const [videoRecordingActive, setVideoRecordingActive] = useState<boolean>(false)
 
   // Optional local operator face gaze tracking
   const [portraitVideoEl, setPortraitVideoEl] = useState<HTMLVideoElement | null>(null)
@@ -422,8 +443,10 @@ export default function CyberFactoryApp({
   }, [])
 
   const markOperatorInteraction = useCallback(() => {
+    const now = Date.now()
     setHasInteractedOnce(true)
-    setLastInteractionMs(Date.now())
+    setLastInteractionMs(now)
+    setLastActivityEndMs(now)
   }, [])
 
   const appendMessage = useCallback((role: 'operator' | 'alice', text: string) => {
@@ -574,12 +597,24 @@ export default function CyberFactoryApp({
     }
   }, [refreshSystemState, allowResumeLiveWorkshop, boot.gateS1, boot.qaPreviewWorkshop, boot.cam, boot.qaSubtitle])
 
-  // Live /ws/state telemetry subscription (also drives factual spoken completion reports after async VLA picks)
+  // Live /ws/state telemetry subscription (drives VLM ReAct progress & backend-verified completion readout)
   const seatStateRef = useRef<FactorySeatState>(seatState)
   seatStateRef.current = seatState
   const langRef = useRef(settings.language)
   langRef.current = settings.language
-  const lastReportedItemIdRef = useRef<string | null>(null)
+  const lastReportedTaskIdRef = useRef<string | null>(null)
+
+  const refreshRunStatus = useCallback(async () => {
+    try {
+      const r = await fetch('/api/runs/current')
+      if (!r.ok) return
+      const d = (await r.json()) as { run_id?: string | null; video_active?: boolean }
+      setActiveRunId(d.run_id ?? null)
+      setVideoRecordingActive(Boolean(d.video_active))
+    } catch {
+      /* ignore */
+    }
+  }, [])
 
   // Passive Gate pages connect with `?role=gate` (never hold a hardware lease); entering/active Workshop uses `?role=workshop`.
   const wsSessionRole: 'gate' | 'workshop' = seatState === 'gate' && !entering ? 'gate' : 'workshop'
@@ -597,9 +632,15 @@ export default function CyberFactoryApp({
         try {
           const msg = JSON.parse(String(ev.data)) as Record<string, unknown>
           if (msg.type === 'snapshot') {
-            setSnapshot((prev) => ({ ...prev, ...(msg as unknown as Partial<StationSnapshot>) }))
+            const snap = msg as unknown as Partial<StationSnapshot>
+            setSnapshot((prev) => ({ ...prev, ...snap }))
+            if ('active_run_id' in snap) setActiveRunId(snap.active_run_id ?? null)
+            if ('video_recording_active' in snap) setVideoRecordingActive(Boolean(snap.video_recording_active))
           } else if (msg.snapshot && typeof msg.snapshot === 'object') {
-            setSnapshot((prev) => ({ ...prev, ...(msg.snapshot as Partial<StationSnapshot>) }))
+            const snap = msg.snapshot as Partial<StationSnapshot>
+            setSnapshot((prev) => ({ ...prev, ...snap }))
+            if ('active_run_id' in snap) setActiveRunId(snap.active_run_id ?? null)
+            if ('video_recording_active' in snap) setVideoRecordingActive(Boolean(snap.video_recording_active))
           } else if (msg.type === 'arm_pose' && msg.arm_pose) {
             setSnapshot((prev) => ({ ...prev, arm_pose: msg.arm_pose as ArmPoseState }))
           } else if (msg.type === 'inventory_updated' && msg.inventory) {
@@ -614,8 +655,11 @@ export default function CyberFactoryApp({
             })
           } else if (msg.type === 'vla_worker_state' || msg.type === 'retract_completed') {
             voiceClientRef.current?.refreshWebRtcInstructions()
+            void refreshRunStatus()
           } else if (msg.type === 'estop_latched') {
             setSnapshot((prev) => applyEstopLatchSnapshot(prev, String(msg.reason ?? 'E-Stop')))
+            setStationAgentBusy(false)
+            setActiveToolLabel(null)
             voiceClientRef.current?.interrupt()
             voiceClientRef.current?.refreshWebRtcInstructions()
             triggerAvatarCue('apologetic', 'shrug')
@@ -623,59 +667,43 @@ export default function CyberFactoryApp({
             setSnapshot((prev) => applyEstopResumeSnapshot(prev))
             voiceClientRef.current?.refreshWebRtcInstructions()
             triggerAvatarCue('warm_smile', 'nod')
-          }
-
-          // Factual real-time spoken completion report when an async background VLA sort finishes!
-          if (seatStateRef.current === 'workshop') {
-            const itemObj = msg.item as
-              | { id?: string; status?: string; label_zh?: string; target_bin?: string; duration_s?: number; stop_reason?: string; error_message?: string }
-              | undefined
-            const armPoseObj = msg.arm_pose as { in_rest_envelope?: boolean; max_rest_delta_deg?: number } | undefined
-            const itemId = itemObj?.id ?? null
-            if (
-              (msg.type === 'item_completed' || (msg.type === 'item_updated' && (itemObj?.status === 'failed' || itemObj?.status === 'cancelled'))) &&
-              itemId &&
-              itemId !== lastReportedItemIdRef.current
-            ) {
-              lastReportedItemIdRef.current = itemId
+          } else if (msg.type === 'station_agent_progress') {
+            setStationAgentBusy(true)
+            setLastActivityEndMs(Date.now())
+            const stage = String(msg.stage ?? '')
+            const toolName = typeof msg.tool === 'string' ? msg.tool : ''
+            const summary = typeof msg.summary === 'string' ? msg.summary : ''
+            if (toolName) {
+              setActiveToolLabel(formatToolActivityChip(toolName, 'running'))
+            } else if (stage === 'thinking' || stage === 'dispatched') {
+              setActiveToolLabel('🧠 VLM 编排大脑推理中…')
+            } else if (summary) {
+              setActiveToolLabel(`🧠 ${summary.slice(0, 32)}`)
+            }
+          } else if (msg.type === 'station_agent_completed') {
+            setStationAgentBusy(false)
+            setActiveToolLabel(null)
+            setLastActivityEndMs(Date.now())
+            const taskId = typeof msg.task_id === 'string' ? msg.task_id : null
+            if (seatStateRef.current === 'workshop' && (!taskId || taskId !== lastReportedTaskIdRef.current)) {
+              if (taskId) lastReportedTaskIdRef.current = taskId
               voiceClientRef.current?.refreshWebRtcInstructions()
-              const ok = msg.type === 'item_completed' || itemObj?.status === 'completed'
-              const labelZh = itemObj?.label_zh || '目标物料'
-              const dur = typeof itemObj?.duration_s === 'number' ? `${itemObj.duration_s.toFixed(1)} 秒` : ''
-              const stopReason = itemObj?.stop_reason || (ok ? 'early_stop_rest' : 'stopped')
-              const inRest = armPoseObj?.in_rest_envelope !== false
-              const deltaDeg = typeof armPoseObj?.max_rest_delta_deg === 'number' ? armPoseObj.max_rest_delta_deg.toFixed(1) : null
+              const ok = msg.ok !== false
+              const reply = String(msg.reply ?? '').trim()
               const isEn = langRef.current === 'en-US'
               const emo: CompanionEmotion = ok ? 'celebrating' : 'apologetic'
               const gest: CompanionGesture = ok ? 'celebrate' : 'shrug'
               triggerAvatarCue(emo, gest)
-
-              const factualEventText = ok
-                ? `[STATION_EVENT] pick_finished status=completed item="${labelZh}" stop_reason=${stopReason} duration="${dur}" in_rest_envelope=${inRest} inventory=stale(need_inspect_before_next_pick)`
-                : `[STATION_EVENT] pick_finished status=${itemObj?.status ?? 'failed'} item="${labelZh}" stop_reason=${stopReason} in_rest_envelope=${inRest}${deltaDeg ? ` max_rest_delta_deg=${deltaDeg}` : ''} error="${itemObj?.error_message || stopReason}" inventory=stale`
-
-              const factualPrompt = ok
-                ? isEn
-                  ? `The physical robot sorting task just finished cleanly: ${labelZh} sorted (${dur}). Report this completion warmly in 1 concise English sentence and ask if they want to scan or sort the next item. Do NOT call any tools right now.`
-                  : `刚才后台执行的真机分拣刚刚顺利完成：${labelZh} 已送入对应仓位${dur ? `（耗时 ${dur}）` : ''}，机械臂已归位，台面库存已转为待扫描。请仅用 1 句轻松温暖的口语中文汇报完成结果，并问要不要扫描复检或继续分拣（严禁自行再次抓放）。`
-                : isEn
-                  ? `The robot sorting task FAILED / did not finish (stop_reason=${stopReason}, in_rest_envelope=${inRest}). Honestly report the failure in 1 calm English sentence—NEVER claim success! If out of Rest, suggest returning the arm to Rest before re-scanning.`
-                  : `【真实结果：未完成】刚才的 ${labelZh} 分拣未能顺利完成（原因：${itemObj?.error_message || stopReason}；机械臂${inRest ? '在 Rest 位' : `偏离 Rest ${deltaDeg ?? ''}°`}）。请用 1 句诚实温和的口语中文如实告知未完成（绝不要说已经成功），并询问是否先回 Rest 再扫描复检。`
-
-              if (voiceClientRef.current?.isConnected()) {
-                voiceClientRef.current.triggerProactiveCue({
-                  trigger: 'robot_milestone',
-                  prompt: factualPrompt,
-                  factualEventText,
-                  emotion: emo,
-                  gesture: gest,
-                })
-              } else {
-                setSubtitleText(
-                  ok
-                    ? `搞定啦！${labelZh} 已经顺利完成分拣${dur ? `（用时 ${dur}）` : ''}，机械臂归位待命中～`
-                    : `刚才的 ${labelZh} 分拣未能完成（${stopReason}${!inRest ? ' · 机械臂未回 Rest' : ''}），请检查台面或先回 Rest。`,
-                )
+              if (reply) {
+                setSubtitleText(reply)
+                appendMessage('alice', reply)
+                // Only WebRTC needs client-side narration push; ws_relay / gemini_live subscribe server-side.
+                if (
+                  voiceClientRef.current?.isConnected() &&
+                  voiceClientRef.current.getTransport() === 'openai_webrtc'
+                ) {
+                  voiceClientRef.current.narrateVerifiedCompletion(reply, ok, isEn)
+                }
               }
             }
           }
@@ -689,12 +717,13 @@ export default function CyberFactoryApp({
     }
 
     connect()
+    void refreshRunStatus()
     return () => {
       closed = true
       window.clearTimeout(retryTimer)
       ws?.close()
     }
-  }, [triggerAvatarCue, wsSessionRole])
+  }, [triggerAvatarCue, appendMessage, refreshRunStatus, wsSessionRole])
 
   // Auto-open Workshop ONLY when returning in-app from Debug Maintenance (`allowResumeLiveWorkshop === true`).
   // Fresh page loads / browser refreshes ALWAYS stay at GATE-01 and undergo fresh security verification.
@@ -822,9 +851,15 @@ export default function CyberFactoryApp({
       },
       onSpeechState: (st) => {
         setSpeechState(st)
+        setLastActivityEndMs(Date.now())
+      },
+      onUserSpeechActive: (active) => {
+        setUserSpeaking(active)
+        setLastActivityEndMs(Date.now())
       },
       onUserTranscript: (text, isFinal) => {
         setUserTranscript(text)
+        setLastActivityEndMs(Date.now())
         if (isFinal) {
           markOperatorInteraction()
           appendMessage('operator', text)
@@ -832,11 +867,16 @@ export default function CyberFactoryApp({
       },
       onAssistantTextDelta: (_delta, full) => {
         setSubtitleText(full)
+        setLastActivityEndMs(Date.now())
       },
       onAssistantTextDone: (text) => {
         setSubtitleText(text)
         appendMessage('alice', text)
         setUserTranscript('')
+        setLastActivityEndMs(Date.now())
+      },
+      onHallucinationGuard: (matched) => {
+        setStatusNotice(`⚠ 幻觉拦截告警：语音前端疑似未经后台 VLM 核验即宣称画面/分拣结果（${matched}），已写入 Run 审计日志。`)
       },
       onExpression: (emo, gest) => {
         triggerAvatarCue(emo, gest)
@@ -1259,21 +1299,27 @@ export default function CyberFactoryApp({
     triggerGateSystemPa,
   ])
 
-  // Proactive Host Engine + 60s mid-session AFK waiting-outside guard (ALWAYS muted while robot arm is active!)
+  // Proactive Host Engine + 60s mid-session AFK waiting-outside guard
+  // Strict D2 gate: idle banter ONLY when no conversation/VLM ReAct/robot motion AND >= 5s complete silence!
   const robotBusy =
     snapshot.worker_state === 'running_sort' ||
     snapshot.worker_state === 'returning_rest' ||
     snapshot.worker_state === 'warming_up'
+  const conversationActive = userSpeaking || speechState !== 'idle' || sendingChat
 
   useProactiveFactoryHost({
     active: !boot.gateS1 && !boot.qaPreviewWorkshop && seatState === 'workshop',
     mode: settings.proactive_mode,
     seatState,
     language: settings.language,
-    busy: speechState !== 'idle' || sendingChat || settingsOpen || keyModalOpen || robotBusy,
+    busy: settingsOpen || keyModalOpen,
     estopLatched: snapshot.estop_latched,
+    conversationActive,
+    stationAgentBusy,
+    robotMoving: robotBusy,
     hasInteractedOnce,
     lastInteractionMs,
+    lastActivityEndMs,
     onIdleCue: (cue) => {
       triggerAvatarCue(cue.emotion, cue.gesture)
       setSubtitleText(cue.text)
@@ -1550,6 +1596,28 @@ export default function CyberFactoryApp({
     },
     [settings, refreshSystemState, seatState, startVoiceIfNeeded],
   )
+
+  const handleToggleLiveVideo = useCallback(async (enabled: boolean) => {
+    try {
+      const r = await fetch('/api/runs/current/video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      })
+      if (r.ok) {
+        const d = (await r.json()) as { run_id?: string | null; video_active?: boolean }
+        setActiveRunId(d.run_id ?? activeRunId)
+        setVideoRecordingActive(Boolean(d.video_active))
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [activeRunId])
+
+  const openSettingsTab = useCallback((tab: 'voice_vlm' | 'pipeline' | 'recording' | 'visual' | 'hardware' = 'voice_vlm') => {
+    setSettingsInitialTab(tab)
+    setSettingsOpen(true)
+  }, [])
 
   const handleToggleLanguage = useCallback(async () => {
     const nextLang = settings.language === 'en-US' ? 'zh-CN' : 'en-US'
@@ -1847,6 +1915,8 @@ export default function CyberFactoryApp({
             language={settings.language}
             modelPillLabel={resolvedPipeline.topPillLabel}
             modelPillBillable={resolvedPipeline.billable}
+            activeRunId={activeRunId}
+            videoRecordingActive={videoRecordingActive}
             inspectorOpen={inspectorOpen}
             drawerOpen={drawerOpen}
             pureShowcase={pureShowcase}
@@ -1855,7 +1925,8 @@ export default function CyberFactoryApp({
             onToggleInspector={handleToggleInspector}
             onToggleDrawer={() => setDrawerOpen((v) => !v)}
             onTogglePureShowcase={() => setPureShowcase((v) => !v)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openSettingsTab('voice_vlm')}
+            onOpenRecordingSettings={() => openSettingsTab('recording')}
             onEstopClick={() => void handleEstopClick()}
           />
 
@@ -1925,6 +1996,7 @@ export default function CyberFactoryApp({
       {/* Categorized Settings Modal (Draft Transaction Semantics) */}
       <FactorySettingsModal
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         settings={settings}
         health={health}
         voicesCatalog={voicesCatalog}
@@ -1937,6 +2009,9 @@ export default function CyberFactoryApp({
         selectedUserCamDeviceId={selectedUserCamDeviceId}
         gazeCameraEnabled={gazeCameraEnabled}
         testingVoice={testingVoice}
+        activeRunId={activeRunId}
+        videoRecordingActive={videoRecordingActive}
+        onToggleLiveVideo={handleToggleLiveVideo}
         onClose={() => setSettingsOpen(false)}
         onSaveSettings={handleSaveSettings}
         onTestVoice={handleTestVoice}

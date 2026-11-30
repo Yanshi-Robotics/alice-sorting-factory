@@ -1,14 +1,18 @@
-"""Overhead VLM station inspector for alice-sorting-factory (OpenAI Vision, Gemini Vision, Ollama Native).
+"""Overhead VLM station inspector for alice-sorting-factory (OpenAI Vision, Gemini Vision, DeepSeek Vision, Ollama Native).
 
+Profile-driven dynamic JSON schema & prompt (SSOT: hardware/profiles/*.json) + exact VLM input JPEG archival
+to `RunRecorder` (`vlm/frames/insp-XXXX-{top,wrist}.jpg`).
 Zero Silent Fallback: missing top camera frames, upstream errors, or invalid JSON ALWAYS raise VlmInspectError.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -16,53 +20,37 @@ import httpx
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from factory_harness import SkuSlotId, StationInventorySnapshot, compile_vlm_station_prompt
+from factory_harness import (
+    DEFAULT_STATION_PROFILE,
+    SkuSlotId,
+    StationInventorySnapshot,
+    StationProfileSpec,
+    build_vlm_station_json_schema,
+    compile_vlm_station_prompt,
+)
 
 from app.infra.secrets import load_key_in_memory, record_working_proxy, resolve_proxy_candidates
 from app.infra.settings import AppRuntimeSettings, SettingsStore, VlmBackendKind, effective_ollama_num_gpu
 from app.providers.llm.openai_compat import normalize_openai_reasoning_effort
 from .camera_hub import CameraHub
 
-VLM_STATION_JSON_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "guoren": {"type": "integer", "minimum": 0, "maximum": 20},
-        "nangua": {"type": "integer", "minimum": 0, "maximum": 20},
-        "mahua": {"type": "integer", "minimum": 0, "maximum": 20},
-        "bin_left": {"type": "integer", "minimum": 0, "maximum": 20},
-        "bin_middle": {"type": "integer", "minimum": 0, "maximum": 20},
-        "bin_right": {"type": "integer", "minimum": 0, "maximum": 20},
-        "unknown_objects": {"type": "array", "items": {"type": "string"}},
-        "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
-        "notes": {"type": "string"},
-    },
-    "required": [
-        "guoren",
-        "nangua",
-        "mahua",
-        "bin_left",
-        "bin_middle",
-        "bin_right",
-        "unknown_objects",
-        "confidence",
-        "notes",
-    ],
-    "additionalProperties": False,
-}
+VLM_STATION_JSON_SCHEMA: dict[str, Any] = build_vlm_station_json_schema(DEFAULT_STATION_PROFILE)
 
 
 class VlmStationRawOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="allow")
 
-    guoren: int = Field(ge=0, le=20)
-    nangua: int = Field(ge=0, le=20)
-    mahua: int = Field(ge=0, le=20)
-    bin_left: int = Field(ge=0, le=20)
-    bin_middle: int = Field(ge=0, le=20)
-    bin_right: int = Field(ge=0, le=20)
+    guoren: int = Field(default=0, ge=0, le=20)
+    nangua: int = Field(default=0, ge=0, le=20)
+    mahua: int = Field(default=0, ge=0, le=20)
+    bin_left: int = Field(default=0, ge=0, le=20)
+    bin_middle: int = Field(default=0, ge=0, le=20)
+    bin_right: int = Field(default=0, ge=0, le=20)
     unknown_objects: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     notes: str = ""
+    raw_counts: dict[str, int] = Field(default_factory=dict)
+    raw_bin_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class VlmInspectRequest(BaseModel):
@@ -79,7 +67,7 @@ class VlmInspectError(RuntimeError):
         self.status_code = status_code
 
 
-def _downscale_jpeg_b64(raw_jpeg: bytes, max_dim: int) -> str:
+def _downscale_jpeg_bytes(raw_jpeg: bytes, max_dim: int) -> bytes:
     try:
         img = Image.open(io.BytesIO(raw_jpeg)).convert("RGB")
     except Exception as exc:
@@ -90,10 +78,19 @@ def _downscale_jpeg_b64(raw_jpeg: bytes, max_dim: int) -> str:
         img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    return buf.getvalue()
 
 
-def parse_vlm_station_json(raw_text: str) -> VlmStationRawOutput:
+def _downscale_jpeg_b64(raw_jpeg: bytes, max_dim: int) -> str:
+    return base64.b64encode(_downscale_jpeg_bytes(raw_jpeg, max_dim)).decode("ascii")
+
+
+def parse_vlm_station_json(
+    raw_text: str,
+    *,
+    profile: StationProfileSpec | None = None,
+) -> VlmStationRawOutput:
+    active = profile or DEFAULT_STATION_PROFILE
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
@@ -102,10 +99,59 @@ def parse_vlm_station_json(raw_text: str) -> VlmStationRawOutput:
         data = json.loads(cleaned)
     except json.JSONDecodeError as exc:
         raise VlmInspectError(f"VLM returned non-JSON output: {exc}") from exc
+    if not isinstance(data, dict):
+        raise VlmInspectError("VLM JSON must be an object")
+
+    # Validate required fields for the active profile strictly
+    mat_counts: dict[str, int] = {}
+    for sku in active.skus:
+        if sku.sku_id not in data:
+            raise VlmInspectError(f"VLM JSON missing required SKU field '{sku.sku_id}'")
+        val = data[sku.sku_id]
+        if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= 20):
+            raise VlmInspectError(f"VLM JSON invalid count for '{sku.sku_id}': {val!r}")
+        mat_counts[sku.sku_id] = val
+
+    bin_counts: dict[str, int] = {}
+    for b in active.bins:
+        bf = b.schema_field
+        if bf not in data:
+            raise VlmInspectError(f"VLM JSON missing required bin field '{bf}'")
+        val = data[bf]
+        if isinstance(val, bool) or not isinstance(val, int) or not (0 <= val <= 20):
+            raise VlmInspectError(f"VLM JSON invalid count for '{bf}': {val!r}")
+        bin_counts[b.bin_id] = val
+
+    allowed_keys = {
+        *(s.sku_id for s in active.skus),
+        *(b.schema_field for b in active.bins),
+        "unknown_objects",
+        "confidence",
+        "notes",
+    }
+    extra_keys = set(data.keys()) - allowed_keys
+    if extra_keys:
+        raise VlmInspectError(f"VLM JSON contains unexpected fields: {sorted(extra_keys)}")
+
     try:
-        return VlmStationRawOutput.model_validate(data)
-    except ValidationError as exc:
+        parsed = VlmStationRawOutput.model_validate(
+            {
+                "guoren": mat_counts.get("guoren", 0),
+                "nangua": mat_counts.get("nangua", 0),
+                "mahua": mat_counts.get("mahua", 0),
+                "bin_left": bin_counts.get("left", 0),
+                "bin_middle": bin_counts.get("middle", 0),
+                "bin_right": bin_counts.get("right", 0),
+                "unknown_objects": data.get("unknown_objects", []),
+                "confidence": data["confidence"],
+                "notes": data.get("notes", ""),
+                "raw_counts": mat_counts,
+                "raw_bin_counts": bin_counts,
+            }
+        )
+    except (KeyError, ValidationError) as exc:
         raise VlmInspectError(f"VLM JSON failed schema validation: {exc}") from exc
+    return parsed
 
 
 # Hard camera scope whitelist for AI vision: ONLY robot onboard cameras (TOP + WRIST).
@@ -123,11 +169,21 @@ class VlmInventoryService:
         camera_hub: CameraHub,
         client_factory: Any = httpx.AsyncClient,
         debug_tracer: Any | None = None,
+        run_recorder: Any | None = None,
+        station_profile: StationProfileSpec | None = None,
     ) -> None:
         self._settings_store = settings_store
         self._camera_hub = camera_hub
         self._client_factory = client_factory
         self._debug_tracer = debug_tracer
+        self._run_recorder = run_recorder
+        self._profile = station_profile or DEFAULT_STATION_PROFILE
+
+    def set_run_recorder(self, recorder: Any | None) -> None:
+        self._run_recorder = recorder
+
+    def set_station_profile(self, profile: StationProfileSpec) -> None:
+        self._profile = profile
 
     async def inspect(
         self,
@@ -137,24 +193,33 @@ class VlmInventoryService:
         backend_override: str | None = None,
         mode: str = "inspect",
         expected_sku: SkuSlotId | None = None,
+        turn_id: str | None = None,
+        task_id: str | None = None,
+        call_id: str | None = None,
     ) -> tuple[StationInventorySnapshot, dict[str, Any]]:
         settings = self._settings_store.get()
         t0 = time.monotonic()
         max_dim = max(384, min(int(settings.vlm.max_image_dim), 1280))
+        inspection_id = f"insp-{uuid.uuid4().hex[:8]}"
 
         images: list[tuple[str, str]] = []
+        raw_sent_frames: dict[str, bytes] = {}
         if image_b64 is not None:
             raw_b64 = image_b64.split(",", 1)[1] if image_b64.startswith("data:") else image_b64
             try:
                 raw_bytes = base64.b64decode(raw_b64, validate=True)
             except Exception as exc:
                 raise VlmInspectError(f"Invalid base64 image payload: {exc}", status_code=400) from exc
-            images.append(("top", _downscale_jpeg_b64(raw_bytes, max_dim)))
+            top_sent = _downscale_jpeg_bytes(raw_bytes, max_dim)
+            raw_sent_frames["top"] = top_sent
+            images.append(("top", base64.b64encode(top_sent).decode("ascii")))
             if wrist_image_b64 is not None:
                 w_raw = wrist_image_b64.split(",", 1)[1] if wrist_image_b64.startswith("data:") else wrist_image_b64
                 try:
                     w_bytes = base64.b64decode(w_raw, validate=True)
-                    images.append(("wrist", _downscale_jpeg_b64(w_bytes, max_dim)))
+                    wrist_sent = _downscale_jpeg_bytes(w_bytes, max_dim)
+                    raw_sent_frames["wrist"] = wrist_sent
+                    images.append(("wrist", base64.b64encode(wrist_sent).decode("ascii")))
                 except Exception:
                     pass
         else:
@@ -168,9 +233,13 @@ class VlmInventoryService:
                     "机器人俯视相机（top）离线或处于纯仿真模式，无法执行真实视觉盘点（绝不伪造库存）。",
                     status_code=503,
                 )
-            images.append(("top", _downscale_jpeg_b64(top_bytes, max_dim)))
+            top_sent = _downscale_jpeg_bytes(top_bytes, max_dim)
+            raw_sent_frames["top"] = top_sent
+            images.append(("top", base64.b64encode(top_sent).decode("ascii")))
             if wrist_bytes is not None:
-                images.append(("wrist", _downscale_jpeg_b64(wrist_bytes, max_dim)))
+                wrist_sent = _downscale_jpeg_bytes(wrist_bytes, max_dim)
+                raw_sent_frames["wrist"] = wrist_sent
+                images.append(("wrist", base64.b64encode(wrist_sent).decode("ascii")))
 
         camera_views = [role for role, _ in images]
         has_wrist = "wrist" in camera_views
@@ -178,21 +247,40 @@ class VlmInventoryService:
             mode=mode,
             expected_sku=expected_sku,
             has_wrist_view=has_wrist,
+            profile=self._profile,
         )
+        json_schema = build_vlm_station_json_schema(self._profile)
+        prompt_fp = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()[:16]
         backend = backend_override or settings.vlm.backend
 
         try:
             if backend == "openai":
-                parsed, meta = await self._call_openai(images, settings, system_prompt)
+                parsed, meta = await self._call_openai(images, settings, system_prompt, json_schema)
             elif backend == "deepseek":
                 parsed, meta = await self._call_deepseek(images, settings, system_prompt)
             elif backend == "gemini":
                 parsed, meta = await self._call_gemini(images, settings, system_prompt)
             elif backend == "ollama":
-                parsed, meta = await self._call_ollama(images, settings, system_prompt)
+                parsed, meta = await self._call_ollama(images, settings, system_prompt, json_schema)
             else:
                 raise VlmInspectError(f"Unsupported VLM backend: {backend}", status_code=400)
         except VlmInspectError as exc:
+            err_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            if self._run_recorder is not None:
+                self._run_recorder.record_vlm_inspection(
+                    inspection_id=inspection_id,
+                    turn_id=turn_id,
+                    task_id=task_id,
+                    call_id=call_id,
+                    frames=raw_sent_frames,
+                    provider=backend,
+                    model="",
+                    prompt_fingerprint=prompt_fp,
+                    camera_views=camera_views,
+                    latency_ms=err_ms,
+                    ok=False,
+                    error=str(exc),
+                )
             if self._debug_tracer is not None:
                 self._debug_tracer.record(
                     kind="vlm_inspect",
@@ -200,9 +288,11 @@ class VlmInventoryService:
                     direction=f"Robot Cams ({'+'.join(v.upper() for v in camera_views)}) → {backend} → Error",
                     status="error",
                     summary=str(exc)[:140],
-                    latency_ms=round((time.monotonic() - t0) * 1000.0, 1),
+                    latency_ms=err_ms,
                     provider=backend,
+                    turn_id=turn_id,
                     payload={
+                        "inspection_id": inspection_id,
                         "error": str(exc),
                         "status_code": exc.status_code,
                         "mode": mode,
@@ -212,10 +302,15 @@ class VlmInventoryService:
                 )
             raise
 
+        meta["inspection_id"] = inspection_id
         meta["latency_ms"] = round((time.monotonic() - t0) * 1000.0, 1)
         meta["mode"] = mode
         meta["camera_views"] = camera_views
         meta["excluded_views"] = list(EXCLUDED_HUMAN_ONLY_CAMERA_ROLES)
+        meta["prompt_fingerprint"] = prompt_fp
+
+        extra_mat = {k: v for k, v in parsed.raw_counts.items() if k not in ("guoren", "nangua", "mahua")}
+        extra_bin = {k: v for k, v in parsed.raw_bin_counts.items() if k not in ("left", "middle", "right")}
         inv = StationInventorySnapshot(
             guoren=parsed.guoren,
             nangua=parsed.nangua,
@@ -229,21 +324,48 @@ class VlmInventoryService:
             confidence=parsed.confidence,
             notes=parsed.notes,
             observed_at_iso=datetime.now(timezone.utc).isoformat(),
+            scan_id=inspection_id,
+            stale_reason="",
+            extra_mat_counts=extra_mat,
+            extra_bin_counts=extra_bin,
         )
+        if self._run_recorder is not None:
+            saved_paths = self._run_recorder.record_vlm_inspection(
+                inspection_id=inspection_id,
+                turn_id=turn_id,
+                task_id=task_id,
+                call_id=call_id,
+                frames=raw_sent_frames,
+                provider=str(meta.get("provider") or backend),
+                model=str(meta.get("model") or ""),
+                prompt_fingerprint=prompt_fp,
+                camera_views=camera_views,
+                latency_ms=meta["latency_ms"],
+                ok=True,
+                inventory=inv.to_dict(),
+                raw_response=str(meta.get("raw_response_text") or ""),
+                meta=meta,
+            )
+            if saved_paths:
+                meta["saved_frames"] = saved_paths
         if self._debug_tracer is not None:
             vlm_reasoning = str(meta.get("reasoning_content") or parsed.notes or "")
             views_label = "+".join(v.upper() for v in camera_views)
+            mat_summary = " ".join(f"{sku.sku_id}:{inv.count_on_mat(sku.sku_id)}" for sku in self._profile.skus)
+            bin_summary = "/".join(str(inv.count_in_bin(b.bin_id)) for b in self._profile.bins)
             self._debug_tracer.record(
                 kind="vlm_inspect",
                 title=f"VLM 机器人视角识物 ({views_label}) · {meta.get('model', backend)}",
                 direction=f"Robot Cams ({views_label} · 不含 MAIN) → {meta.get('provider', backend)} → StationInventory",
                 status="ok",
-                summary=f"[{views_label}] 果{inv.guoren} 南{inv.nangua} 麻{inv.mahua} | 仓:{inv.bin_left}/{inv.bin_middle}/{inv.bin_right} | 异物:{len(inv.unknown_objects)}",
+                summary=f"[{views_label}] {mat_summary} | 仓:{bin_summary} | 异物:{len(inv.unknown_objects)}",
                 latency_ms=meta["latency_ms"],
                 provider=str(meta.get("provider") or backend),
                 model=str(meta.get("model") or ""),
                 reasoning=vlm_reasoning,
+                turn_id=turn_id,
                 payload={
+                    "inspection_id": inspection_id,
                     "camera_views": camera_views,
                     "excluded_views": list(EXCLUDED_HUMAN_ONLY_CAMERA_ROLES),
                     "inventory": inv.to_dict(),
@@ -266,13 +388,13 @@ class VlmInventoryService:
                 "type": "text",
                 "text": (
                     "Inspect ONLY the robot camera view(s) below (third-person MAIN camera is intentionally NOT provided). "
-                    "Count on-mat snack packages, bin packages, and true foreign objects on the green mat—NEVER count the white SO-101 robot arm, gripper, black servos, or off-mat objects as unknown_objects."
+                    "Count on-mat target items, bin items, and true foreign objects on the green mat—NEVER count the white SO-101 robot arm, gripper, black servos, or off-mat objects as unknown_objects."
                 ),
             }
         ]
         for role, b64 in images:
             label = (
-                "Image 1 — Robot TOP overhead view (green sorting mat + 3 white bins):"
+                "Image 1 — Robot TOP overhead view (green sorting mat + sorting bins):"
                 if role == "top"
                 else "Image 2 — Robot WRIST upright close-up view (mounted on gripper; ignore robot jaws/servos):"
             )
@@ -285,7 +407,11 @@ class VlmInventoryService:
         return content
 
     async def _call_openai(
-        self, images: list[tuple[str, str]], settings: AppRuntimeSettings, system_prompt: str
+        self,
+        images: list[tuple[str, str]],
+        settings: AppRuntimeSettings,
+        system_prompt: str,
+        json_schema: dict[str, Any],
     ) -> tuple[VlmStationRawOutput, dict[str, Any]]:
         try:
             api_key = load_key_in_memory("openai")
@@ -301,7 +427,7 @@ class VlmInventoryService:
                 "json_schema": {
                     "name": "sorting_station_observation",
                     "strict": True,
-                    "schema": VLM_STATION_JSON_SCHEMA,
+                    "schema": json_schema,
                 },
             },
             "messages": [
@@ -335,12 +461,14 @@ class VlmInventoryService:
                 if resp.status_code != 200:
                     raise VlmInspectError(f"OpenAI Vision HTTP {resp.status_code}: {resp.text[:250]}")
                 body = resp.json()
-                return parse_vlm_station_json(body["choices"][0]["message"]["content"]), {
+                raw_txt = str(body["choices"][0]["message"]["content"] or "")
+                return parse_vlm_station_json(raw_txt, profile=self._profile), {
                     "provider": "openai_vision",
                     "model": settings.vlm.openai_model,
                     "reasoning_effort": vlm_effort,
                     "top_detail": top_detail,
                     "proxy": proxy or "direct",
+                    "raw_response_text": raw_txt,
                 }
             except VlmInspectError:
                 raise
@@ -381,11 +509,13 @@ class VlmInventoryService:
                     raise VlmInspectError(f"DeepSeek Vision HTTP {resp.status_code}: {resp.text[:250]}")
                 body = resp.json()
                 msg_obj = body["choices"][0]["message"]
-                return parse_vlm_station_json(msg_obj["content"]), {
+                raw_txt = str(msg_obj["content"] or "")
+                return parse_vlm_station_json(raw_txt, profile=self._profile), {
                     "provider": "deepseek_vision",
                     "model": settings.vlm.deepseek_model,
                     "proxy": proxy or "direct",
                     "reasoning_content": str(msg_obj.get("reasoning_content") or ""),
+                    "raw_response_text": raw_txt,
                 }
             except VlmInspectError:
                 raise
@@ -425,10 +555,12 @@ class VlmInventoryService:
                 if resp.status_code != 200:
                     raise VlmInspectError(f"Gemini Vision HTTP {resp.status_code}: {resp.text[:250]}")
                 body = resp.json()
-                return parse_vlm_station_json(body["choices"][0]["message"]["content"]), {
+                raw_txt = str(body["choices"][0]["message"]["content"] or "")
+                return parse_vlm_station_json(raw_txt, profile=self._profile), {
                     "provider": "gemini_vision",
                     "model": settings.vlm.gemini_model,
                     "proxy": proxy or "direct",
+                    "raw_response_text": raw_txt,
                 }
             except VlmInspectError:
                 raise
@@ -437,7 +569,11 @@ class VlmInventoryService:
         raise VlmInspectError(f"Gemini Vision unreachable: {last_err}", status_code=503)
 
     async def _call_ollama(
-        self, images: list[tuple[str, str]], settings: AppRuntimeSettings, system_prompt: str
+        self,
+        images: list[tuple[str, str]],
+        settings: AppRuntimeSettings,
+        system_prompt: str,
+        json_schema: dict[str, Any],
     ) -> tuple[VlmStationRawOutput, dict[str, Any]]:
         eff_num_gpu, clamped = effective_ollama_num_gpu(settings)
         payload = {
@@ -452,7 +588,7 @@ class VlmInventoryService:
             ],
             "stream": False,
             "think": not settings.ollama.disable_thinking,
-            "format": VLM_STATION_JSON_SCHEMA,
+            "format": json_schema,
             "keep_alive": settings.ollama.keep_alive,
             "options": {"num_gpu": eff_num_gpu, "num_ctx": settings.ollama.num_ctx, "temperature": 0.0},
         }
@@ -465,10 +601,11 @@ class VlmInventoryService:
         if resp.status_code != 200:
             raise VlmInspectError(f"Ollama VLM HTTP {resp.status_code}: {resp.text[:250]}")
         body = resp.json()
-        content = (body.get("message") or {}).get("content", "")
-        return parse_vlm_station_json(content), {
+        content = str((body.get("message") or {}).get("content", ""))
+        return parse_vlm_station_json(content, profile=self._profile), {
             "provider": "ollama_native",
             "model": settings.ollama.vlm_model,
             "num_gpu": eff_num_gpu,
             "num_gpu_clamped": clamped,
+            "raw_response_text": content,
         }

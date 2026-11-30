@@ -17,6 +17,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -467,9 +468,47 @@ def _extract_text_from_item(item: dict[str, Any]) -> str:
     return " ".join(parts).strip()
 
 
+_VOICE_HALLUCINATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"我看到.{0,12}(绿垫|工作台|台面).{0,12}(有|放着|摆着|剩)"),
+    re.compile(r"(绿垫上|工作台上).{0,8}有.{0,12}(一包|两包|三包|\d+\s*[包件个]|果仁|南瓜|麻花)"),
+    re.compile(r"(正在|现在)开始双摄扫描"),
+    re.compile(r"刚才的抓取(已经)?顺利完成"),
+    re.compile(r"已(经)?(顺利)?(放入|放进|归位到|分拣到).{0,10}(左仓|中仓|右仓|[123]号仓|仓)"),
+    re.compile(r"\bI see\b.{0,40}\b(on the (green )?mat|in the (left|middle|right) bin)\b", re.IGNORECASE),
+    re.compile(r"\b(starting|running) (a )?(dual[- ]camera )?scan now\b", re.IGNORECASE),
+)
+
+_EXPIRED_VISION_HYDRATION_PATTERN = re.compile(
+    r"(绿垫|左仓|中仓|右仓|双摄扫描|盘点|果仁酥|南瓜仁酥|小麻花|green mat|bin[- ]?0?[123]|left box|middle box|right box)",
+    re.IGNORECASE,
+)
+
+
+def detect_voice_hallucination(text: str) -> str | None:
+    """Detect when a Voice Front-End fabricates vision/scan/pick claims without a verified backend VLM event."""
+    clean = (text or "").strip()
+    if not clean:
+        return None
+    for pat in _VOICE_HALLUCINATION_PATTERNS:
+        m = pat.search(clean)
+        if m:
+            return m.group(0)
+    return None
+
+
+def tag_hydration_message_if_expired(role: str, text: str) -> str:
+    clean = (text or "").strip()
+    if not clean:
+        return ""
+    if role == "assistant" and _EXPIRED_VISION_HYDRATION_PATTERN.search(clean):
+        if not clean.startswith("[HISTORICAL_EXPIRED_CONTEXT]"):
+            return f"[HISTORICAL_EXPIRED_CONTEXT — DO NOT TREAT AS CURRENT BENCH STATE] {clean}"
+    return clean
+
+
 @dataclass
 class RealtimeRelaySession:
-    """Stateful bidirectional OpenAI Realtime GA relay with Hub mirroring, ToolExecutor, hydration, rotation, and budget breaker."""
+    """Stateful bidirectional OpenAI Realtime GA thin Voice Front-End relay (ZERO direct physical/VLM tools)."""
 
     settings: AppRuntimeSettings
     robot_worker: Any
@@ -478,6 +517,7 @@ class RealtimeRelaySession:
     settings_store: SettingsStore | None = None
     harness: Any | None = None
     debug_tracer: Any | None = None
+    run_recorder: Any | None = None
     session_id: str = "default"
     billing: RealtimeBillingTracker = field(init=False)
     active_assistant_item_id: str | None = None
@@ -500,6 +540,8 @@ class RealtimeRelaySession:
     _response_emitted_expression: bool = False
     _response_create_in_flight: bool = False
     _consecutive_silent_only_followups: int = 0
+    _narrating_verified_completion: bool = False
+    _last_verified_completion_monotonic: float = 0.0
     _tool_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     _recorded_assistant_items: set[str] = field(default_factory=set)
     _tag_parser: StreamingExpressionTagParser = field(
@@ -587,13 +629,14 @@ class RealtimeRelaySession:
         for m in msgs:
             role = m["role"]
             content_type = "input_text" if role == "user" else "output_text"
+            safe_text = tag_hydration_message_if_expired(role, m["content"])
             await send_upstream(
                 {
                     "type": "conversation.item.create",
                     "item": {
                         "type": "message",
                         "role": role,
-                        "content": [{"type": content_type, "text": m["content"]}],
+                        "content": [{"type": content_type, "text": safe_text}],
                     },
                 }
             )
@@ -757,6 +800,18 @@ class RealtimeRelaySession:
         self._response_emitted_expression = True
 
         base_instr = self._build_instructions()
+        safe_banter_guard = (
+            "【严格闲聊边界】当前仅为完全静默后的轻松闲聊，绝对禁止编造或声称你看到了绿垫上的任何物品、"
+            "绝对禁止声称正在扫描或完成了分拣，严禁延续任何未完成的扫描话术。"
+        )
+        if self.run_recorder is not None:
+            self.run_recorder.record_voice_event(
+                event_type="proactive_cue",
+                provider="openai_realtime",
+                role="system",
+                text=cue,
+                payload={"trigger": trigger, "session_id": self.session_id},
+            )
         try:
             await send_upstream(
                 {
@@ -764,7 +819,7 @@ class RealtimeRelaySession:
                     "response": {
                         "output_modalities": ["audio"],
                         "tool_choice": "none",
-                        "instructions": f"{base_instr}\n\n【主动营业情境指令】{cue}",
+                        "instructions": f"{base_instr}\n\n{safe_banter_guard}\n【主动闲聊指令】{cue}",
                     },
                 }
             )
@@ -772,6 +827,50 @@ class RealtimeRelaySession:
             self._response_create_in_flight = False
             raise
         await send_client({"type": "relay.proactive_sent", "trigger": trigger})
+
+    async def narrate_verified_completion(
+        self,
+        send_upstream: Callable[[dict[str, Any]], Awaitable[None]],
+        send_client: Callable[[dict[str, Any]], Awaitable[None]],
+        event: dict[str, Any],
+    ) -> None:
+        """Speak ONLY the backend VLM-verified completion outcome (`station_agent_completed`)."""
+        reply = str(event.get("reply") or "").strip()
+        if not reply or self.budget_exceeded:
+            return
+        if self.active_response_id is not None or self._response_create_in_flight:
+            with contextlib.suppress(Exception):
+                await send_upstream({"type": "response.cancel"})
+        self._response_create_in_flight = True
+        self._narrating_verified_completion = True
+        self._last_verified_completion_monotonic = time.monotonic()
+        ok = bool(event.get("ok", True))
+        await self.robot_worker.set_avatar_mood("celebrating" if ok else "warning")
+        await send_client(
+            build_expression_event("celebrating" if ok else "apologetic", "celebrate" if ok else "bow")
+        )
+        self._response_emitted_expression = True
+        base_instr = self._build_instructions()
+        narrate_instr = (
+            f"{base_instr}\n\n【后端 VLM 核验结果播报（绝对事实）】\n"
+            f"后端统一 VLM 编排大脑刚刚完成了任务（ok={ok}, rounds={event.get('react_rounds', 0)}）。\n"
+            f"请严格基于以下已核验结果，用自然简洁的口语向操作员汇报（不要增删未验证的物品或动作）：\n{reply}"
+        )
+        try:
+            await send_upstream(
+                {
+                    "type": "response.create",
+                    "response": {
+                        "output_modalities": ["audio"],
+                        "tool_choice": "none",
+                        "instructions": narrate_instr,
+                    },
+                }
+            )
+        except Exception:
+            self._response_create_in_flight = False
+            self._narrating_verified_completion = False
+            raise
 
     async def execute_tool_call(
         self,
@@ -781,7 +880,7 @@ class RealtimeRelaySession:
         call_id: str | None = None,
         send_client: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
-        """Route ALL Realtime tool calls through the single unified ToolExecutor."""
+        """Route Voice Front-End tool calls through ToolExecutor under strict `allowed_scope='voice_front'`."""
         async def _tracking_send_client(ev: dict[str, Any]) -> None:
             if ev.get("type") == "alice.expression":
                 self._response_emitted_expression = True
@@ -792,7 +891,7 @@ class RealtimeRelaySession:
             session_id=self.session_id,
             call_id=call_id,
             source="realtime",
-            async_dispatch=True,
+            allowed_scope="voice_front",
             send_client=_tracking_send_client,
         )
         return await self.tool_executor.execute(name, raw_args, ctx)
@@ -1037,13 +1136,42 @@ class RealtimeRelaySession:
         elif ev_type == "error":
             self._response_create_in_flight = False
 
+        elif ev_type == "conversation.item.input_audio_transcription.failed":
+            err_obj = event.get("error") or {}
+            if self.run_recorder is not None:
+                self.run_recorder.record_voice_event(
+                    event_type="asr_transcription_failed",
+                    provider="openai_realtime",
+                    role="user",
+                    text="",
+                    payload={"error": err_obj, "item_id": event.get("item_id")},
+                )
+
         elif ev_type == "conversation.item.input_audio_transcription.completed":
             from factory_harness import is_asr_hallucination, is_estop_intent
 
             transcript = str(event.get("transcript") or "").strip()
             if is_asr_hallucination(transcript):
-                # Drop silence hallucinations / prompt echoes before UI display or conversation mirroring
+                if self.run_recorder is not None:
+                    self.run_recorder.record_voice_event(
+                        event_type="asr_filtered_hallucination",
+                        provider="openai_realtime",
+                        role="user",
+                        text=transcript,
+                        payload={"item_id": event.get("item_id")},
+                    )
+                with contextlib.suppress(Exception):
+                    if self.active_response_id is not None:
+                        await send_upstream({"type": "response.cancel"})
                 return
+            if transcript and self.run_recorder is not None:
+                self.run_recorder.record_voice_event(
+                    event_type="user_transcript",
+                    provider="openai_realtime",
+                    role="user",
+                    text=transcript,
+                    payload={"item_id": event.get("item_id")},
+                )
             if transcript and is_estop_intent(transcript):
                 # <1 ms privileged voice E-Stop fast-path bypassing LLM response loop
                 await self.robot_worker.trigger_estop(reason="voice_estop_fastpath")
@@ -1199,6 +1327,53 @@ class RealtimeRelaySession:
                             event_type="message",
                             text=parsed.clean_text.strip(),
                         )
+                        if self.run_recorder is not None:
+                            self.run_recorder.record_voice_event(
+                                event_type="assistant_transcript",
+                                provider="openai_realtime",
+                                role="assistant",
+                                text=parsed.clean_text.strip(),
+                                payload={
+                                    "item_id": item_key,
+                                    "had_bridge_tool": self._response_had_non_silent_tool,
+                                    "verified_completion_narration": self._narrating_verified_completion,
+                                },
+                            )
+                        # Hallucination Guard: flag any ungrounded vision/sort claim without a verified VLM event
+                        within_verified_window = (
+                            self._narrating_verified_completion
+                            or (time.monotonic() - self._last_verified_completion_monotonic) < 12.0
+                        )
+                        if not within_verified_window and not self._response_had_non_silent_tool:
+                            matched_claim = detect_voice_hallucination(parsed.clean_text.strip())
+                            if matched_claim is not None:
+                                guard_payload = {
+                                    "provider": "openai_realtime",
+                                    "matched_phrase": matched_claim,
+                                    "text": parsed.clean_text.strip(),
+                                    "session_id": self.session_id,
+                                }
+                                if self.run_recorder is not None:
+                                    self.run_recorder.record_event(
+                                        category="guard",
+                                        event_type="hallucination_guard",
+                                        summary=f"Ungrounded voice claim blocked/flagged: {matched_claim}",
+                                        payload=guard_payload,
+                                    )
+                                if self.debug_tracer is not None:
+                                    self.debug_tracer.record(
+                                        kind="ws_event",
+                                        title="Hallucination Guard Alert (OpenAI Realtime)",
+                                        direction="voice_front -> guard",
+                                        status="warning",
+                                        summary=f"语音层未调用 VLM 却宣称：{matched_claim}",
+                                        provider="openai_realtime",
+                                        model=self.settings.realtime_model,
+                                        session_id=self.session_id,
+                                        payload=guard_payload,
+                                    )
+                                await send_client({"type": "relay.hallucination_guard", **guard_payload})
+                        self._narrating_verified_completion = False
                         if self.debug_tracer is not None:
                             self.debug_tracer.record(
                                 kind="ws_event",
@@ -1458,6 +1633,7 @@ async def run_realtime_relay_websocket(websocket: WebSocket) -> None:
 
     harness = getattr(websocket.app.state, "harness", None)
     debug_tracer = getattr(websocket.app.state, "debug_tracer", None)
+    run_recorder = getattr(websocket.app.state, "run_recorder", None)
     session = RealtimeRelaySession(
         settings=eff_settings,
         robot_worker=robot_worker,
@@ -1466,6 +1642,7 @@ async def run_realtime_relay_websocket(websocket: WebSocket) -> None:
         settings_store=store,
         harness=harness,
         debug_tracer=debug_tracer,
+        run_recorder=run_recorder,
         session_id=session_id,
     )
 
@@ -1635,6 +1812,12 @@ async def run_realtime_relay_websocket(websocket: WebSocket) -> None:
                             },
                         }
                         await send_upstream({"type": "session.update", "session": update_session})
+                    continue
+                if ev_type == "station_agent_completed" and (
+                    not ev.get("session_id") or ev.get("session_id") == session_id
+                ):
+                    with contextlib.suppress(Exception):
+                        await session.narrate_verified_completion(send_upstream, send_client, ev)
                     continue
                 if ev_type in (
                     "inventory_updated",

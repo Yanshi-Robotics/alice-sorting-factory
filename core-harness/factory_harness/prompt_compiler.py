@@ -1,4 +1,13 @@
-"""Minimal System Prompt & 4-tool schema compiler for alice-sorting-factory."""
+"""Profile-driven System Prompt & strictly scoped tool schema compiler for alice-sorting-factory.
+
+Dragon-Level Architecture Invariant (INC-20261130-ALICE-REALTIME-HIJACK-VLM-REACT):
+- `target="chat_sse"` compiles the SOLE System-2 VLM ReAct orchestrator prompt and its 4 single-purpose
+  physical/vision tools (`get_arm_pose_status`, `inspect_sorting_station`, `execute_vla_pick_and_place`,
+  `return_arm_to_rest`) + silent `set_avatar_expression`.
+- `target="openai_realtime"` and `target="gemini_live"` compile the THIN Voice Front-End prompt and ONLY
+  the 3 thin bridge tools (`dispatch_station_task`, `cancel_station_task`, `get_station_status`) + silent
+  `set_avatar_expression`. Audio-native Realtime models NEVER receive direct physical robot or VLM tools.
+"""
 from __future__ import annotations
 
 import copy
@@ -10,10 +19,11 @@ from .contracts import (
     EffectiveLanguage,
     LanguagePolicy,
     PromptTarget,
+    StationProfileSpec,
     WorldSnapshot,
     resolve_effective_language,
 )
-from .sku_registry import SKU_IDS
+from .sku_registry import DEFAULT_STATION_PROFILE
 
 SUPPORTED_EMOTIONS: tuple[str, ...] = (
     "neutral",
@@ -51,6 +61,19 @@ SUPPORTED_MOODS: tuple[str, ...] = (
     "celebrating",
 )
 
+PHYSICAL_AND_VISION_TOOL_NAMES: tuple[str, ...] = (
+    "get_arm_pose_status",
+    "inspect_sorting_station",
+    "execute_vla_pick_and_place",
+    "return_arm_to_rest",
+)
+
+VOICE_BRIDGE_TOOL_NAMES: tuple[str, ...] = (
+    "dispatch_station_task",
+    "cancel_station_task",
+    "get_station_status",
+)
+
 DEFAULT_VLA_MAX_DURATION_S: float = 20.0
 
 OPENING_GREETINGS: dict[EffectiveLanguage, str] = {
@@ -68,40 +91,93 @@ OPENING_GREETINGS: dict[EffectiveLanguage, str] = {
 # Short natural-sentence ASR context (NEVER a raw comma keyword list) to bias phonetic disambiguation
 # (e.g., "分拣" vs "分解") while avoiding Whisper/transcribe silence-echo hallucinations.
 ASR_DOMAIN_PROMPTS: dict[EffectiveLanguage, str] = {
-    "zh-CN": "这是赛博分拣工厂工作台。请把绿垫上的夏威夷果仁酥、南瓜仁酥或小麻花分拣归仓，或者先扫描盘点并回位。",
-    "en-US": "This is the Cyber Sorting Factory bench. Please scan the green mat and sort the macadamia crisp, pumpkin seed crisp, or yellow twist into the bins.",
+    "zh-CN": "这是赛博分拣工厂工作台。请把绿垫上的物料分拣归仓，或者先扫描盘点并回位。",
+    "en-US": "This is the Cyber Sorting Factory bench. Please scan the green mat and sort the items into their target bins.",
 }
 
-_ZH_SYSTEM_CORE = (
-    "【语言与听写】始终用自然利落的简体中文回复，绝不念出工具名；语音若把「分拣」误听成「分解/分捡」，一律按「分拣」理解。\n\n"
-    "你是爱丽丝（Alice），《Alice 赛博分拣工厂（Station-01）》的 System-2 具身调度大脑。\n"
-    "你只能看到机器人的两路镜头——俯视（TOP）与腕部（WRIST），无法看到人类观察用的第三视角主摄（MAIN）。\n"
-    "【三仓映射】\n"
-    "- 1 号左仓（left）：夏威夷果仁酥（棕色包装，guoren）\n"
-    "- 2 号中仓（middle）：南瓜仁酥（绿白包装，nangua）\n"
-    "- 3 号右仓（right）：小麻花（黄色包装，mahua）\n"
-    "【ReAct 闭环铁律】\n"
-    "1. 纯真机工位，严禁空口假装执行或凭旧记忆编造桌面物品；一切以最新工具返回为准。\n"
-    "2. 库存为「待扫描」或用户刚补货/说「帮我分拣一下」未点名具体零食时，必须先调 `inspect_sorting_station` 确认绿垫物品再抓取；若臂偏离 Rest，先调 `return_arm_to_rest` 再扫描。\n"
-    "3. 收到「回 Rest / 归位」立即调 `return_arm_to_rest`；抓取用 `execute_vla_pick_and_place`。若收到超时/失败结果，必须如实汇报未完成并先回 Rest 再复检，严禁谎称成功或盲目连抓；单次完成后绝不未经复检擅自追抓。"
-)
 
-_EN_SYSTEM_CORE = (
-    "[LANGUAGE] Reply strictly in crisp, warm conversational English. Never speak internal tool names aloud.\n\n"
-    "You are Alice, the System-2 embodied agent of Alice's Cyber Sorting Factory (Station-01).\n"
-    "Your vision sees ONLY the two onboard robot cameras (TOP overhead + WRIST close-up); third-person MAIN is human-only and NOT visible to you.\n"
-    "[BIN MAPPING]\n"
-    "- Bin-01 (left): Macadamia Crisp (brown pouch, `guoren`)\n"
-    "- Bin-02 (middle): Pumpkin Seed Crisp (green-white pouch, `nangua`)\n"
-    "- Bin-03 (right): Yellow Twist Snack (yellow pouch, `mahua`)\n"
-    "[REACT CLOSED-LOOP RULES]\n"
-    "1. Real SO-101 hardware only—never fake actions or guess mat contents from stale memory.\n"
-    "2. Whenever inventory is `unscanned` or the operator replenished / asked to sort without naming a SKU, call `inspect_sorting_station` first (and `return_arm_to_rest` first if arm is out of Rest).\n"
-    "3. On return-to-rest requests call `return_arm_to_rest`. On timeout/failure, report failure honestly and return to Rest before re-scanning—never claim success or loop-retry blindly; never auto-dispatch another pick after completion without re-scanning."
-)
+def _render_profile_mapping_lines(profile: StationProfileSpec, language: EffectiveLanguage) -> str:
+    lines: list[str] = []
+    if language == "en-US":
+        for sku in profile.skus:
+            lines.append(
+                f"- {sku.bin_label_en} (`{sku.target_bin}`): {sku.short_name_en or sku.display_name_en} (`{sku.sku_id}`)"
+            )
+    else:
+        for sku in profile.skus:
+            lines.append(
+                f"- {sku.bin_label_zh}（`{sku.target_bin}`）：{sku.short_name_zh}（`{sku.sku_id}`）"
+            )
+    return "\n".join(lines)
 
 
-def _format_station_status_line(snapshot: WorldSnapshot, language: EffectiveLanguage) -> str:
+def _render_vlm_react_system_core(profile: StationProfileSpec, language: EffectiveLanguage) -> str:
+    mapping = _render_profile_mapping_lines(profile, language)
+    if language == "en-US":
+        return (
+            "[LANGUAGE] Reply strictly in crisp, warm conversational English. Never speak internal tool names aloud.\n\n"
+            f"You are Alice, the unified System-2 VLM ReAct orchestrator of Alice's Cyber Sorting Factory (Station-01, profile `{profile.profile_id}`).\n"
+            "Your onboard perception uses ONLY the two robot cameras (TOP overhead + WRIST close-up); third-person MAIN is human-only and NOT visible to you.\n"
+            "[STATION ITEM-TO-BIN MAPPING]\n"
+            f"{mapping}\n"
+            "[GENERAL EMBODIED REACT PRINCIPLES]\n"
+            "1. Grounded observations only: this is real SO-101 hardware—never fabricate counts, actions, or outcomes from stale memory; rely strictly on verbatim tool outputs from the current turn.\n"
+            "2. Epistemic freshness before actuation: if inventory is stale/unscanned, or after any physical pick/motion, call `inspect_sorting_station` before dispatching a pick. If the arm is outside its Rest envelope or blocks the overhead view, call `return_arm_to_rest` before scanning.\n"
+            "3. Atomic execution and recovery: run one atomic `execute_vla_pick_and_place` at a time and verify `ok`, `stop_reason`, and `in_rest_envelope`. On timeout/failure, report honestly and return to Rest before re-scanning—never claim success or loop-retry blindly.\n"
+            "4. Closed-loop goal completion: when the operator gives a multi-item goal (e.g. sort everything on the mat or sort N items), loop `inspect -> pick -> inspect` autonomously until the target items are cleared or clearly blocked, then summarize verified results cleanly."
+        )
+    return (
+        "【语言与听写】始终用自然利落的简体中文回复，绝不念出内部工具名；语音若把「分拣」误听成「分解/分捡」，一律按「分拣」理解。\n\n"
+        f"你是爱丽丝（Alice），《Alice 赛博分拣工厂（Station-01，配置 `{profile.profile_id}`）》的统一 System-2 VLM 具身 ReAct 编排大脑。\n"
+        "你只能通过机器人本体双摄——俯视（TOP）与腕部（WRIST）感知台面，无法看到人类观察用的第三视角主摄（MAIN）。\n"
+        "【工位物料与目标仓映射】\n"
+        f"{mapping}\n"
+        "【通用具身 ReAct 闭环原则】\n"
+        "1. 严格以本轮工具真实返回为唯一事实：纯真机工位，严禁空口假装执行或凭过期旧记忆编造绿垫物品与抓取结果。\n"
+        "2. 先感知后行动、动臂后必重扫：凡库存为「待扫描/过期」或刚执行过物理抓取，必须先调 `inspect_sorting_station` 核实绿垫真实物料后再抓取；若机械臂偏离 Rest 或可能遮挡 TOP 镜头，先调 `return_arm_to_rest` 再扫描。\n"
+        "3. 原子执行与诚实恢复：每次只调用一次 `execute_vla_pick_and_place` 并严格核查 `ok`、`stop_reason` 与 `in_rest_envelope`；若超时或失败，必须如实汇报并先回 Rest 再复检，严禁谎称成功或盲目重试。\n"
+        "4. 多目标自主闭环：当操作员提出多件/全量分拣目标时，自主循环执行「扫描 → 抓取 → 复检」直至绿垫目标物料清空或明确受阻，最后基于核验事实简洁汇报。"
+    )
+
+
+def _render_voice_frontend_system_core(profile: StationProfileSpec, language: EffectiveLanguage) -> str:
+    mapping = _render_profile_mapping_lines(profile, language)
+    if language == "en-US":
+        return (
+            "[LANGUAGE] Reply strictly in crisp, warm conversational English. Never speak internal tool names aloud.\n\n"
+            "You are Alice's low-latency Voice Front-End for Alice's Cyber Sorting Factory (Station-01).\n"
+            "[STRICT ROLE BOUNDARY — VOICE FRONT-END ONLY]\n"
+            "- You handle natural spoken conversation, greetings, casual chat, and relaying verified station updates.\n"
+            "- You DO NOT have direct camera vision and DO NOT control the robot arm or VLM directly. All visual inspection, multi-step ReAct planning, and SO-101 robot control are executed exclusively by the backend VLM System-2 orchestrator.\n"
+            "[STATION REFERENCE]\n"
+            f"{mapping}\n"
+            "[DELEGATION & ZERO-HALLUCINATION RULES]\n"
+            "1. Whenever the operator asks to see/scan/check the mat or bins, sort/pick any item, return the arm to Rest, or inspect arm posture, you MUST immediately call `dispatch_station_task(goal)` with the operator's exact goal—NEVER pretend to scan or move the arm yourself.\n"
+            "2. After `dispatch_station_task` returns `status=accepted`, speak ONE short natural sentence confirming the backend vision & sorting system has taken over, then wait for the backend's verified completion event before reporting any counts or outcomes.\n"
+            "3. NEVER fabricate what is on the green mat, NEVER claim 'I see X on the mat', and NEVER claim a pick succeeded unless you are explicitly narrating a verified backend completion update.\n"
+            "4. To cancel an active task, call `cancel_station_task`. For pure casual chat/greetings/safety Q&A, reply directly without calling tools."
+        )
+    return (
+        "【语言与听写】始终用自然利落的简体中文回复，绝不念出内部工具名；语音若把「分拣」误听成「分解/分捡」，一律按「分拣」理解。\n\n"
+        "你是《Alice 赛博分拣工厂（Station-01）》的实时语音交互前厅（Voice Front-End）。\n"
+        "【严格职责边界——仅负责听与说，严禁越权控臂或虚报视觉】\n"
+        "- 你负责自然低延迟对话、迎宾、轻闲聊与播报后台核验结果。\n"
+        "- 你**没有直接摄像头视野，也没有机械臂和 VLM 底层控制权限**；全部双摄视觉识别、多步 ReAct 规划与 SO-101 机械臂动作均由后端统一 VLM（System-2）编排大脑执行。\n"
+        "【工位参考映射】\n"
+        f"{mapping}\n"
+        "【任务转交与零幻觉铁律】\n"
+        "1. 只要操作员询问绿垫/料盒里有什么、要求扫描盘点、开始分拣、抓放物品或机械臂回 Rest，**必须立刻调用 `dispatch_station_task(goal)`** 将完整意图转交给后端 VLM 大脑，严禁只口头答应却不调工具。\n"
+        "2. 当 `dispatch_station_task` 返回 `status=accepted` 后，只需用 1 句简短自然的话告知已交由视觉与分拣系统开始处理，等待后端推送真实核验结果后再汇报。\n"
+        "3. **严禁空口编造**：绝不允许在未收到后端核验结果时说出「我看到绿垫上有…」「已放入某仓」或凭旧记忆报数。\n"
+        "4. 若操作员要求中止当前后台任务，调用 `cancel_station_task`；普通寒暄或功能问答直接回复，无需调工具。"
+    )
+
+
+def _format_station_status_line(
+    snapshot: WorldSnapshot,
+    language: EffectiveLanguage,
+    profile: StationProfileSpec,
+) -> str:
     inv = snapshot.inventory
     unknown_str = "、".join(inv.unknown_objects) if inv.unknown_objects else "无"
     ver_map_zh = {"verified": "双摄VLM实测", "estimated_open_loop": "开环推算", "stale": "待扫描"}
@@ -113,32 +189,73 @@ def _format_station_status_line(snapshot: WorldSnapshot, language: EffectiveLang
             if snapshot.arm_in_rest_envelope
             else f"OUT_OF_REST ({snapshot.max_rest_delta_deg:.1f} deg)"
         )
+        mat_parts = ", ".join(f"{sku.sku_id}={inv.count_on_mat(sku.sku_id)}" for sku in profile.skus)
+        bin_parts = ", ".join(
+            f"{b.short_en or b.bin_id}={inv.count_in_bin(b.bin_id)}" for b in profile.bins
+        )
+        task_note = f" ActiveVlmTask={snapshot.active_agent_task}." if snapshot.active_agent_task else ""
         return (
             f"[LIVE STATION] Worker={snapshot.worker_state}, Arm={rest_en}, "
-            f"E-Stop={'LATCHED' if snapshot.estop_latched else 'clear'}, Inventory={ver_map_en.get(inv.verification_state, inv.verification_state)}. "
-            f"Mat: guoren={inv.guoren}, nangua={inv.nangua}, mahua={inv.mahua}; "
-            f"Bins: L={inv.bin_left}, M={inv.bin_middle}, R={inv.bin_right}; Unknown: {unk_en}."
+            f"LastMotion={snapshot.last_motion_outcome}, "
+            f"E-Stop={'LATCHED' if snapshot.estop_latched else 'clear'}, "
+            f"Inventory={ver_map_en.get(inv.verification_state, inv.verification_state)}. "
+            f"Mat: {mat_parts}; Bins: {bin_parts}; Unknown: {unk_en}.{task_note}"
         )
     rest_zh = (
         f"在 Rest 包络内 (偏差 {snapshot.max_rest_delta_deg:.1f}°)"
         if snapshot.arm_in_rest_envelope
         else f"偏离 Rest 包络 (偏差 {snapshot.max_rest_delta_deg:.1f}°)"
     )
+    mat_parts_zh = " / ".join(f"{sku.short_name_zh} x{inv.count_on_mat(sku.sku_id)}" for sku in profile.skus)
+    bin_parts_zh = " / ".join(f"{b.short_zh or b.bin_id} {inv.count_in_bin(b.bin_id)}" for b in profile.bins)
+    task_note_zh = f"；后台 VLM 任务进行中：{snapshot.active_agent_task}" if snapshot.active_agent_task else ""
     return (
-        f"【当前工位实态】进程={snapshot.worker_state}，姿态={rest_zh}，"
-        f"急停={'已锁死' if snapshot.estop_latched else '正常'}，库存={ver_map_zh.get(inv.verification_state, inv.verification_state)}。\n"
-        f"绿垫：夏威夷果仁酥 x{inv.guoren} / 南瓜仁酥 x{inv.nangua} / 小麻花 x{inv.mahua}；"
-        f"三仓：左 {inv.bin_left} / 中 {inv.bin_middle} / 右 {inv.bin_right}；未知异物：{unknown_str}。"
+        f"【当前工位实态】进程={snapshot.worker_state}，姿态={rest_zh}，上次动作={snapshot.last_motion_outcome}，"
+        f"急停={'已锁死' if snapshot.estop_latched else '正常'}，"
+        f"库存={ver_map_zh.get(inv.verification_state, inv.verification_state)}{task_note_zh}。\n"
+        f"绿垫：{mat_parts_zh}；各仓：{bin_parts_zh}；未知异物：{unknown_str}。"
     )
 
 
-def build_localized_tool_definitions(language: EffectiveLanguage) -> list[dict[str, Any]]:
+def _avatar_expression_tool_def(language: EffectiveLanguage) -> dict[str, Any]:
     is_en = language == "en-US"
-    sku_desc = (
-        "Target snack SKU: guoren (Macadamia -> left), nangua (Pumpkin Seed -> middle), mahua (Yellow Twist -> right)."
-        if is_en
-        else "目标零食 SKU：guoren=夏威夷果仁酥(左仓)，nangua=南瓜仁酥(中仓)，mahua=小麻花(右仓)。"
-    )
+    return {
+        "type": "function",
+        "name": "set_avatar_expression",
+        "description": (
+            "Silently update Alice's 3D expression and gesture while talking. Never mention aloud."
+            if is_en
+            else "说话时静默同步爱丽丝的 3D 舞台表情与手势；绝不口头提及。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "emotion": {"type": "string", "enum": list(SUPPORTED_EMOTIONS)},
+                "gesture": {"type": "string", "enum": list(SUPPORTED_GESTURES)},
+                "mood": {"type": "string", "enum": list(SUPPORTED_MOODS)},
+            },
+            "required": ["emotion", "gesture"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def build_react_tool_definitions(
+    language: EffectiveLanguage,
+    profile: StationProfileSpec | None = None,
+) -> list[dict[str, Any]]:
+    """Build the 4 single-purpose physical/vision tools (+ silent avatar expression) EXCLUSIVELY for the System-2 VLM ReAct brain."""
+    active = profile or DEFAULT_STATION_PROFILE
+    is_en = language == "en-US"
+    if is_en:
+        sku_desc = "Target SKU ID: " + ", ".join(
+            f"{s.sku_id} ({s.short_name_en or s.display_name_en} -> {s.target_bin})" for s in active.skus
+        ) + "."
+    else:
+        sku_desc = "目标物料 SKU：" + "，".join(
+            f"{s.sku_id}={s.short_name_zh}({s.bin_label_zh})" for s in active.skus
+        ) + "。"
+
     return [
         {
             "type": "function",
@@ -154,9 +271,9 @@ def build_localized_tool_definitions(language: EffectiveLanguage) -> list[dict[s
             "type": "function",
             "name": "inspect_sorting_station",
             "description": (
-                "Inspect the green mat and 3 bins using onboard robot cameras ONLY (TOP + WRIST; never MAIN)."
+                "Inspect the green mat and sorting bins using onboard robot cameras ONLY (TOP + WRIST; never MAIN)."
                 if is_en
-                else "使用 TOP + WRIST 双机器人镜头（不含 MAIN）经 VLM 盘点绿垫零食、三仓计数与未知异物。"
+                else "使用 TOP + WRIST 双机器人镜头（不含 MAIN）经 VLM 盘点绿垫物料、各仓计数与未知异物。"
             ),
             "parameters": {
                 "type": "object",
@@ -173,14 +290,14 @@ def build_localized_tool_definitions(language: EffectiveLanguage) -> list[dict[s
             "type": "function",
             "name": "execute_vla_pick_and_place",
             "description": (
-                "Run ONE native 30 Hz LeRobot VLA pick-and-place rollout for a single snack (zero action clipping, default max_duration_s=20.0). Returns duration, stop_reason, and final joints."
+                "Run ONE native 30 Hz LeRobot VLA pick-and-place rollout for a single target SKU (zero action clipping, default max_duration_s=20.0). Requires verified fresh inventory where the target is present on the mat."
                 if is_en
-                else "驱动 SO-101 执行一次原生 30Hz 零限幅 LeRobot VLA 单包抓放（默认上限 20.0s），如实返回耗时、结束原因与最终关节角。"
+                else "驱动 SO-101 执行一次原生 30Hz 零限幅 LeRobot VLA 单包抓放（默认上限 20.0s），需在最新实测盘点确认绿垫存在该物料后调用，如实返回耗时、结束原因与最终关节角。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "sku_id": {"type": "string", "enum": list(SKU_IDS), "description": sku_desc},
+                    "sku_id": {"type": "string", "enum": list(active.sku_ids), "description": sku_desc},
                     "max_duration_s": {
                         "type": "number",
                         "minimum": 5.0,
@@ -219,26 +336,76 @@ def build_localized_tool_definitions(language: EffectiveLanguage) -> list[dict[s
                 "additionalProperties": False,
             },
         },
+        _avatar_expression_tool_def(language),
+    ]
+
+
+def build_voice_frontend_tool_definitions(language: EffectiveLanguage) -> list[dict[str, Any]]:
+    """Build ONLY the 3 thin bridge tools (+ silent avatar expression) for audio-native Voice Front-End models.
+
+    NEVER exposes `get_arm_pose_status`, `inspect_sorting_station`, `execute_vla_pick_and_place`, or `return_arm_to_rest`.
+    """
+    is_en = language == "en-US"
+    return [
         {
             "type": "function",
-            "name": "set_avatar_expression",
+            "name": "dispatch_station_task",
             "description": (
-                "Silently update Alice's 3D expression and gesture while talking. Never mention aloud."
+                "Delegate any workspace vision inspection, sorting, pick-and-place, or return-to-rest goal to the backend unified VLM System-2 ReAct orchestrator. Returns immediately with status=accepted while the VLM executes the full multi-step loop and pushes verified updates."
                 if is_en
-                else "说话时静默同步爱丽丝的 3D 舞台表情与手势；绝不口头提及。"
+                else "将任何工作台视觉扫描、盘点、分拣抓取、机械臂回 Rest 或工位检查目标委派给后端统一 VLM（System-2）ReAct 编排大脑执行。立刻返回 accepted，后台完成闭环后自动推送核验结果。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "emotion": {"type": "string", "enum": list(SUPPORTED_EMOTIONS)},
-                    "gesture": {"type": "string", "enum": list(SUPPORTED_GESTURES)},
-                    "mood": {"type": "string", "enum": list(SUPPORTED_MOODS)},
+                    "goal": {
+                        "type": "string",
+                        "description": (
+                            "Exact user intent / goal for the backend VLM orchestrator."
+                            if is_en
+                            else "操作员的完整原始任务意图（交由后端 VLM 自主规划并执行）。"
+                        ),
+                    }
                 },
-                "required": ["emotion", "gesture"],
+                "required": ["goal"],
                 "additionalProperties": False,
             },
         },
+        {
+            "type": "function",
+            "name": "cancel_station_task",
+            "description": (
+                "Cancel the currently running backend VLM task and safely stop/preempt any in-progress arm rollout."
+                if is_en
+                else "中止当前正在进行的后端 VLM 编排任务并立即抢占停止机械臂动作。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "description": "Cancellation reason." if is_en else "取消原因。",
+                    }
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "type": "function",
+            "name": "get_station_status",
+            "description": (
+                "Read a quick cached summary of worker connection, whether a backend VLM task is running, and whether inventory is verified or stale (does NOT run a new camera scan)."
+                if is_en
+                else "读取当前硬件连接状态、后台 VLM 是否在执行任务以及缓存库存是否为已核验/过期（不会触发新相机扫描）。"
+            ),
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        _avatar_expression_tool_def(language),
     ]
+
+
+# Backward-compatible alias pointing to the VLM ReAct toolset
+build_localized_tool_definitions = build_react_tool_definitions
 
 
 def to_openai_chat_tools(realtime_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -270,7 +437,10 @@ def to_gemini_function_declarations(realtime_tools: list[dict[str, Any]]) -> lis
 
 
 class PromptCompiler:
-    """Compiles compact language-locked system instructions and 4 single-purpose tool schemas."""
+    """Compiles language-locked system instructions and strictly scoped tool schemas from StationProfileSpec."""
+
+    def __init__(self, profile: StationProfileSpec | None = None) -> None:
+        self._profile = profile or DEFAULT_STATION_PROFILE
 
     def compile(
         self,
@@ -279,36 +449,32 @@ class PromptCompiler:
         language_policy: LanguagePolicy,
         snapshot: WorldSnapshot | None = None,
         drift_reinforcement: bool = False,
+        profile: StationProfileSpec | None = None,
     ) -> CompiledPromptBundle:
         lang = resolve_effective_language(language_policy)
         snap = snapshot or WorldSnapshot()
+        active_profile = profile or self._profile
 
-        realtime_tools = build_localized_tool_definitions(lang)
         if target == "chat_sse":
-            compiled_tools = to_openai_chat_tools(realtime_tools)
-        elif target == "gemini_live":
-            compiled_tools = to_gemini_function_declarations(realtime_tools)
+            react_tools = build_react_tool_definitions(lang, active_profile)
+            compiled_tools = to_openai_chat_tools(react_tools)
+            system_core = _render_vlm_react_system_core(active_profile, lang)
         elif target == "chat_json":
             compiled_tools = []
+            system_core = _render_vlm_react_system_core(active_profile, lang)
+        elif target == "gemini_live":
+            voice_tools = build_voice_frontend_tool_definitions(lang)
+            compiled_tools = to_gemini_function_declarations(voice_tools)
+            system_core = _render_voice_frontend_system_core(active_profile, lang)
         else:
-            compiled_tools = realtime_tools
+            # openai_realtime (Thin Voice Front-End ONLY)
+            compiled_tools = build_voice_frontend_tool_definitions(lang)
+            system_core = _render_voice_frontend_system_core(active_profile, lang)
 
         sections: list[str] = [
-            _EN_SYSTEM_CORE if lang == "en-US" else _ZH_SYSTEM_CORE,
-            _format_station_status_line(snap, lang),
+            system_core,
+            _format_station_status_line(snap, lang, active_profile),
         ]
-
-        if target in ("openai_realtime", "gemini_live"):
-            sections.append(
-                "[CONCURRENT VOICE RULE] When `execute_vla_pick_and_place` or `return_arm_to_rest` returns "
-                "`status=dispatched_running`, the SO-101 arm is ALREADY moving in parallel! Immediately speak 1 brief natural "
-                "sentence confirming that you have started the action (never claim it is already finished, and never "
-                "call the same motion tool again in the same turn); wait for the completion event to report the outcome."
-                if lang == "en-US"
-                else "【实时语音并行执行规则】当 `execute_vla_pick_and_place` 或 `return_arm_to_rest` 返回 `status=dispatched_running` 时，"
-                "表示 SO-101 机械臂已经与你的语音同步启动运行！请立刻用 1 句自然温暖的口语确认正在开始分拣或归位"
-                "（绝不要说已经完成，也绝不要在同一轮重复调用抓取工具），待后台推送真实完成结果后再汇报。"
-            )
 
         if snap.worker_state not in ("ready_holding", "running_sort", "returning_rest"):
             sections.append(
@@ -326,7 +492,9 @@ class PromptCompiler:
 
         instructions = "\n\n".join(sections)
         asr_lang = "en" if lang == "en-US" else "zh"
-        fp = hashlib.sha256(f"{target}|{lang}|{drift_reinforcement}|{instructions}".encode("utf-8")).hexdigest()[:16]
+        fp = hashlib.sha256(
+            f"{target}|{lang}|{active_profile.profile_id}|{drift_reinforcement}|{instructions}".encode("utf-8")
+        ).hexdigest()[:16]
         return CompiledPromptBundle(
             target=target,
             language=lang,
