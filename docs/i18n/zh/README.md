@@ -38,10 +38,16 @@
 ## 系统架构与 Harness 编排
 
 <div align="center">
+  <img src="../../../assets/readme/diagrams/zh/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.0 — 三层具身架构总览图" width="960">
+</div>
+
+System 2 通过 4 个单职责原子工具（`get_arm_pose_status`、`inspect_sorting_station`、`execute_vla_pick_and_place`、`return_arm_to_rest`）完成闭环决策，System 1 以原生零限幅 30 Hz 运行 LeRobot `0.6.1` 推理，System 0 负责确定性 3 路点防刮板回 Rest 与持位急停。
+
+<div align="center">
   <img src="../../../assets/readme/diagrams/zh/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.0 — 完整 16 节点 Harness 工程编排与并发安全架构图" width="960">
 </div>
 
-System 2 通过 4 个单职责原子工具（`get_arm_pose_status`、`inspect_sorting_station`、`execute_vla_pick_and_place`、`return_arm_to_rest`）完成闭环决策，System 1 以原生零限幅 30 Hz 运行 LeRobot `0.6.1` 推理，System 0 负责确定性 3 路点防刮板回 Rest 与持位急停。简化版三层总览图、独立 ReAct 状态机与物理安全细则见 [`docs/i18n/zh/architecture.md`](architecture.md)（2D Debug 控制台 **`🗺 Harness 架构`** 页同样内置三张交互式架构图）。
+独立 ReAct 状态机（图 ②）与完整物理安全细则见 [`docs/i18n/zh/architecture.md`](architecture.md)（2D Debug 控制台 **`🗺 Harness 架构`** 页同样内置三张交互式架构图）。
 
 ### 分拣任务协议（`dual-snack-sorting-sort-v1`）
 

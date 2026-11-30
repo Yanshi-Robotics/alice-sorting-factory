@@ -38,10 +38,16 @@ English · [简体中文](docs/i18n/zh/README.md)
 ## Architecture & Harness Orchestration
 
 <div align="center">
+  <img src="assets/readme/diagrams/en/01-three-layer-overview.svg" alt="Alice Sorting Factory v1.4.0 — Three-Layer Embodied Architecture Overview" width="960">
+</div>
+
+System 2 plans with 4 single-purpose atomic tools (`get_arm_pose_status`, `inspect_sorting_station`, `execute_vla_pick_and_place`, `return_arm_to_rest`), while System 1 runs native zero-clip 30 Hz LeRobot `0.6.1` inference and System 0 handles deterministic 3-waypoint anti-scrape Return-to-Rest and hold-position E-Stop.
+
+<div align="center">
   <img src="assets/readme/diagrams/en/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.0 — Full 16-Node Harness Engineering Orchestration & Concurrency Safety Graph" width="960">
 </div>
 
-System 2 plans with 4 single-purpose atomic tools (`get_arm_pose_status`, `inspect_sorting_station`, `execute_vla_pick_and_place`, `return_arm_to_rest`), while System 1 runs native zero-clip 30 Hz LeRobot `0.6.1` inference and System 0 handles deterministic 3-waypoint anti-scrape Return-to-Rest and hold-position E-Stop. See [`docs/architecture.md`](docs/architecture.md) for the simplified three-layer overview, standalone ReAct state machine diagram, and safety invariants (all three diagrams are also interactive inside the 2D Debug **`🗺 Architecture`** tab).
+See [`docs/architecture.md`](docs/architecture.md) for the standalone ReAct state machine diagram (`02`) and full safety invariants (all three diagrams are also interactive inside the 2D Debug **`🗺 Architecture`** tab).
 
 ### Sorting Task (`dual-snack-sorting-sort-v1`)
 
