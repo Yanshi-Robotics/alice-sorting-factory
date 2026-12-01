@@ -210,9 +210,9 @@ class RobotConfig(BaseModel):
 
     backend: RobotBackendKind = Field(default="lerobot-rollout")
     task_protocol: VlaTaskProtocol = Field(default="dual-snack-sorting-sort-v1")
-    policy_id: str = Field(default="smolvla-sort-en3-72ep-v1")
+    policy_id: str = Field(default="smolvla-sort-en3-96ep-v2")
     policy_family: PolicyFamily = Field(default="smolvla")
-    checkpoint_path: str = Field(default="policies/smolvla/2026-11-27-smolvla-sort-en3-72ep")
+    checkpoint_path: str = Field(default="policies/smolvla/2026-11-30-smolvla-sort-en3-96ep-v2")
     base_vlm_path: str = Field(default="policies/base/smolvlm2-500m")
     vla_python_executable: str = Field(default="vla-runtime/.venv/bin/python")
     device: Literal["cuda", "cpu"] = Field(default="cuda")

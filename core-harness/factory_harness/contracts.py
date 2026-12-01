@@ -191,7 +191,7 @@ class StationInventorySnapshot:
 
 @dataclass(frozen=True)
 class VlaCapabilities:
-    policy_id: str = "smolvla-sort-en3-72ep-v1"
+    policy_id: str = "smolvla-sort-en3-96ep-v2"
     policy_family: PolicyFamily = "smolvla"
     protocol_id: VlaTaskProtocol = "dual-snack-sorting-sort-v1"
     allowed_tasks: tuple[str, ...] = ()

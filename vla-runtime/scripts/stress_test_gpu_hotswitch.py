@@ -72,7 +72,7 @@ def _select_action_cuda(bundle: Any, obs: dict[str, Any], task_str: str) -> dict
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--checkpoint", type=Path, default=REPO_ROOT / "policies/smolvla/2026-11-27-smolvla-sort-en3-72ep")
+    ap.add_argument("--checkpoint", type=Path, default=REPO_ROOT / "policies/smolvla/2026-11-30-smolvla-sort-en3-96ep-v2")
     ap.add_argument("--base-vlm", type=Path, default=REPO_ROOT / "policies/base/smolvlm2-500m")
     ap.add_argument("--profile", type=Path, default=REPO_ROOT / "hardware/profiles/so101-sort-en3.json")
     ap.add_argument("--chunks", type=int, default=200)

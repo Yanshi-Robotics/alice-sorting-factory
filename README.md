@@ -6,7 +6,7 @@ English · [简体中文](docs/i18n/zh/README.md)
 
 **An open-source 3D Physical-AI sorting application and safety harness for the desktop SO-101 robot arm.** It pairs a 3D Cyber Gate & Sorting Workshop interface (`Wasteland Alice` VRM 1.0, 4-tier real-time voice, live 3-screen camera bay, and an in-place zero-WebGL 2D Debug view) with decoupled **System 2** Vision (`vlm:`) + Voice/Dialogue tool calling and a self-contained **System 1 / System 0** LeRobot `0.6.1` hardware runtime (`vla-runtime/`).
 
-**Scope & verification boundary**: Targets Linux (`x86_64`) with a physical SO-101 follower arm, `TOP` + `WRIST` USB cameras, and an NVIDIA CUDA GPU. Ships the public `SmolVLA` checkpoint ([`yanshi-robotics/so101-smolvla-snack-sorting-v1`](https://huggingface.co/yanshi-robotics/so101-smolvla-snack-sorting-v1)) with `π₀.₅` and `GR00T N1.7` slots reserved in [`policies/MANIFEST.json`](policies/MANIFEST.json). Startup never opens serial ports or energizes motors; real hardware engages only after all required checks pass and the operator explicitly clicks connect.
+**Scope & verification boundary**: Targets Linux (`x86_64`) with a physical SO-101 follower arm, `TOP` + `WRIST` USB cameras, and an NVIDIA CUDA GPU. Ships the `SmolVLA` V2 checkpoint ([`yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130`](https://huggingface.co/yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130), `best-step-017500`, offline gates passed, pending physical robot verification) with `π₀.₅` and `GR00T N1.7` slots reserved in [`policies/MANIFEST.json`](policies/MANIFEST.json). Startup never opens serial ports or energizes motors; real hardware engages only after all required checks pass and the operator explicitly clicks connect.
 
 [Quick Start](#quick-start) · [Models & Voice Tiers](#models--voice-tiers) · [Architecture](docs/architecture.md) · [Configuration & Hardware](docs/configuration.md) · [Safety & Limits](#safety--current-limits)
 
@@ -152,7 +152,7 @@ make audit-oss  # Scan candidate files for secret leaks, host paths, USB serials
 | Area | Current Status (`v1.4.1`) | Boundary / Operator Requirement |
 |---|---|---|
 | **Offline Verification** | Automated CPU tests pass across all 4 layers + `tsc`/`vite build` + `audit-oss` (`0` violations) | Offline checks verify software, IPC, and retract kinematics; they do not substitute for physical calibration |
-| **VLA Policies** | `SmolVLA` checkpoint shipped (`yanshi-robotics/so101-smolvla-snack-sorting-v1`) | `π₀.₅` and `GR00T N1.7` directories in `policies/MANIFEST.json` are reserved slots (weights not yet published) |
+| **VLA Policies** | `SmolVLA` V2 checkpoint configured (`yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130@best-step-017500`, offline gates passed; physical robot test pending) | `π₀.₅` and `GR00T N1.7` directories in `policies/MANIFEST.json` are reserved slots (weights not yet published) |
 | **Physical Hardware** | Linux `x86_64` SO-101 + V4L2 cameras | Keep a physical power cutoff switch within reach; never disconnect `SOFollower` mid-air (disconnect releases torque) |
 
 ---

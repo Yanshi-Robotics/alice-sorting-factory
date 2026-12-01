@@ -23,7 +23,7 @@ import { SKU_META, type AppRuntimeSettings, type StationSnapshot } from '../type
 function makeConnectedSnapshot(): StationSnapshot {
   return {
     backend: 'lerobot-rollout',
-    policy_id: 'smolvla-sort-en3-72ep-v1',
+    policy_id: 'smolvla-sort-en3-96ep-v2',
     policy_family: 'smolvla',
     worker_state: 'ready_holding',
     worker_error: null,
@@ -261,7 +261,7 @@ describe('Proactive idle banter strict 5s silence gate (D2) & Voice Hallucinatio
       kokoro_speaker_id: 57,
       ollama: { chat_model: 'qwen3:4b', vlm_model: 'qwen3-vl:8b' },
       vlm: { backend: 'openai', openai_model: 'gpt-6.2-astra', detail: 'high', max_image_dim: 768 },
-      robot: { policy_family: 'smolvla', policy_id: 'smolvla-sort-en3-72ep-v1' },
+      robot: { policy_family: 'smolvla', policy_id: 'smolvla-sort-en3-96ep-v2' },
     } as unknown as AppRuntimeSettings
     const p = resolveActivePipeline(s, null)
     expect(p.brainLabel).toContain('VLM ReAct')

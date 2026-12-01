@@ -460,7 +460,7 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
 
   const [snapshot, setSnapshot] = useState<StationSnapshot>({
     backend: 'lerobot-rollout',
-    policy_id: 'smolvla-sort-en3-72ep-v1',
+    policy_id: 'smolvla-sort-en3-96ep-v2',
     policy_family: 'smolvla',
     worker_state: 'disconnected',
     worker_error: null,
@@ -953,7 +953,7 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
             ai_provider: 'unknown',
             ai_model: 'unknown',
             reasoning_effort: 'low',
-            policy_id: 'smolvla-sort-en3-72ep-v1',
+            policy_id: 'smolvla-sort-en3-96ep-v2',
             max_duration_s: 20,
             stop_on_rest: true,
             slice_timeout_s: 20,

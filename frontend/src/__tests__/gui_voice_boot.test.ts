@@ -131,12 +131,12 @@ describe('4-tier VoiceSessionClient & pipelineSummary helpers', () => {
       kokoro_speaker_id: 45,
       ollama: { chat_model: 'qwen3.5:9b', vlm_model: 'qwen3.5:9b' },
       vlm: { backend: 'gemini', openai_model: 'gpt-6.2-sol', deepseek_model: 'deepseek-v4-pro', gemini_model: 'gemini-3.8-flash' },
-      robot: { policy_family: 'smolvla', policy_id: 'smolvla-sort-en3-72ep-v1' },
+      robot: { policy_family: 'smolvla', policy_id: 'smolvla-sort-en3-96ep-v2' },
     } as unknown as AppRuntimeSettings
     const summary = resolveActivePipeline(base)
     expect(summary.tier).toBe('gemini_live')
     expect(summary.voiceLabel).toContain('gemini-3.8-live')
-    expect(summary.vlaLabel).toContain('smolvla-sort-en3-72ep-v1')
+    expect(summary.vlaLabel).toContain('smolvla-sort-en3-96ep-v2')
   })
 
   it('detects ASR silence hallucinations, voice E-Stop fast-path, and inline expression tags', () => {
@@ -216,7 +216,7 @@ describe('FacePresenceDebouncer & ProactiveHostEngine cues', () => {
         detail: 'high',
         max_image_dim: 768,
       },
-      robot: { policy_family: 'smolvla', policy_id: 'smolvla-sort-en3-72ep-v1' },
+      robot: { policy_family: 'smolvla', policy_id: 'smolvla-sort-en3-96ep-v2' },
     } as unknown as AppRuntimeSettings
     const summary = resolveActivePipeline(mixedSettings, health)
     expect(summary.voiceLabel).toContain('gemini-3.8-live')

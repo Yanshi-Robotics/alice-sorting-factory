@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "project": "alice-sorting-factory",
-  "default_policy_id": "smolvla-sort-en3-72ep-v1",
+  "default_policy_id": "smolvla-sort-en3-96ep-v2",
   "base_models": {
     "smolvlm2-500m": {
       "local_subdir": "base/smolvlm2-500m",
@@ -12,20 +12,20 @@
   },
   "policies": [
     {
-      "id": "smolvla-sort-en3-72ep-v1",
-      "label": "SmolVLA · Sort 3-SKU (best-step-015000)",
+      "id": "smolvla-sort-en3-96ep-v2",
+      "label": "SmolVLA V2 · Sort 3-SKU 96ep (best-step-017500)",
       "family": "smolvla",
-      "local_subdir": "smolvla/2026-11-27-smolvla-sort-en3-72ep",
-      "hf_repo": "yanshi-robotics/so101-smolvla-snack-sorting-v1",
-      "hf_revision": "v1.0.0-best-step-015000",
+      "local_subdir": "smolvla/2026-11-30-smolvla-sort-en3-96ep-v2",
+      "hf_repo": "yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130",
+      "hf_revision": "best-step-017500",
       "weights_file": "model.safetensors",
-      "weights_sha256": "4d8b3768ae21b5a548f884037b6d229340c7a317bcd1b9f817bc863de4cd2ddf",
+      "weights_sha256": "3c541fe3d113ab79dcafa4c9fa326107f48428820ed7b7c83194ae523bde7f8e",
       "protocol_id": "dual-snack-sorting-sort-v1",
       "profile_path": "hardware/profiles/so101-sort-en3.json",
       "recommended_n_action_steps": 30,
       "chunk_size": 50,
-      "vram_estimate_gb": 2.4,
-      "status": "qualitative_pass",
+      "vram_estimate_gb": 2.8,
+      "status": "offline_gates_pass_pending_physical",
       "canonical_tasks": {
         "guoren": "Put the brown macadamia snack into the left box.",
         "nangua": "Put the pumpkin seed crisp into the middle box.",

@@ -175,7 +175,7 @@ const DEFAULT_SETTINGS: AppRuntimeSettings = {
   robot: {
     backend: 'lerobot-rollout',
     task_protocol: 'dual-snack-sorting-sort-v1',
-    policy_id: 'smolvla-sort-en3-72ep-v1',
+    policy_id: 'smolvla-sort-en3-96ep-v2',
     policy_family: 'smolvla',
     checkpoint_path: '',
     base_vlm_path: '',
@@ -354,7 +354,7 @@ export default function CyberFactoryApp({
 
   const [snapshot, setSnapshot] = useState<StationSnapshot>({
     backend: 'lerobot-rollout',
-    policy_id: 'smolvla-sort-en3-72ep-v1',
+    policy_id: 'smolvla-sort-en3-96ep-v2',
     policy_family: 'smolvla',
     worker_state: 'disconnected',
     worker_error: null,

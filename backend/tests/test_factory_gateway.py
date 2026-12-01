@@ -35,7 +35,7 @@ def test_health_zero_mock_defaults_and_opening_greeting(client: TestClient) -> N
     assert body["app"] == "alice-sorting-factory"
     assert body["version"] == "1.4.1"
     assert body["worker_state"] == "disconnected"
-    assert any(p["id"] == "smolvla-sort-en3-72ep-v1" and p["weights_present"] for p in body["policies"])
+    assert any(p["id"] == "smolvla-sort-en3-96ep-v2" and p["weights_present"] for p in body["policies"])
 
     # Verify zero-mock pure hardware defaults: backend='lerobot-rollout', unscanned 0/0/0 inventory, no /api/inventory/reset
     st = client.get("/api/vla/status").json()

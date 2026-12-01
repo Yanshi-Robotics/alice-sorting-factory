@@ -6,7 +6,7 @@
 
 **面向桌面 SO-101 真机机械臂的开源 3D 具身智能分拣应用与物理安全脚手架。** 系统将 3D 赛博入口闸门与分拣车间界面（废土工装 `Alice` VRM 1.0、四档实时语音、左侧三屏实况监控台与原地零 WebGL 2D 调试视图）、解耦的 **System 2** 视觉理解（`vlm:`）与语音/对话工具编排，以及完全自包含的 **System 1 / System 0** 原生 LeRobot `0.6.1` 真机运行时（`vla-runtime/`）整合为单命令本地应用。
 
-**适用范围与验证边界**：面向 Linux（`x86_64`）+ SO-101 从臂 + `TOP`/`WRIST` 双 USB 相机 + NVIDIA CUDA 显卡。默认出货公开 `SmolVLA` 权重（[`yanshi-robotics/so101-smolvla-snack-sorting-v1`](https://huggingface.co/yanshi-robotics/so101-smolvla-snack-sorting-v1)），[`policies/MANIFEST.json`](../../../policies/MANIFEST.json) 中的 `π₀.₅` 与 `GR00T N1.7` 为预留架构槽位。服务启动阶段绝不打开串口或上电接管力矩，仅在全部必检项通过且操作员显式点击连接后才激活真机。
+**适用范围与验证边界**：面向 Linux（`x86_64`）+ SO-101 从臂 + `TOP`/`WRIST` 双 USB 相机 + NVIDIA CUDA 显卡。默认配置 `SmolVLA` V2 权重（[`yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130`](https://huggingface.co/yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130)，`best-step-017500`，离线全门禁通过、待真机实测验收），[`policies/MANIFEST.json`](../../../policies/MANIFEST.json) 中的 `π₀.₅` 与 `GR00T N1.7` 为预留架构槽位。服务启动阶段绝不打开串口或上电接管力矩，仅在全部必检项通过且操作员显式点击连接后才激活真机。
 
 [快速开始](#快速开始) · [模型与语音组合](#模型与语音组合) · [系统架构](architecture.md) · [配置与硬件接入](configuration.md) · [物理安全与边界](#物理安全与当前边界)
 
@@ -152,7 +152,7 @@ make audit-oss  # 扫描候选跟踪文件，阻断密钥、本机路径、USB �
 | 维度 | 当前状态（`v1.4.1`） | 边界与操作员须知 |
 |---|---|---|
 | **离线自动化验证** | 四层纯 CPU 单测 + 前端生产构建 + `audit-oss`（`0` 违规）全部通过 | 离线测试仅验证软件、IPC 与回位运动学逻辑，不替代真机标定与实测验收 |
-| **VLA 策略权重** | 已出货默认 `SmolVLA` 权重（`yanshi-robotics/so101-smolvla-snack-sorting-v1`） | `policies/MANIFEST.json` 中 `π₀.₅` 与 `GR00T N1.7` 为预留槽位，暂未发布对应权重 |
+| **VLA 策略权重** | 已切换默认 `SmolVLA` V2 权重（`yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130@best-step-017500`，离线全门禁通过，待真机实测验收） | `policies/MANIFEST.json` 中 `π₀.₅` 与 `GR00T N1.7` 为预留槽位，暂未发布对应权重 |
 | **真机硬件运行** | Linux `x86_64` + SO-101 从臂 + V4L2 相机 | 真机运行时请在伸手可及处保留物理断电开关；切勿在机械臂悬空时断开 `SOFollower`（断连会释放力矩） |
 
 ---

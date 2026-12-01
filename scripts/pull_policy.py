@@ -87,7 +87,7 @@ def main() -> int:
         repo_id=hf_repo,
         revision=(entry.get("hf_revision") or None),
         local_dir=str(target),
-        ignore_patterns=["*.pt", "optimizer_state.safetensors", ".cache/*"],
+        ignore_patterns=["checkpoints/*", "*.pt", "optimizer_state.safetensors", ".cache/*"],
     )
     ok, msg = verify_policy(entry)
     print(f"[pull-policy] Downloaded {policy_id}: {msg}")

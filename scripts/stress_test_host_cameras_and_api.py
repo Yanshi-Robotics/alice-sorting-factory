@@ -236,7 +236,7 @@ def _run_shm_cuda_handoff_phase(base_url: str, duration_s: float) -> dict[str, A
             "-m",
             "vla_runtime.worker",
             "--checkpoint",
-            str(REPO_ROOT / "policies/smolvla/2026-11-27-smolvla-sort-en3-72ep"),
+            str(REPO_ROOT / "policies/smolvla/2026-11-30-smolvla-sort-en3-96ep-v2"),
             "--base-vlm",
             str(REPO_ROOT / "policies/base/smolvlm2-500m"),
             "--profile",

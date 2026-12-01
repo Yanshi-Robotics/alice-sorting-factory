@@ -938,7 +938,7 @@ def main() -> int:
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--base-vlm", type=Path, default=None)
     p.add_argument("--profile", type=Path, required=True)
-    p.add_argument("--policy-id", default="smolvla-sort-en3-72ep-v1")
+    p.add_argument("--policy-id", default="smolvla-sort-en3-96ep-v2")
     p.add_argument("--device", default="cuda")
     p.add_argument("--n-action-steps", type=int, default=30)
     p.add_argument("--fps", type=int, default=30)
