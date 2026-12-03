@@ -98,22 +98,48 @@ API keys are never written to `config/config.yaml` and never returned over HTTP.
 
 ---
 
-## 4. VLA Weights & Offline Vision Backbone
+## 4. VLA Weights, 3-Model Switching & Debug Direct Comparison
 
-Policy checkpoints are excluded from Git and verified via [`policies/MANIFEST.json`](../policies/MANIFEST.json):
+All three Season 1 V2 policies (**SmolVLA V2**, **π₀.₅ V2**, and **GR00T N1.7 V2**) are registered in [`policies/MANIFEST.json`](../policies/MANIFEST.json) with SHA-256 verification and family-aware preflight checks. Binary weights are excluded from Git:
 
 ```bash
-# Option A: Download default SmolVLA checkpoint from Hugging Face & verify SHA-256
-make pull-policy
+# Option A: Download from Hugging Face & verify SHA-256
+make pull-policy                                             # SmolVLA V2 (default, ~2.5 GB VRAM)
+python3 scripts/pull_policy.py --policy-id pi05-sort-en3-96ep-v2   # π₀.₅ V2 (~8.0 GB VRAM, selective_bf16)
+python3 scripts/pull_policy.py --policy-id groot-sort-en3-96ep-v2  # GR00T N1.7 V2 (~8.5 GB VRAM, bf16_sdpa, chunk_size=40)
 
 # Option B: Import from an existing local checkpoint directory
-python3 scripts/pull_policy.py --from-local /path/to/your/smolvla-checkpoint
+python3 scripts/pull_policy.py --policy-id pi05-sort-en3-96ep-v2 --from-local /path/to/your/checkpoint
 
 # Verify local weights integrity without downloading
-python3 scripts/pull_policy.py --verify-only
+python3 scripts/pull_policy.py --policy-id smolvla-sort-en3-96ep-v2 --verify-only
 ```
 
-For 100% offline warm-loading without Hugging Face Hub stalls, pre-populate the SmolVLA vision backbone (`HuggingFaceTB/SmolVLM2-500M-Video-Instruct`) at `policies/base/smolvlm2-500m/`.
+### Offline Base Dependencies (Family-Aware Preflight)
+- **SmolVLA**: `policies/base/smolvlm2-500m/` (`HuggingFaceTB/SmolVLM2-500M-Video-Instruct`)
+- **π₀.₅**: `google/paligemma-3b-pt-224` tokenizer in standard Hugging Face cache (or `policies/base/paligemma-3b-pt-224/`)
+- **GR00T N1.7**: `policies/base/cosmos-reason2-2b-processor/` (or HF cache `nvidia/Cosmos-Reason2-2B`) and optional `policies/base/groot-n17-3b-config/` fallback when `HF_HUB_OFFLINE=1`.
+
+### Selecting & Zero-Drop Hot-Switching Between Models
+- **While Disconnected**: Pick any V2 policy from the **Startup Gate**, **Settings Center → Hardware** dropdown, or `POST /api/vla/select-policy`. The gateway updates `robot.{policy_id,policy_family,checkpoint_path,base_vlm_path,n_action_steps}` atomically in `config/config.yaml`.
+- **While Connected (`IDLE` Hold)**: Use the **VLA Policy Switcher** in the 2D Debug Console Cockpit or `POST /api/vla/switch-policy`. The worker unloads the active policy from GPU VRAM and loads the requested checkpoint while keeping `Goal = Present` torque held (zero `robot.disconnect()`, zero arm drop). Switching is safely rejected during `VLA_RUN`, `GO_REST`, or `ESTOP_HOLD`.
+
+### Debug Direct Comparison Mode (16 GB RTX 5070 Ti Sequential Bench)
+Open the **`⚖️ Compare`** tab in the 2D Debug Console (`make run-debug`, accessible even with zero robot hardware connected) to compare **SmolVLA V2**, **π₀.₅ V2**, and **GR00T N1.7 V2** side by side on the exact same frozen `TOP + WRIST` frame and 6-joint state (from **Live Cameras** or a locally cached **V2 Dev Sample**):
+- **16 GB VRAM Safe**: Loads strictly **1 model at a time**, captures full-chunk trajectories (`0..15` / `0..40`) + optional 3-prompt counterfactual `shoulder_pan` language probe (`L / M / R`), runs `unload_policy()` (`gc.collect()` + `torch.cuda.empty_cache()`), and saves receipts under `temp/runs/YYYY-MM-DD/compare-*.json`.
+- **Standalone CUDA CLI (RTX 5070 Ti / 16 GB GPU)**:
+
+```bash
+# Run sequential 3-model CUDA comparison on a cached V2 dev sample frame
+ALICE_V2_DEV_DATASET_DIR=/path/to/so101-snack-sorting-v2-dev \
+vla-runtime/.venv/bin/python -m vla_runtime.compare_bench \
+  --sample-idx 0 \
+  --device cuda \
+  --output-json temp/runs/compare_cli_cuda.json
+
+# Pure-CPU dry preview (zero GPU allocation, zero weights required)
+vla-runtime/.venv/bin/python -m vla_runtime.compare_bench --mock
+```
 
 ---
 

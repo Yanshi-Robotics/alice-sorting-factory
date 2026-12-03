@@ -149,7 +149,7 @@ def evaluate_vram_coexistence(
     if settings.vlm.backend == "ollama" and settings.ollama.num_gpu > 0:
         voice_vram_gb = max(voice_vram_gb, 6.0)
 
-    nominal_vla_vram_gb = {"smolvla": 3.5, "pi05": 8.5, "groot": 9.5}[
+    nominal_vla_vram_gb = {"smolvla": 2.5, "pi05": 8.0, "groot": 8.5}[
         settings.robot.policy_family
     ]
     vla_vram_gb = nominal_vla_vram_gb

@@ -15,6 +15,7 @@ import type {
   InteractionMode,
   LanguageMode,
   LocalTtsEngine,
+  ManifestPolicyInfo,
   ProactiveMode,
   RealtimeBillingSummary,
   RealtimeTransport,
@@ -110,12 +111,25 @@ export function FactorySettingsModal({
   const [auditioningId, setAuditioningId] = useState<string | null>(null)
   const [runStorage, setRunStorage] = useState<RunStorageSummary | null>(null)
   const [togglingLiveVideo, setTogglingLiveVideo] = useState(false)
+  const [manifestPolicies, setManifestPolicies] = useState<ManifestPolicyInfo[]>([])
 
   useEffect(() => {
     if (open) {
       setDraft(cloneSettings(settings))
       setSaveError(null)
       if (initialTab) setTab(initialTab)
+      let active = true
+      void fetch('/api/vla/policies')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { policies?: ManifestPolicyInfo[] } | null) => {
+          if (active && Array.isArray(d?.policies)) {
+            setManifestPolicies(d.policies)
+          }
+        })
+        .catch(() => {})
+      return () => {
+        active = false
+      }
     }
   }, [open, settings, initialTab])
 
@@ -1251,23 +1265,91 @@ export function FactorySettingsModal({
                 </div>
 
                 <div className="settings-section-card">
-                  <div className="settings-section-hd">SO-101 机械臂策略参数（只读摘要）</div>
-                  <div className="pipeline-ssot-grid">
-                    <div className="ssot-row">
-                      <span>当前策略权重</span>
-                      <strong>{draft.robot.policy_id}</strong>
-                    </div>
-                    <div className="ssot-row">
-                      <span>单次抓取最大时长 / 自然回 Rest 收尾</span>
-                      <strong>
-                        {draft.robot.rollout_duration_s}s · {draft.robot.stop_on_rest ? 'stop_on_rest=true' : '固定时长'}
-                      </strong>
-                    </div>
-                    <div className="ssot-row">
-                      <span>串口设备</span>
-                      <strong>{draft.robot.follower_port || '自动读取 config.yaml'}</strong>
-                    </div>
-                  </div>
+                  <div className="settings-section-hd">SO-101 机械臂 VLA 策略选择（SmolVLA V2 / π₀.₅ V2 / GR00T N1.7 V2）</div>
+                  {(() => {
+                    const wState = health?.worker_state ?? 'disconnected'
+                    const workerConnected =
+                      wState === 'warming_up' ||
+                      wState === 'ready_holding' ||
+                      wState === 'running_sort' ||
+                      wState === 'returning_rest' ||
+                      wState === 'estop_latched'
+                    const onSelectPolicy = (pid: string) => {
+                      const found = manifestPolicies.find((p) => p.id === pid)
+                      if (!found) {
+                        setDraft((p) => ({ ...p, robot: { ...p.robot, policy_id: pid } }))
+                        return
+                      }
+                      const defaultBase =
+                        found.offline_base_deps?.[0] ??
+                        (found.family === 'pi05'
+                          ? 'google/paligemma-3b-pt-224'
+                          : found.family === 'groot'
+                            ? 'policies/base/cosmos-reason2-2b-processor'
+                            : 'policies/base/smolvlm2-500m')
+                      setDraft((p) => ({
+                        ...p,
+                        robot: {
+                          ...p.robot,
+                          policy_id: found.id,
+                          policy_family: found.family,
+                          checkpoint_path: found.local_dir ?? `policies/${found.local_subdir ?? ''}`,
+                          base_vlm_path: defaultBase,
+                          n_action_steps: found.recommended_n_action_steps || 30,
+                        },
+                      }))
+                    }
+                    return (
+                      <>
+                        <div className="settings-row">
+                          <label htmlFor="settings-vla-policy-select">默认 VLA 策略权重</label>
+                          <select
+                            id="settings-vla-policy-select"
+                            className="settings-select"
+                            disabled={workerConnected}
+                            value={draft.robot.policy_id}
+                            onChange={(e) => onSelectPolicy(e.target.value)}
+                          >
+                            {manifestPolicies.length === 0 && (
+                              <option value={draft.robot.policy_id}>{draft.robot.policy_id}</option>
+                            )}
+                            {manifestPolicies.map((pol) => {
+                              const vram = (pol.estimated_vram_gb ?? pol.vram_estimate_gb).toFixed(1)
+                              const readyTag = pol.weights_present ? '✓ 本地就绪' : '⚠ 未下载'
+                              return (
+                                <option key={pol.id} value={pol.id}>
+                                  {pol.label} [{readyTag} · {vram} GB · H={pol.chunk_size ?? 50}]
+                                </option>
+                              )
+                            })}
+                          </select>
+                        </div>
+                        {workerConnected && (
+                          <div className="gate-blocker-note">
+                            当前真机已连接（{wState}）：请保持机械臂处于 <code>IDLE</code> 待命态，通过左下角「🔧 维修」进入 2D Debug 控制台执行零掉臂热切换，或先断开连接后再在此修改默认策略。
+                          </div>
+                        )}
+                        <div className="pipeline-ssot-grid">
+                          <div className="ssot-row">
+                            <span>策略家族 / 步长 (n_action_steps)</span>
+                            <strong>
+                              {draft.robot.policy_family.toUpperCase()} · {draft.robot.n_action_steps} steps
+                            </strong>
+                          </div>
+                          <div className="ssot-row">
+                            <span>单次抓取最大时长 / 自然回 Rest 收尾</span>
+                            <strong>
+                              {draft.robot.rollout_duration_s}s · {draft.robot.stop_on_rest ? 'stop_on_rest=true' : '固定时长'}
+                            </strong>
+                          </div>
+                          <div className="ssot-row">
+                            <span>串口设备</span>
+                            <strong>{draft.robot.follower_port || '自动读取 config.yaml'}</strong>
+                          </div>
+                        </div>
+                      </>
+                    )
+                  })()}
                 </div>
               </div>
             )}

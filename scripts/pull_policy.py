@@ -71,7 +71,7 @@ def main() -> int:
         print(f"[pull-policy] {policy_id} already present locally: {msg}")
         return 0
 
-    hf_repo = (entry.get("hf_repo") or "").strip()
+    hf_repo = (entry.get("hf_repo_id") or entry.get("hf_repo") or "").strip()
     if not hf_repo:
         print(f"[pull-policy] Policy '{policy_id}' is a reserved slot with no HF repo configured yet.", file=sys.stderr)
         return 1
@@ -85,7 +85,7 @@ def main() -> int:
     target.mkdir(parents=True, exist_ok=True)
     snapshot_download(
         repo_id=hf_repo,
-        revision=(entry.get("hf_revision") or None),
+        revision=((entry.get("revision") or entry.get("hf_revision")) or None),
         local_dir=str(target),
         ignore_patterns=["checkpoints/*", "*.pt", "optimizer_state.safetensors", ".cache/*"],
     )

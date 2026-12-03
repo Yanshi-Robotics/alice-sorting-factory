@@ -1,6 +1,6 @@
 import type { StationSnapshot } from '../types/factory'
 
-export type DashboardTab = 'cockpit' | 'flow' | 'traces'
+export type DashboardTab = 'cockpit' | 'flow' | 'traces' | 'compare'
 export type GateVerdictState = 'checking' | 'pass' | 'shall_not_pass'
 export const WS_CAMERA_CLOSE_HARDWARE_DISCONNECTED = 4000
 

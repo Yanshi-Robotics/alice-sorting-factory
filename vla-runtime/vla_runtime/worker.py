@@ -19,11 +19,12 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
 from .frame_relay import SharedFrameRelay
+from .policy_loader import build_policy_observation, load_warm_policy, unload_policy
 from .rest_pose import (
     DEFAULT_REST_POSE_DEG,
     JOINT_NAMES,
@@ -89,6 +90,11 @@ class WarmVlaWorker:
         retract_cfg: System0RetractConfig | None = None,
         relay: SharedFrameRelay | None,
         policy_id: str,
+        policy_family: str | None = None,
+        checkpoint_path: str = "",
+        base_vlm_dir: Path | None = None,
+        device: str = "cuda",
+        n_action_steps: int = 30,
         protocol_id: str = "dual-snack-sorting-sort-v1",
         allowed_tasks: tuple[str, ...] = DEFAULT_CANONICAL_SORT_TASKS,
         fps: int = 30,
@@ -98,12 +104,30 @@ class WarmVlaWorker:
         sim_duration_s: float = 0.36,
         retract_real_time: bool = True,
         emit_warmup_stages: bool = False,
+        policy_loader_fn: Callable[..., Any] | None = None,
+        policy_unloader_fn: Callable[[Any], None] | None = None,
     ) -> None:
         self._driver = driver
         self._bundle = policy_bundle
         self._rest_pose = dict(rest_pose_deg or DEFAULT_REST_POSE_DEG)
         self._relay = relay
         self._policy_id = policy_id
+        self._policy_family = str(
+            policy_family
+            or (getattr(policy_bundle, "policy_family", None) if policy_bundle is not None else None)
+            or "smolvla"
+        )
+        self._checkpoint_path = str(
+            checkpoint_path
+            or (getattr(policy_bundle, "checkpoint_dir", "") if policy_bundle is not None else "")
+        )
+        self._base_vlm_dir = base_vlm_dir
+        self._device = str(device)
+        self._n_action_steps = int(
+            getattr(policy_bundle, "n_action_steps", n_action_steps)
+            if policy_bundle is not None
+            else n_action_steps
+        )
         self._protocol_id = protocol_id
         self._allowed_tasks = tuple(allowed_tasks)
         self._fps = int(fps)
@@ -112,6 +136,8 @@ class WarmVlaWorker:
         self._sim_mode = bool(sim_mode)
         self._sim_duration_s = float(sim_duration_s)
         self._emit_warmup_stages = bool(emit_warmup_stages)
+        self._policy_loader_fn = policy_loader_fn
+        self._policy_unloader_fn = policy_unloader_fn
         self._retract_cfg = retract_cfg or System0RetractConfig(
             rest_pose_deg=dict(self._rest_pose),
             control_hz=float(fps),
@@ -142,6 +168,7 @@ class WarmVlaWorker:
         self._cancel_requested: bool = False
         self._shutdown_requested: bool = False
         self._shutting_down_main: bool = False
+        self._switching_policy: bool = False
 
         self._pending_task: dict[str, Any] | None = None
         self._retract_pending: bool = False
@@ -156,6 +183,7 @@ class WarmVlaWorker:
 
         self._actor_thread: threading.Thread | None = None
         self._sig_bridge_thread: threading.Thread | None = None
+        self._switch_thread: threading.Thread | None = None
 
     def handle_sigusr1(self, _signum: int, _frame: Any) -> None:
         self._sigusr1_flag = True
@@ -384,6 +412,16 @@ class WarmVlaWorker:
         if self._is_estop_fast():
             _emit("task_result", task_id=task_id, ok=False, cancelled=True, stop_reason="estop_latched", error="E-Stop latched")
             return
+        if not self._sim_mode and self._bundle is None:
+            _emit(
+                "task_result",
+                task_id=task_id,
+                ok=False,
+                cancelled=False,
+                stop_reason="no_policy_loaded",
+                error="No VLA policy loaded; switch to a valid policy before running a task.",
+            )
+            return
 
         with self._cmd_lock:
             self._active_phase = "vla_run"
@@ -456,7 +494,7 @@ class WarmVlaWorker:
                 joints = {k: float(obs.get(k, self._rest_pose[k])) for k in JOINT_NAMES}
                 cur_in_rest, cur_delta = self._update_cached_joints(joints)
 
-                if self._sim_mode or self._bundle is None:
+                if self._sim_mode:
                     sim_full_dur = max(0.35, self._sim_duration_s)
                     if elapsed >= eff_max_dur:
                         self._driver.hold_current_position()
@@ -489,18 +527,26 @@ class WarmVlaWorker:
                 else:
                     import torch
 
+                    assert self._bundle is not None
                     state_vec = np.array([joints[k] for k in JOINT_NAMES], dtype=np.float32)
-                    batch = {
-                        "observation.state": torch.from_numpy(state_vec),
-                        "observation.images.top": torch.from_numpy(obs["top"]).permute(2, 0, 1).float() / 255.0,
-                        "observation.images.wrist": torch.from_numpy(obs["wrist"]).permute(2, 0, 1).float() / 255.0,
-                        "task": task_str,
-                    }
+                    batch = build_policy_observation(
+                        state_vec,
+                        obs["top"],
+                        obs["wrist"],
+                        task_str,
+                        camera_remap=getattr(self._bundle, "camera_remap", None),
+                    )
                     batch = self._bundle.preprocessor(batch)
-                    with torch.inference_mode():
+                    use_bf16 = self._bundle.device == "cuda" and self._bundle.policy_family in ("pi05", "groot")
+                    autocast_ctx = (
+                        torch.autocast("cuda", dtype=torch.bfloat16)
+                        if use_bf16
+                        else contextlib.nullcontext()
+                    )
+                    with torch.inference_mode(), autocast_ctx:
                         action = self._bundle.policy.select_action(batch)
                     action = self._bundle.postprocessor(action)
-                    action_np = action.squeeze(0).detach().cpu().numpy().tolist()
+                    action_np = action.squeeze(0).detach().cpu().float().numpy().tolist()
 
                     # Re-check E-Stop before dispatching post-inference command
                     if self._is_estop_fast():
@@ -706,7 +752,10 @@ class WarmVlaWorker:
             _emit(
                 "hello",
                 policy_id=self._policy_id,
-                policy_family=self._bundle.policy_family if self._bundle else "smolvla",
+                policy_family=self._policy_family,
+                checkpoint_path=self._checkpoint_path,
+                n_action_steps=self._n_action_steps,
+                chunk_size=self._bundle.chunk_size if self._bundle else 50,
                 protocol_id=self._protocol_id,
                 allowed_tasks=list(self._allowed_tasks),
                 device=self._bundle.device if self._bundle else "sim",
@@ -720,6 +769,7 @@ class WarmVlaWorker:
                 default_max_duration_s=self._default_max_duration_s,
                 frame_relay_roles=["top", "wrist"] if self._relay else [],
                 system0_retract_supported=True,
+                switch_policy_supported=True,
                 actor_model="single_owner_thread",
             )
 
@@ -760,6 +810,8 @@ class WarmVlaWorker:
             self._wakeup_event.set()
             if self._actor_thread is not None and self._actor_thread.is_alive():
                 self._actor_thread.join(timeout=4.0)
+            if self._switch_thread is not None and self._switch_thread.is_alive():
+                self._switch_thread.join(timeout=2.0)
             if self._sig_bridge_thread is not None and self._sig_bridge_thread.is_alive():
                 self._sig_bridge_thread.join(timeout=0.5)
             if self._relay is not None:
@@ -772,6 +824,173 @@ class WarmVlaWorker:
                     os.close(fd)
         return 0
 
+    def _handle_switch_policy(self, msg: dict[str, Any]) -> None:
+        """Hot-switch VLA policy ONLY while IDLE (holds Goal=Present torque; NEVER disconnects robot)."""
+        req_id = str(msg.get("request_id") or f"sw-{int(time.time() * 1000)}")
+        req_policy_id = str(msg.get("policy_id") or "").strip()
+        req_family = str(msg.get("policy_family") or "").strip().lower()
+        req_ckpt = str(msg.get("checkpoint_path") or "").strip()
+        req_base_vlm = str(msg.get("base_vlm_path") or "").strip()
+        req_n_steps = msg.get("n_action_steps")
+        req_allowed = msg.get("allowed_tasks")
+
+        with self._cmd_lock:
+            phase = self._active_phase
+            estop = self._estop_latched
+            busy_pending = (self._pending_task is not None) or self._retract_pending
+            already_switching = self._switching_policy
+            cur_policy_id = self._policy_id
+            cur_family = self._policy_family
+            if estop or phase != "idle" or busy_pending or already_switching:
+                reason = (
+                    "Policy switch already in progress"
+                    if already_switching
+                    else (
+                        "Cannot switch policy while E-Stop is latched"
+                        if estop
+                        else f"Policy switch allowed ONLY in IDLE (current phase: {phase!r})"
+                    )
+                )
+                reject = True
+            else:
+                self._switching_policy = True
+                reject = False
+
+        if reject:
+            _emit(
+                "switch_policy_result",
+                request_id=req_id,
+                ok=False,
+                error=reason,
+                actor_phase=phase,
+                policy_id=cur_policy_id,
+                policy_family=cur_family,
+                policy_loaded=bool(self._bundle is not None or self._sim_mode),
+                torque_held=True,
+                cross_thread_violations=self._cross_thread_violations(),
+            )
+            return
+
+        if not req_policy_id:
+            with self._cmd_lock:
+                self._switching_policy = False
+            _emit(
+                "switch_policy_result",
+                request_id=req_id,
+                ok=False,
+                error="Missing policy_id in switch_policy request",
+                actor_phase=self._active_phase,
+                policy_id=cur_policy_id,
+                policy_family=cur_family,
+                policy_loaded=bool(self._bundle is not None or self._sim_mode),
+                torque_held=True,
+                cross_thread_violations=self._cross_thread_violations(),
+            )
+            return
+
+        def _do_switch() -> None:
+            loader = self._policy_loader_fn or load_warm_policy
+            unloader = self._policy_unloader_fn or unload_policy
+            old_bundle = self._bundle
+            use_loader = (not self._sim_mode) or (self._policy_loader_fn is not None)
+            try:
+                if use_loader:
+                    if not req_ckpt:
+                        raise ValueError("Missing checkpoint_path for policy switch")
+                    if old_bundle is not None:
+                        self._bundle = None
+                        unloader(old_bundle)
+                    eff_base = Path(req_base_vlm) if req_base_vlm else self._base_vlm_dir
+                    with contextlib.redirect_stdout(sys.stderr):
+                        new_bundle = loader(
+                            Path(req_ckpt),
+                            base_vlm_dir=eff_base,
+                            device=self._device,
+                            n_action_steps=int(req_n_steps) if req_n_steps is not None else None,
+                        )
+                    eff_family = str(getattr(new_bundle, "policy_family", req_family or cur_family))
+                    eff_n_steps = int(getattr(new_bundle, "n_action_steps", req_n_steps or self._n_action_steps))
+                    eff_chunk = int(getattr(new_bundle, "chunk_size", 50))
+                    eff_device = str(getattr(new_bundle, "device", self._device))
+                    eff_vram = float(getattr(new_bundle, "vram_used_gb", 0.0))
+                    eff_load_s = float(getattr(new_bundle, "load_time_s", 0.0))
+                    eff_prec = str(getattr(new_bundle, "inference_precision", "fp32_expert"))
+                    with self._cmd_lock:
+                        self._bundle = new_bundle
+                        self._policy_id = req_policy_id
+                        self._policy_family = eff_family
+                        self._checkpoint_path = req_ckpt
+                        self._n_action_steps = eff_n_steps
+                        if isinstance(req_allowed, list) and req_allowed:
+                            self._allowed_tasks = tuple(str(t) for t in req_allowed if str(t).strip())
+                        self._switching_policy = False
+                        out_tasks = list(self._allowed_tasks)
+                        out_phase = self._active_phase
+                else:
+                    # Pure --sim-driver mode (no GPU weights loaded): update policy metadata safely in IDLE
+                    eff_family = req_family or (
+                        "pi05" if "pi05" in req_policy_id else ("groot" if "groot" in req_policy_id else "smolvla")
+                    )
+                    eff_chunk = 40 if eff_family == "groot" else 50
+                    eff_n_steps = max(1, min(eff_chunk, int(req_n_steps))) if req_n_steps is not None else 30
+                    eff_device = "sim"
+                    eff_vram = 0.0
+                    eff_load_s = 0.0
+                    eff_prec = {"smolvla": "fp32_expert", "pi05": "selective_bf16", "groot": "bf16_sdpa"}.get(
+                        eff_family, "fp32_expert"
+                    )
+                    with self._cmd_lock:
+                        self._policy_id = req_policy_id
+                        self._policy_family = eff_family
+                        if req_ckpt:
+                            self._checkpoint_path = req_ckpt
+                        self._n_action_steps = eff_n_steps
+                        if isinstance(req_allowed, list) and req_allowed:
+                            self._allowed_tasks = tuple(str(t) for t in req_allowed if str(t).strip())
+                        self._switching_policy = False
+                        out_tasks = list(self._allowed_tasks)
+                        out_phase = self._active_phase
+
+                _emit(
+                    "switch_policy_result",
+                    request_id=req_id,
+                    ok=True,
+                    policy_id=req_policy_id,
+                    policy_family=eff_family,
+                    checkpoint_path=self._checkpoint_path,
+                    n_action_steps=eff_n_steps,
+                    chunk_size=eff_chunk,
+                    allowed_tasks=out_tasks,
+                    device=eff_device,
+                    vram_used_gb=eff_vram,
+                    load_time_s=eff_load_s,
+                    inference_precision=eff_prec,
+                    actor_phase=out_phase,
+                    policy_loaded=True,
+                    torque_held=True,
+                    cross_thread_violations=self._cross_thread_violations(),
+                )
+            except Exception as exc:
+                with self._cmd_lock:
+                    self._switching_policy = False
+                    out_phase = self._active_phase
+                    still_loaded = bool(self._bundle is not None or self._sim_mode)
+                _emit(
+                    "switch_policy_result",
+                    request_id=req_id,
+                    ok=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                    actor_phase=out_phase,
+                    policy_id=self._policy_id,
+                    policy_family=self._policy_family,
+                    policy_loaded=still_loaded,
+                    torque_held=True,
+                    cross_thread_violations=self._cross_thread_violations(),
+                )
+
+        self._switch_thread = threading.Thread(target=_do_switch, name="vla-policy-switcher", daemon=True)
+        self._switch_thread.start()
+
     def _handle_ipc_message(self, msg: dict[str, Any]) -> None:
         mtype = msg.get("type")
         if mtype == "ping":
@@ -782,11 +1001,16 @@ class WarmVlaWorker:
                 ts=time.monotonic(),
                 actor_tick_age_ms=age_ms,
                 actor_phase=self._active_phase,
+                policy_id=self._policy_id,
+                policy_family=self._policy_family,
+                switching_policy=self._switching_policy,
                 joints_deg=cur_j,
                 in_rest_envelope=cur_in_rest,
                 max_rest_delta_deg=cur_delta,
                 cross_thread_violations=self._cross_thread_violations(),
             )
+        elif mtype == "switch_policy":
+            self._handle_switch_policy(msg)
         elif mtype == "get_pose":
             cur_j, cur_in_rest, cur_delta = self._snapshot_cached_pose()
             _emit(
@@ -850,6 +1074,17 @@ class WarmVlaWorker:
         elif mtype == "return_to_rest":
             req_id = str(msg.get("request_id") or f"retract-{int(time.time() * 1000)}")
             reason = str(msg.get("reason") or "operator_return_to_rest")
+            if self._switching_policy:
+                _emit(
+                    "retract_result",
+                    request_id=req_id,
+                    ok=False,
+                    reached_rest=False,
+                    reason="policy_switching",
+                    trigger_reason=reason,
+                    error="Policy switch in progress; wait until switch finishes",
+                )
+                return
             if self._is_estop_fast():
                 _emit(
                     "retract_result",
@@ -889,6 +1124,9 @@ class WarmVlaWorker:
             max_dur = float(raw_dur if raw_dur is not None else self._default_max_duration_s)
             n_steps = msg.get("n_action_steps")
             stop_on_rest = bool(msg.get("stop_on_rest", self._stop_on_rest))
+            if self._switching_policy:
+                _emit("task_result", task_id=tid, ok=False, cancelled=True, stop_reason="policy_switching", error="Policy switch in progress")
+                return
             if task_str not in self._allowed_tasks:
                 _emit("task_result", task_id=tid, ok=False, error=f"Rejected non-canonical English task: {task_str!r}")
                 return
@@ -939,6 +1177,7 @@ def main() -> int:
     p.add_argument("--base-vlm", type=Path, default=None)
     p.add_argument("--profile", type=Path, required=True)
     p.add_argument("--policy-id", default="smolvla-sort-en3-96ep-v2")
+    p.add_argument("--policy-family", default="")
     p.add_argument("--device", default="cuda")
     p.add_argument("--n-action-steps", type=int, default=30)
     p.add_argument("--fps", type=int, default=30)
@@ -1017,6 +1256,11 @@ def main() -> int:
     else:
         raise SystemExit("Must pass --sim-driver, --cuda-sim-bus, or --arm-hardware")
 
+    inferred_family = args.policy_family.strip().lower() or (
+        bundle.policy_family
+        if bundle is not None
+        else ("pi05" if "pi05" in args.policy_id else ("groot" if "groot" in args.policy_id else "smolvla"))
+    )
     with contextlib.redirect_stdout(sys.stderr):
         worker = WarmVlaWorker(
             driver=driver,
@@ -1025,6 +1269,11 @@ def main() -> int:
             retract_cfg=retract_cfg,
             relay=relay,
             policy_id=args.policy_id,
+            policy_family=inferred_family,
+            checkpoint_path=str(args.checkpoint),
+            base_vlm_dir=args.base_vlm,
+            device=args.device,
+            n_action_steps=args.n_action_steps,
             protocol_id=protocol_id,
             allowed_tasks=allowed_tasks,
             fps=args.fps,

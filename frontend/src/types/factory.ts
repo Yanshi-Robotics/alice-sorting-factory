@@ -531,16 +531,173 @@ export interface SortingQueueItem {
   stop_reason: string | null
 }
 
+export interface OfflineV2Metrics {
+  best_step?: number
+  h15_arm5_mae_deg: number
+  h15_gripper_mae_pct?: number
+  t0_overall_mae_deg: number
+  t0_arm5_mae_deg?: number
+  h40_arm5_mae_deg?: number
+  pan_spread_deg: number
+  l1_lr_deg?: number
+  pan_monotonic_strict?: boolean
+  state_ood_neg1_frames?: number | null
+  do_nothing_gate_passed: boolean
+  language_gate_passed: boolean
+  all_gates_passed: boolean
+}
+
 export interface ManifestPolicyInfo {
   id: string
   label: string
   family: PolicyFamily
+  local_subdir?: string
+  local_dir?: string
+  hf_repo_id?: string
+  hf_repo?: string
+  revision?: string
+  hf_revision?: string
+  training_archive_repo_id?: string
+  weights_sha256?: string
+  weights_size_gib?: number
   protocol_id: string
   weights_present: boolean
   weights_size_mib: number
+  base_deps_ready?: boolean
+  base_deps_detail?: string
+  offline_base_deps?: string[]
+  chunk_size?: number
+  estimated_vram_gb?: number
   vram_estimate_gb: number
+  inference_precision?: string
   recommended_n_action_steps: number
   status: string
+  physical_evaluation_status?: string
+  offline_v2_metrics?: OfflineV2Metrics | null
+}
+
+export interface PolicySwitchResponse {
+  ok: boolean
+  mode: 'config_updated' | 'hot_switched' | 'rejected' | 'error'
+  policy_id: string
+  policy_family: PolicyFamily
+  checkpoint_path?: string
+  n_action_steps?: number
+  chunk_size?: number
+  vram_used_gb?: number
+  load_time_s?: number
+  inference_precision?: string
+  torque_held?: boolean
+  worker_state: VlaWorkerState
+  error?: string | null
+  snapshot?: StationSnapshot | null
+}
+
+export type CompareSource = 'live_cameras' | 'v2_dev_sample' | 'inline'
+
+export interface PolicyCompareDevSample {
+  sample_idx: number
+  episode_index: number
+  dataset_index: number
+  progress: number
+  task: string
+  label: string
+}
+
+export interface PolicyCompareDevSamplesResponse {
+  ok: boolean
+  available: boolean
+  dataset_repo: string
+  samples: PolicyCompareDevSample[]
+}
+
+export interface PolicyCompareRequestPayload {
+  policy_ids: string[]
+  source: CompareSource
+  task: string
+  sample_idx?: number
+  include_language_probe: boolean
+  seed?: number
+  mock_mode?: boolean
+}
+
+export interface PolicyCompareLanguageProbeResult {
+  window: string
+  head_window?: string
+  tail_pan_by_prompt: Record<string, number>
+  head_pan_by_prompt?: Record<string, number>
+  pan_spread_deg: number
+  pan_monotonic_strict: boolean
+  pan_physical_left_gt_mid_gt_right?: boolean
+  l1_lr_deg: number
+  pairwise_pan_tail_deg?: Record<string, number>
+  pairwise_l1_tail_deg?: Record<string, number>
+  language_gate_passed: boolean
+}
+
+export interface PolicyCompareModelResult {
+  policy_id: string
+  label: string
+  policy_family: PolicyFamily
+  ok: boolean
+  error?: string | null
+  load_ms: number
+  infer_ms: number
+  peak_vram_gib: number
+  chunk_horizon: number
+  inference_precision: string
+  t0: number[]
+  h15_traj: number[][]
+  h40_traj: number[][]
+  language_probe?: PolicyCompareLanguageProbeResult | null
+  gt_metrics?: {
+    t0_mae_deg?: number
+    t0_arm5_mae_deg?: number
+    h15_arm5_mae_deg?: number
+    h15_gripper_mae_pct?: number | null
+    h40_arm5_mae_deg?: number
+    per_joint_t0_abs_err?: number[]
+  } | null
+  offline_v2_metrics?: OfflineV2Metrics | null
+}
+
+export interface PolicyComparePairwiseDelta {
+  model_a: string
+  model_b: string
+  t0_mae_deg: number
+  t0_arm5_mae_deg: number
+  t0_per_joint_abs_diff: number[]
+  h15_mae_deg: number
+  h15_arm5_mae_deg: number
+  h15_gripper_mae_pct: number
+}
+
+export interface PolicyCompareObservation {
+  source: CompareSource
+  task: string
+  state_deg: number[]
+  top_jpg_b64: string
+  wrist_jpg_b64: string
+  sample_idx?: number | null
+  episode_index?: number | null
+  progress?: number | null
+  gt_chunk?: number[][] | null
+}
+
+export interface PolicyCompareResponse {
+  ok: boolean
+  compare_id: string
+  created_at_iso: string
+  source: CompareSource
+  task: string
+  seed: number
+  sequential_16gb_mode: boolean
+  mock_mode: boolean
+  receipt_path?: string | null
+  observation: PolicyCompareObservation
+  results: PolicyCompareModelResult[]
+  pairwise_deltas: PolicyComparePairwiseDelta[]
+  error?: string | null
 }
 
 export interface VlaPreflightCheckItem {

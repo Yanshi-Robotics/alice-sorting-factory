@@ -140,6 +140,109 @@ def load_local_hardware_overlay() -> dict[str, Any]:
     return {}
 
 
+def _find_hf_hub_snapshot(repo_id: str, required_any: tuple[str, ...]) -> Path | None:
+    """Offline check for a locally cached Hugging Face Hub snapshot (never performs network I/O)."""
+    hf_home = Path(os.environ.get("HF_HOME") or (Path.home() / ".cache" / "huggingface")).expanduser()
+    cache_dir = hf_home / "hub" / f"models--{repo_id.replace('/', '--')}" / "snapshots"
+    if not cache_dir.is_dir():
+        return None
+    for snap in sorted(cache_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not snap.is_dir():
+            continue
+        if any((snap / name).is_file() for name in required_any):
+            return snap
+    return None
+
+
+def check_policy_base_dependency(family: str, base_vlm_path: str | None = None) -> dict[str, Any]:
+    """Family-aware offline base-backbone / tokenizer / processor availability check."""
+    fam = (family or "smolvla").strip().lower()
+    raw_base = (base_vlm_path or "").strip()
+
+    if fam == "pi05":
+        local_candidates: list[Path] = [POLICIES_DIR / "base" / "paligemma-3b-pt-224"]
+        if raw_base and raw_base != "google/paligemma-3b-pt-224":
+            cand = Path(raw_base).expanduser()
+            local_candidates.insert(0, cand if cand.is_absolute() else (REPO_ROOT / cand))
+        tok_files = ("tokenizer.json", "tokenizer.model", "tokenizer_config.json")
+        for lc in local_candidates:
+            if lc.is_dir() and any((lc / f).is_file() for f in tok_files):
+                return {
+                    "ok": True,
+                    "label_zh": "PaliGemma-3B 离线分词器 (π₀.₅)",
+                    "current_value": lc.relative_to(REPO_ROOT).as_posix() if lc.is_relative_to(REPO_ROOT) else lc.name,
+                    "fix_hint_zh": "",
+                    "resolved_path": str(lc.resolve()),
+                }
+        hf_snap = _find_hf_hub_snapshot("google/paligemma-3b-pt-224", tok_files)
+        if hf_snap is not None:
+            return {
+                "ok": True,
+                "label_zh": "PaliGemma-3B 离线分词器 (π₀.₅)",
+                "current_value": "HF 缓存就绪 (google/paligemma-3b-pt-224)",
+                "fix_hint_zh": "",
+                "resolved_path": str(hf_snap),
+            }
+        return {
+            "ok": False,
+            "label_zh": "PaliGemma-3B 离线分词器 (π₀.₅)",
+            "current_value": "未检测到 google/paligemma-3b-pt-224 分词器缓存",
+            "fix_hint_zh": "请缓存 google/paligemma-3b-pt-224 分词器至 HF 缓存或 policies/base/paligemma-3b-pt-224/。",
+            "resolved_path": None,
+        }
+
+    if fam == "groot":
+        local_candidates = [POLICIES_DIR / "base" / "cosmos-reason2-2b-processor"]
+        if raw_base and "cosmos" in raw_base.lower():
+            cand = Path(raw_base).expanduser()
+            local_candidates.insert(0, cand if cand.is_absolute() else (REPO_ROOT / cand))
+        proc_files = ("preprocessor_config.json", "tokenizer_config.json", "processor_config.json", "config.json")
+        for lc in local_candidates:
+            if lc.is_dir() and any((lc / f).is_file() for f in proc_files):
+                return {
+                    "ok": True,
+                    "label_zh": "Cosmos-Reason2-2B 离线处理器 (GR00T N1.7)",
+                    "current_value": lc.relative_to(REPO_ROOT).as_posix() if lc.is_relative_to(REPO_ROOT) else lc.name,
+                    "fix_hint_zh": "",
+                    "resolved_path": str(lc.resolve()),
+                }
+        hf_snap = _find_hf_hub_snapshot("nvidia/Cosmos-Reason2-2B", proc_files)
+        if hf_snap is not None:
+            return {
+                "ok": True,
+                "label_zh": "Cosmos-Reason2-2B 离线处理器 (GR00T N1.7)",
+                "current_value": "HF 缓存就绪 (nvidia/Cosmos-Reason2-2B)",
+                "fix_hint_zh": "",
+                "resolved_path": str(hf_snap),
+            }
+        return {
+            "ok": False,
+            "label_zh": "Cosmos-Reason2-2B 离线处理器 (GR00T N1.7)",
+            "current_value": "未检测到 policies/base/cosmos-reason2-2b-processor 或 HF 缓存",
+            "fix_hint_zh": "请下载 nvidia/Cosmos-Reason2-2B 处理器文件至 policies/base/cosmos-reason2-2b-processor/ 或 HF 缓存。",
+            "resolved_path": None,
+        }
+
+    # Default: smolvla -> local SmolVLM2-500M backbone
+    smol_target = resolve_repo_path(raw_base) if raw_base else (POLICIES_DIR / "base" / "smolvlm2-500m")
+    if smol_target.is_dir():
+        disp = smol_target.relative_to(REPO_ROOT).as_posix() if smol_target.is_relative_to(REPO_ROOT) else smol_target.name
+        return {
+            "ok": True,
+            "label_zh": "SmolVLM2-500M 离线底座",
+            "current_value": disp,
+            "fix_hint_zh": "",
+            "resolved_path": str(smol_target),
+        }
+    return {
+        "ok": False,
+        "label_zh": "SmolVLM2-500M 离线底座",
+        "current_value": raw_base or "policies/base/smolvlm2-500m",
+        "fix_hint_zh": "未找到 SmolVLM2-500M 离线底座目录，请核对 config/config.yaml 中的 robot.base_vlm_path。",
+        "resolved_path": None,
+    }
+
+
 def list_manifest_policies() -> list[dict[str, Any]]:
     """Scan policies/MANIFEST.json and report local readiness of every isolated policy slot."""
     if not POLICIES_MANIFEST_PATH.is_file():
@@ -150,15 +253,34 @@ def list_manifest_policies() -> list[dict[str, Any]]:
         subdir = POLICIES_DIR / entry["local_subdir"]
         weights_file = subdir / entry.get("weights_file", "model.safetensors")
         ready = weights_file.is_file()
+        family = str(entry.get("family") or "smolvla").lower()
+        deps = entry.get("offline_base_deps") or []
+        first_dep = str(deps[0]) if deps else None
+        base_chk = check_policy_base_dependency(family, first_dep)
+        est_vram = float(entry.get("estimated_vram_gb", entry.get("vram_estimate_gb", 2.5)))
         results.append(
             {
                 **entry,
+                "estimated_vram_gb": est_vram,
+                "vram_estimate_gb": est_vram,
                 "local_dir": f"policies/{entry['local_subdir']}",
                 "weights_present": ready,
                 "weights_size_mib": round(weights_file.stat().st_size / (1024 * 1024), 1) if ready else 0.0,
+                "base_deps_ready": bool(base_chk["ok"]),
+                "base_deps_detail": str(base_chk["current_value"]),
             }
         )
     return results
+
+
+def get_manifest_policy(policy_id: str) -> dict[str, Any] | None:
+    target = (policy_id or "").strip()
+    if not target:
+        return None
+    for entry in list_manifest_policies():
+        if entry["id"] == target:
+            return entry
+    return None
 
 
 class StartupConfig(BaseModel):
@@ -967,3 +1089,47 @@ class SettingsStore:
             if os.path.exists(tmp):
                 os.unlink(tmp)
             raise
+
+
+def _default_base_vlm_path_for_entry(entry: dict[str, Any]) -> str:
+    family = str(entry.get("family") or "smolvla").lower()
+    deps = entry.get("offline_base_deps") or []
+    if deps:
+        return str(deps[0])
+    if family == "pi05":
+        return "google/paligemma-3b-pt-224"
+    if family == "groot":
+        return "policies/base/cosmos-reason2-2b-processor"
+    return "policies/base/smolvlm2-500m"
+
+
+def select_policy_in_config(
+    policy_id: str,
+    *,
+    store: SettingsStore | None = None,
+    n_action_steps: int | None = None,
+) -> tuple[AppRuntimeSettings, dict[str, Any]]:
+    """Resolve `policy_id` from `policies/MANIFEST.json` and persist `robot.*` cleanly to `config/config.yaml`."""
+    entry = get_manifest_policy(policy_id)
+    if entry is None:
+        available = [p["id"] for p in list_manifest_policies()]
+        raise ValueError(f"Unknown policy_id {policy_id!r}; expected one of {available}")
+
+    chunk_size = max(1, int(entry.get("chunk_size", 40 if entry["family"] == "groot" else 50)))
+    rec_steps = int(entry.get("recommended_n_action_steps", 30))
+    eff_steps = max(1, min(chunk_size, int(n_action_steps if n_action_steps is not None else rec_steps)))
+    robot_patch: dict[str, Any] = {
+        "policy_id": entry["id"],
+        "policy_family": entry["family"],
+        "checkpoint_path": f"policies/{entry['local_subdir']}",
+        "base_vlm_path": _default_base_vlm_path_for_entry(entry),
+        "n_action_steps": eff_steps,
+    }
+    target_store = store or SettingsStore()
+    updated = target_store.update({"robot": robot_patch})
+    # Ensure config.yaml is written even when store was initialized in an isolated temp dir without pre-existing yaml
+    with target_store._lock:
+        if not target_store._config_path.is_file():
+            target_store._write_config_yaml_atomic(updated)
+            target_store._config_error = None
+    return updated, entry

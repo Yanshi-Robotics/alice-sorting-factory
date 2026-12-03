@@ -18,6 +18,12 @@ import {
   detectClientVoiceHallucination,
   tagHydrationMessageIfExpired,
 } from '../core/voice/VoiceSessionClient'
+import {
+  computeJointBounds,
+  getPolicyColor,
+  getPolicyGateBadge,
+  sliceTrajectoryForHorizon,
+} from '../console/PolicyCompareView'
 import { SKU_META, type AppRuntimeSettings, type StationSnapshot } from '../types/factory'
 
 function makeConnectedSnapshot(): StationSnapshot {
@@ -267,6 +273,75 @@ describe('Proactive idle banter strict 5s silence gate (D2) & Voice Hallucinatio
     expect(p.brainLabel).toContain('VLM ReAct')
     expect(p.brainLabel).toContain('gpt-6.2-astra')
     expect(p.topPillLabel).toContain('VLM编排/视觉 gpt-6.2-astra')
+  })
+})
+
+describe('V2 3-Model Debug Direct Comparison tab & pure chart helpers', () => {
+  it('allows opening the compare tab without hardware connection (zero Startup Gate block)', () => {
+    expect(shouldShowStartupGate('compare', 'shall_not_pass', 'disconnected')).toBe(false)
+    expect(shouldShowStartupGate('compare', 'checking', 'disconnected')).toBe(false)
+    expect(shouldShowStartupGate('compare', 'pass', 'ready_holding')).toBe(false)
+  })
+
+  it('derives honest V2 gate badges, slices 15/40 horizons, and computes non-degenerate joint bounds', () => {
+    expect(
+      getPolicyGateBadge(
+        {
+          offline_v2_metrics: {
+            h15_arm5_mae_deg: 4.067,
+            t0_overall_mae_deg: 2.592,
+            pan_spread_deg: 17.002,
+            do_nothing_gate_passed: true,
+            language_gate_passed: true,
+            all_gates_passed: true,
+          },
+        },
+        true,
+      ),
+    ).toEqual({ tone: 'pass', text: 'ALL GATES PASS' })
+
+    expect(
+      getPolicyGateBadge(
+        {
+          offline_v2_metrics: {
+            h15_arm5_mae_deg: 3.705,
+            t0_overall_mae_deg: 2.309,
+            pan_spread_deg: 2.156,
+            do_nothing_gate_passed: true,
+            language_gate_passed: false,
+            all_gates_passed: false,
+          },
+        },
+        true,
+      ),
+    ).toEqual({ tone: 'warn', text: 'LANG FAIL (DN PASS)' })
+
+    expect(
+      getPolicyGateBadge(
+        {
+          offline_v2_metrics: {
+            h15_arm5_mae_deg: 5.561,
+            t0_overall_mae_deg: 4.379,
+            pan_spread_deg: 11.926,
+            do_nothing_gate_passed: false,
+            language_gate_passed: true,
+            all_gates_passed: false,
+          },
+        },
+        true,
+      ),
+    ).toEqual({ tone: 'warn', text: 'DN FAIL (LANG PASS)' })
+
+    const traj40 = Array.from({ length: 40 }, (_, i) => [i, 0, 0, 0, 0, 1])
+    const traj15 = traj40.slice(0, 15)
+    expect(sliceTrajectoryForHorizon({ h15_traj: traj15, h40_traj: traj40 }, 15)).toHaveLength(15)
+    expect(sliceTrajectoryForHorizon({ h15_traj: traj15, h40_traj: traj40 }, 40)).toHaveLength(40)
+
+    const b = computeJointBounds([[0, 5, 10]], -2)
+    expect(b.min).toBeLessThan(-2)
+    expect(b.max).toBeGreaterThan(10)
+    expect(getPolicyColor('smolvla')).not.toBe(getPolicyColor('pi05'))
+    expect(getPolicyColor('pi05')).not.toBe(getPolicyColor('groot'))
   })
 })
 

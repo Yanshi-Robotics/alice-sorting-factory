@@ -4,13 +4,20 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from factory_harness import DEFAULT_SKU_REGISTRY, SkuSlotId, parse_sort_requests_from_text
+from factory_harness import (
+    DEFAULT_SKU_REGISTRY,
+    PolicyCompareRequest,
+    PolicySelectRequest,
+    PolicySwitchRequest,
+    SkuSlotId,
+    parse_sort_requests_from_text,
+)
 from app.core.conversation_hub import UnifiedConversationHub
 from app.core.tool_executor import ToolExecutionContext, ToolExecutor
-from app.infra.settings import list_manifest_policies
+from app.infra.settings import SettingsStore, list_manifest_policies, select_policy_in_config
 from app.robotics.supervisor import VlaSupervisorManager
 
 router = APIRouter(tags=["vla", "sorting"])
@@ -62,6 +69,62 @@ async def get_vla_preflight(request: Request, deep: bool = True) -> dict[str, An
 @router.get("/api/vla/policies")
 async def get_vla_policies() -> dict[str, Any]:
     return {"ok": True, "policies": list_manifest_policies()}
+
+
+@router.post("/api/vla/select-policy")
+async def post_vla_select_policy(payload: PolicySelectRequest, request: Request) -> dict[str, Any]:
+    """Persist selected VLA policy from policies/MANIFEST.json into config/config.yaml (when disconnected)."""
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    store: SettingsStore = request.app.state.settings_store
+    if mgr.is_hardware_connected():
+        return {
+            "ok": False,
+            "mode": "rejected",
+            "worker_state": mgr.worker_state,
+            "error": "真机已连接，请使用 POST /api/vla/switch-policy 在 IDLE 持位状态热切换，或先断开连接后再修改默认策略。",
+            "snapshot": mgr.snapshot(),
+        }
+    try:
+        updated, entry = select_policy_in_config(
+            payload.policy_id,
+            store=store,
+            n_action_steps=payload.n_action_steps,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "mode": "config_updated",
+        "policy_id": updated.robot.policy_id,
+        "policy_family": updated.robot.policy_family,
+        "checkpoint_path": updated.robot.checkpoint_path,
+        "base_vlm_path": updated.robot.base_vlm_path,
+        "n_action_steps": updated.robot.n_action_steps,
+        "chunk_size": int(entry.get("chunk_size", 40 if entry["family"] == "groot" else 50)),
+        "worker_state": mgr.worker_state,
+        "snapshot": mgr.snapshot(),
+    }
+
+
+@router.post("/api/vla/switch-policy")
+async def post_vla_switch_policy(payload: PolicySwitchRequest, request: Request) -> dict[str, Any]:
+    """Select policy in config (if disconnected) or zero-drop hot-switch in IDLE (if connected)."""
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    return await mgr.switch_active_policy(payload.policy_id, n_action_steps=payload.n_action_steps)
+
+
+@router.get("/api/vla/compare/dev-samples")
+async def get_vla_compare_dev_samples(request: Request) -> dict[str, Any]:
+    """List locally cached V2 dev frames for zero-hardware Debug Compare mode."""
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    return await mgr.list_compare_dev_samples()
+
+
+@router.post("/api/vla/compare")
+async def post_vla_compare(payload: PolicyCompareRequest, request: Request) -> dict[str, Any]:
+    """Run sequential 16 GB VRAM-safe multi-policy comparison on live cameras or a V2 dev sample."""
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    return await mgr.run_policy_comparison(payload)
 
 
 @router.get("/api/vla/status")

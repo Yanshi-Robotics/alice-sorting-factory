@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from pydantic import BaseModel, ConfigDict, Field
+
 LanguageMode = Literal["zh-CN", "en-US", "auto"]
 EffectiveLanguage = Literal["zh-CN", "en-US"]
 LanguageDriftPolicy = Literal["soft", "hard"]
@@ -230,3 +232,148 @@ class CompiledPromptBundle:
     asr_language: str
     asr_prompt: str
     fingerprint: str
+
+
+# ---------------------------------------------------------------------------
+# Multi-Policy V2 Selection, Hot-Switching & Debug Direct Comparison Contracts
+# ---------------------------------------------------------------------------
+
+CompareSource = Literal["live_cameras", "v2_dev_sample", "inline"]
+
+
+class PolicySelectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy_id: str = Field(..., min_length=1)
+    n_action_steps: int | None = Field(default=None, ge=1, le=50)
+
+
+class PolicySwitchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy_id: str = Field(..., min_length=1)
+    n_action_steps: int | None = Field(default=None, ge=1, le=50)
+
+
+class PolicySwitchResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    ok: bool
+    mode: Literal["config_updated", "hot_switched", "rejected", "error"]
+    policy_id: str
+    policy_family: PolicyFamily
+    checkpoint_path: str = ""
+    n_action_steps: int = 30
+    chunk_size: int = 50
+    vram_used_gb: float = 0.0
+    load_time_s: float = 0.0
+    inference_precision: str = ""
+    torque_held: bool = False
+    worker_state: str = "disconnected"
+    error: str | None = None
+    snapshot: dict[str, Any] | None = None
+
+
+class PolicyCompareObservation(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    source: CompareSource = "inline"
+    task: str
+    state_deg: list[float] = Field(default_factory=list)
+    top_jpg_b64: str = ""
+    wrist_jpg_b64: str = ""
+    sample_idx: int | None = None
+    episode_index: int | None = None
+    progress: float | None = None
+    gt_chunk: list[list[float]] | None = None
+
+
+class PolicyCompareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy_ids: list[str] = Field(
+        default_factory=lambda: [
+            "smolvla-sort-en3-96ep-v2",
+            "pi05-sort-en3-96ep-v2",
+            "groot-sort-en3-96ep-v2",
+        ],
+        min_length=1,
+        max_length=6,
+    )
+    source: CompareSource = "live_cameras"
+    task: str = "Put the brown macadamia snack into the left box."
+    sample_idx: int = Field(default=0, ge=0)
+    include_language_probe: bool = True
+    seed: int = Field(default=42, ge=0)
+    mock_mode: bool = False
+    state_deg: list[float] | None = None
+    top_jpg_b64: str | None = None
+    wrist_jpg_b64: str | None = None
+
+
+class PolicyCompareLanguageProbeResult(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    window: str = "[16:40]"
+    head_window: str = "[0:15]"
+    tail_pan_by_prompt: dict[str, float] = Field(default_factory=dict)
+    head_pan_by_prompt: dict[str, float] = Field(default_factory=dict)
+    pan_spread_deg: float = 0.0
+    pan_monotonic_strict: bool = False
+    pan_physical_left_gt_mid_gt_right: bool = False
+    l1_lr_deg: float = 0.0
+    pairwise_pan_tail_deg: dict[str, float] = Field(default_factory=dict)
+    pairwise_l1_tail_deg: dict[str, float] = Field(default_factory=dict)
+    language_gate_passed: bool = False
+
+
+class PolicyCompareModelResult(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    policy_id: str
+    label: str = ""
+    policy_family: PolicyFamily
+    ok: bool
+    error: str | None = None
+    load_ms: float = 0.0
+    infer_ms: float = 0.0
+    peak_vram_gib: float = 0.0
+    chunk_horizon: int = 0
+    inference_precision: str = ""
+    t0: list[float] = Field(default_factory=list)
+    h15_traj: list[list[float]] = Field(default_factory=list)
+    h40_traj: list[list[float]] = Field(default_factory=list)
+    language_probe: PolicyCompareLanguageProbeResult | None = None
+    gt_metrics: dict[str, Any] | None = None
+    offline_v2_metrics: dict[str, Any] | None = None
+
+
+class PolicyComparePairwiseDelta(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model_a: str
+    model_b: str
+    t0_mae_deg: float
+    t0_arm5_mae_deg: float
+    t0_per_joint_abs_diff: list[float] = Field(default_factory=list)
+    h15_mae_deg: float
+    h15_arm5_mae_deg: float
+    h15_gripper_mae_pct: float = 0.0
+
+
+class PolicyCompareResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    ok: bool
+    compare_id: str
+    created_at_iso: str
+    source: CompareSource
+    task: str
+    seed: int = 42
+    sequential_16gb_mode: bool = True
+    mock_mode: bool = False
+    receipt_path: str | None = None
+    observation: PolicyCompareObservation
+    results: list[PolicyCompareModelResult] = Field(default_factory=list)
+    pairwise_deltas: list[PolicyComparePairwiseDelta] = Field(default_factory=list)
+    error: str | None = None

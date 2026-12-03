@@ -14,6 +14,13 @@ from factory_harness import (
     PHYSICAL_AND_VISION_TOOL_NAMES,
     VOICE_BRIDGE_TOOL_NAMES,
     LanguagePolicy,
+    PolicyCompareModelResult,
+    PolicyCompareObservation,
+    PolicyCompareRequest,
+    PolicyCompareResponse,
+    PolicySelectRequest,
+    PolicySwitchRequest,
+    PolicySwitchResponse,
     PromptCompiler,
     SessionCostGuard,
     StationInventorySnapshot,
@@ -171,3 +178,55 @@ def test_hallucination_drift_and_cost_guard() -> None:
     assert guard.add_cost(1.2)["warned"] is True
     assert guard.tripped is False
     assert guard.add_cost(1.4)["tripped"] is True
+
+
+def test_v2_multi_policy_and_compare_pydantic_contracts() -> None:
+    sel = PolicySelectRequest(policy_id="pi05-sort-en3-96ep-v2", n_action_steps=30)
+    assert sel.policy_id == "pi05-sort-en3-96ep-v2"
+
+    sw = PolicySwitchRequest(policy_id="groot-sort-en3-96ep-v2")
+    assert sw.n_action_steps is None
+
+    sw_resp = PolicySwitchResponse(
+        ok=True,
+        mode="hot_switched",
+        policy_id="groot-sort-en3-96ep-v2",
+        policy_family="groot",
+        chunk_size=40,
+        n_action_steps=30,
+        torque_held=True,
+        worker_state="ready_holding",
+    )
+    assert sw_resp.chunk_size == 40 and sw_resp.torque_held is True
+
+    req = PolicyCompareRequest()
+    assert req.policy_ids == [
+        "smolvla-sort-en3-96ep-v2",
+        "pi05-sort-en3-96ep-v2",
+        "groot-sort-en3-96ep-v2",
+    ]
+    assert req.include_language_probe is True
+
+    resp = PolicyCompareResponse(
+        ok=True,
+        compare_id="cmp-unit-01",
+        created_at_iso="2026-12-03T13:00:00+00:00",
+        source="inline",
+        task="Put the brown macadamia snack into the left box.",
+        observation=PolicyCompareObservation(
+            source="inline",
+            task="Put the brown macadamia snack into the left box.",
+            state_deg=[0.9, -103.5, 93.9, 74.1, 14.3, 1.0],
+        ),
+        results=[
+            PolicyCompareModelResult(
+                policy_id="groot-sort-en3-96ep-v2",
+                policy_family="groot",
+                ok=True,
+                chunk_horizon=40,
+                t0=[1.0, -90.0, 80.0, 60.0, 12.0, 2.0],
+            )
+        ],
+    )
+    assert resp.results[0].chunk_horizon == 40
+    assert resp.sequential_16gb_mode is True

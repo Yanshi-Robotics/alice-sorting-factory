@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import fcntl
@@ -10,6 +11,7 @@ import os
 import select
 import signal
 import stat
+import sys
 import termios
 import time
 import uuid
@@ -25,6 +27,8 @@ import numpy as np
 from factory_harness import (
     DEFAULT_SKU_REGISTRY,
     BinId,
+    PolicyCompareRequest,
+    PolicyCompareResponse,
     SkuSlotId,
     StationInventorySnapshot,
     VlaCapabilities,
@@ -38,10 +42,13 @@ from app.core.event_bus import EventBus
 from app.infra.settings import (
     REPO_ROOT,
     SettingsStore,
+    check_policy_base_dependency,
+    get_manifest_policy,
     list_manifest_policies,
     load_local_hardware_overlay,
     resolve_executable_path,
     resolve_repo_path,
+    select_policy_in_config,
 )
 from app.providers.vision.camera_hub import CameraHub, _query_v4l2_capture_capable
 
@@ -543,6 +550,8 @@ class VlaSupervisorManager:
         self._hello_future: asyncio.Future[dict[str, Any]] | None = None
         self._task_futures: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._retract_futures: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._switch_policy_futures: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._switching_policy: bool = False
         self._active_op_id: str | None = None
         self._lifecycle_lock = asyncio.Lock()
         self._ipc_write_lock = asyncio.Lock()
@@ -816,7 +825,11 @@ class VlaSupervisorManager:
 
         ckpt_dir = resolve_repo_path(settings.robot.checkpoint_path)
         weights_file = ckpt_dir / "model.safetensors"
-        base_vlm = resolve_repo_path(settings.robot.base_vlm_path)
+        policy_family = str(settings.robot.policy_family or "smolvla").lower()
+        family_display = {"smolvla": "SmolVLA", "pi05": "π₀.₅", "groot": "GR00T N1.7"}.get(
+            policy_family, policy_family.upper()
+        )
+        base_dep = check_policy_base_dependency(policy_family, settings.robot.base_vlm_path)
         calib_file = resolve_repo_path(settings.robot.calibration_dir) / f"{settings.robot.follower_id}.json"
         profile_file = resolve_repo_path(settings.robot.profile_path)
         calib_ok, calib_val, calib_hint = _validate_calibration_json(calib_file)
@@ -899,7 +912,7 @@ class VlaSupervisorManager:
         checks = {
             "vla_venv_ready": bool(vla_venv_ok and cuda_ok),
             "weights_ready": weights_file.is_file(),
-            "offline_base_vlm_ready": base_vlm.is_dir(),
+            "offline_base_vlm_ready": bool(base_dep["ok"]),
             "calibration_ready": calib_ok,
             "profile_ready": profile_ok,
             "serial_port_ready": serial_ok,
@@ -935,16 +948,16 @@ class VlaSupervisorManager:
                 or f"请运行 python3 scripts/setup_vla.py 修复 VLA 环境，或在 {cfg_file} 中核对 robot.vla_python_executable。",
             ),
             "weights_ready": (
-                f"SmolVLA 策略权重 ({settings.robot.policy_id})",
+                f"{family_display} 策略权重 ({settings.robot.policy_id})",
                 "robot.checkpoint_path",
                 settings.robot.checkpoint_path,
-                f"未找到 model.safetensors，请拉取权重或在 {cfg_file} 中核对 robot.checkpoint_path。",
+                f"未找到 {family_display} model.safetensors，请运行 python3 scripts/pull_policy.py --policy-id {settings.robot.policy_id} 或在 {cfg_file} 中核对 robot.checkpoint_path。",
             ),
             "offline_base_vlm_ready": (
-                PREFLIGHT_LABELS_ZH["offline_base_vlm_ready"],
+                str(base_dep["label_zh"]),
                 "robot.base_vlm_path",
-                settings.robot.base_vlm_path,
-                f"未找到离线底座目录，请在 {cfg_file} 中核对 robot.base_vlm_path。",
+                str(base_dep["current_value"]),
+                str(base_dep["fix_hint_zh"]) or f"请在 {cfg_file} 中核对 robot.base_vlm_path。",
             ),
             "calibration_ready": (
                 f"SO-101 从臂关节标定档 ({settings.robot.follower_id}.json)",
@@ -1138,8 +1151,6 @@ class VlaSupervisorManager:
                 "vla_runtime.worker",
                 "--checkpoint",
                 str(resolve_repo_path(settings.robot.checkpoint_path)),
-                "--base-vlm",
-                str(resolve_repo_path(settings.robot.base_vlm_path)),
                 "--profile",
                 str(resolve_repo_path(settings.robot.profile_path)),
                 "--device",
@@ -1150,9 +1161,20 @@ class VlaSupervisorManager:
                 str(relay_dir),
                 "--policy-id",
                 settings.robot.policy_id,
+                "--policy-family",
+                settings.robot.policy_family,
                 "--stop-on-rest" if settings.robot.stop_on_rest else "--no-stop-on-rest",
                 "--emit-warmup-stages",
             ]
+            resolved_base_dep = check_policy_base_dependency(
+                settings.robot.policy_family, settings.robot.base_vlm_path
+            ).get("resolved_path")
+            if resolved_base_dep:
+                cmd.extend(["--base-vlm", str(resolved_base_dep)])
+            elif settings.robot.base_vlm_path:
+                cand_base = resolve_repo_path(settings.robot.base_vlm_path)
+                if cand_base.is_dir():
+                    cmd.extend(["--base-vlm", str(cand_base)])
             if dry_sim_worker:
                 cmd.extend(["--sim-driver", "--fast-retract"])
                 if sim_duration_s is not None:
@@ -1211,7 +1233,7 @@ class VlaSupervisorManager:
                     }
                 exc_txt = str(exc).strip()
                 extra = f" ({stderr_tail[-240:]})" if (stderr_tail and stderr_tail[-80:] not in exc_txt) else ""
-                raw_err_msg = f"真机串口或 SmolVLA 接管失败：{exc_txt or '子进程异常退出'}{extra}"
+                raw_err_msg = f"真机串口或 {settings.robot.policy_family.upper()} 策略接管失败：{exc_txt or '子进程异常退出'}{extra}"
                 err_msg = str(sanitize_for_debug_trace(raw_err_msg))
                 await self._set_worker_state("fault", err_msg)
                 return {"ok": False, "error": err_msg, "worker_state": self.worker_state}
@@ -1350,6 +1372,11 @@ class VlaSupervisorManager:
                 if not fut.done():
                     fut.set_result({"ok": False, "reached_rest": False, "reason": f"disconnected:{reason}"})
             self._retract_futures.clear()
+            for fut in list(self._switch_policy_futures.values()):
+                if not fut.done():
+                    fut.set_result({"ok": False, "error": f"Worker disconnected: {reason}"})
+            self._switch_policy_futures.clear()
+            self._switching_policy = False
             self._active_op_id = None
             self.vla_capabilities = None
 
@@ -1431,7 +1458,7 @@ class VlaSupervisorManager:
                 await self._send_ipc("ping", ts=time.monotonic())
             except Exception:
                 break
-            if self.worker_state != "warming_up":
+            if self.worker_state != "warming_up" and not self._switching_policy:
                 if (time.monotonic() - self._last_pong_ts) > 8.0:
                     await self._set_worker_state("fault", "VLA 推理子进程心跳超时，已自动停机保护。")
                     await self.disconnect_vla_worker(reason="heartbeat_timeout")
@@ -1544,6 +1571,11 @@ class VlaSupervisorManager:
                 elif mtype == "task_result":
                     tid = str(msg.get("task_id") or "")
                     fut = self._task_futures.pop(tid, None)
+                    if fut and not fut.done():
+                        fut.set_result(msg)
+                elif mtype == "switch_policy_result":
+                    req_id = str(msg.get("request_id") or "")
+                    fut = self._switch_policy_futures.pop(req_id, None)
                     if fut and not fut.done():
                         fut.set_result(msg)
                 elif mtype == "estop_ack":
@@ -2028,3 +2060,511 @@ class VlaSupervisorManager:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         if self._run_recorder is not None:
             self._run_recorder.record_robot_rollout(record)
+
+    async def switch_active_policy(
+        self,
+        policy_id: str,
+        *,
+        n_action_steps: int | None = None,
+    ) -> dict[str, Any]:
+        """Select or zero-drop hot-switch the active VLA policy.
+
+        - Disconnected (`disconnected` / `fault`): updates & persists `config/config.yaml` cleanly.
+        - Connected & `IDLE` (`ready_holding` without E-Stop): sends `switch_policy` IPC to worker
+          while holding `Goal = Present` torque (NEVER calls `disconnect()`, zero arm drop!).
+        - Active motion or E-Stop (`running_sort` / `returning_rest` / `estop_latched` / `warming_up`):
+          cleanly rejects with structured status.
+        """
+        entry = get_manifest_policy(policy_id)
+        settings = self._settings_store.get()
+        if entry is None:
+            return {
+                "ok": False,
+                "mode": "error",
+                "policy_id": settings.robot.policy_id,
+                "policy_family": settings.robot.policy_family,
+                "worker_state": self.worker_state,
+                "error": f"未知策略 ID：{policy_id}（请核对 policies/MANIFEST.json）",
+                "snapshot": self.snapshot(),
+            }
+
+        is_live_proc = self._proc is not None and self._proc.returncode is None
+        if self.worker_state in ("disconnected", "fault") or not is_live_proc:
+            updated, chosen = select_policy_in_config(
+                policy_id,
+                store=self._settings_store,
+                n_action_steps=n_action_steps,
+            )
+            snap = self.snapshot()
+            await self.broadcast(
+                {
+                    "type": "policy_switched",
+                    "mode": "config_updated",
+                    "policy_id": updated.robot.policy_id,
+                    "policy_family": updated.robot.policy_family,
+                    "snapshot": snap,
+                }
+            )
+            return {
+                "ok": True,
+                "mode": "config_updated",
+                "policy_id": updated.robot.policy_id,
+                "policy_family": updated.robot.policy_family,
+                "checkpoint_path": updated.robot.checkpoint_path,
+                "n_action_steps": updated.robot.n_action_steps,
+                "chunk_size": int(chosen.get("chunk_size", 40 if chosen["family"] == "groot" else 50)),
+                "vram_used_gb": 0.0,
+                "load_time_s": 0.0,
+                "inference_precision": str(chosen.get("inference_precision") or ""),
+                "torque_held": False,
+                "worker_state": self.worker_state,
+                "snapshot": snap,
+            }
+
+        if self.estop_latched or self.worker_state != "ready_holding":
+            return {
+                "ok": False,
+                "mode": "rejected",
+                "policy_id": settings.robot.policy_id,
+                "policy_family": settings.robot.policy_family,
+                "checkpoint_path": settings.robot.checkpoint_path,
+                "n_action_steps": settings.robot.n_action_steps,
+                "torque_held": True,
+                "worker_state": self.worker_state,
+                "error": (
+                    f"仅允许在 IDLE 待命持位状态热切换策略（当前状态：{self.worker_state}，"
+                    f"estop={self.estop_latched}）；请先暂停或回 Rest 后再切换。"
+                ),
+                "snapshot": self.snapshot(),
+            }
+
+        if self._switching_policy:
+            return {
+                "ok": False,
+                "mode": "rejected",
+                "policy_id": settings.robot.policy_id,
+                "policy_family": settings.robot.policy_family,
+                "torque_held": True,
+                "worker_state": self.worker_state,
+                "error": "正在执行策略热切换，请等待当前加载完成。",
+                "snapshot": self.snapshot(),
+            }
+
+        # Guard against unloading live CUDA model when target weights are missing on disk
+        is_sim_worker = bool(self.vla_capabilities and self.vla_capabilities.device == "sim")
+        ckpt_abs = resolve_repo_path(f"policies/{entry['local_subdir']}")
+        if not is_sim_worker and not (ckpt_abs / "model.safetensors").is_file():
+            return {
+                "ok": False,
+                "mode": "error",
+                "policy_id": settings.robot.policy_id,
+                "policy_family": settings.robot.policy_family,
+                "torque_held": True,
+                "worker_state": self.worker_state,
+                "error": (
+                    f"目标策略 {policy_id} 本地权重尚未就绪（缺少 policies/{entry['local_subdir']}/model.safetensors），"
+                    f"已保持当前策略与持位力矩不变。"
+                ),
+                "snapshot": self.snapshot(),
+            }
+
+        chunk_size = int(entry.get("chunk_size", 40 if entry["family"] == "groot" else 50))
+        eff_steps = max(
+            1,
+            min(
+                chunk_size,
+                int(n_action_steps if n_action_steps is not None else entry.get("recommended_n_action_steps", 30)),
+            ),
+        )
+        base_dep = check_policy_base_dependency(
+            str(entry["family"]),
+            (entry.get("offline_base_deps") or [None])[0],
+        )
+        canonical_map = entry.get("canonical_tasks") or {}
+        allowed_tasks = [str(v) for v in canonical_map.values() if str(v).strip()]
+
+        req_id = f"sw-{uuid.uuid4().hex[:8]}"
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._switch_policy_futures[req_id] = fut
+        self._switching_policy = True
+        try:
+            await self._send_ipc(
+                "switch_policy",
+                request_id=req_id,
+                policy_id=entry["id"],
+                policy_family=entry["family"],
+                checkpoint_path=str(ckpt_abs),
+                base_vlm_path=str(base_dep.get("resolved_path") or ""),
+                n_action_steps=eff_steps,
+                allowed_tasks=allowed_tasks,
+            )
+            res = await asyncio.wait_for(fut, timeout=90.0)
+        except Exception as exc:
+            self._switch_policy_futures.pop(req_id, None)
+            return {
+                "ok": False,
+                "mode": "error",
+                "policy_id": settings.robot.policy_id,
+                "policy_family": settings.robot.policy_family,
+                "torque_held": True,
+                "worker_state": self.worker_state,
+                "error": f"热切换策略通信异常：{exc}",
+                "snapshot": self.snapshot(),
+            }
+        finally:
+            self._switching_policy = False
+            self._last_pong_ts = time.monotonic()
+
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "mode": "error",
+                "policy_id": str(res.get("policy_id") or settings.robot.policy_id),
+                "policy_family": res.get("policy_family") or settings.robot.policy_family,
+                "torque_held": bool(res.get("torque_held", True)),
+                "worker_state": self.worker_state,
+                "error": str(res.get("error") or "策略热切换失败（机械臂仍安全持位 IDLE）"),
+                "snapshot": self.snapshot(),
+            }
+
+        updated, _ = select_policy_in_config(
+            entry["id"],
+            store=self._settings_store,
+            n_action_steps=int(res.get("n_action_steps", eff_steps)),
+        )
+        if self.vla_capabilities is not None:
+            self.vla_capabilities = VlaCapabilities(
+                policy_id=updated.robot.policy_id,
+                policy_family=updated.robot.policy_family,
+                protocol_id=self.vla_capabilities.protocol_id,
+                allowed_tasks=tuple(res.get("allowed_tasks") or self.vla_capabilities.allowed_tasks),
+                device=str(res.get("device") or self.vla_capabilities.device),
+                vram_used_gb=float(res.get("vram_used_gb", 0.0)),
+                rest_pose_deg=self.vla_capabilities.rest_pose_deg,
+                frame_relay_roles=self.vla_capabilities.frame_relay_roles,
+            )
+        snap = self.snapshot()
+        await self.broadcast(
+            {
+                "type": "policy_switched",
+                "mode": "hot_switched",
+                "policy_id": updated.robot.policy_id,
+                "policy_family": updated.robot.policy_family,
+                "vram_used_gb": float(res.get("vram_used_gb", 0.0)),
+                "load_time_s": float(res.get("load_time_s", 0.0)),
+                "torque_held": True,
+                "snapshot": snap,
+            }
+        )
+        return {
+            "ok": True,
+            "mode": "hot_switched",
+            "policy_id": updated.robot.policy_id,
+            "policy_family": updated.robot.policy_family,
+            "checkpoint_path": updated.robot.checkpoint_path,
+            "n_action_steps": int(res.get("n_action_steps", updated.robot.n_action_steps)),
+            "chunk_size": int(res.get("chunk_size", chunk_size)),
+            "vram_used_gb": float(res.get("vram_used_gb", 0.0)),
+            "load_time_s": float(res.get("load_time_s", 0.0)),
+            "inference_precision": str(res.get("inference_precision") or entry.get("inference_precision") or ""),
+            "torque_held": bool(res.get("torque_held", True)),
+            "worker_state": self.worker_state,
+            "snapshot": snap,
+        }
+
+    def _resolve_compare_python(self, *, mock_mode: bool = False) -> Path:
+        settings = self._settings_store.get()
+        vla_py = resolve_executable_path(settings.robot.vla_python_executable)
+        if vla_py.is_file() and os.access(vla_py, os.X_OK):
+            return vla_py
+        if mock_mode:
+            return Path(sys.executable)
+        return vla_py
+
+    def _capture_live_jpg_b64(self, role: str) -> str | None:
+        # 1. Zero-EBUSY SharedFrameRelay when worker is active
+        if self._relay_dir is not None:
+            jpg_path = self._relay_dir / f"{role}.jpg"
+            if jpg_path.is_file():
+                try:
+                    raw = jpg_path.read_bytes()
+                    if raw:
+                        return base64.b64encode(raw).decode("ascii")
+                except OSError:
+                    pass
+        # 2. Fallback to CameraHub (either bypass provider or live V4L2 when disconnected)
+        frame = self._camera_hub.capture_frame_bgr(role)  # type: ignore[arg-type]
+        if frame is None:
+            return None
+        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        if not ok:
+            return None
+        return base64.b64encode(buf.tobytes()).decode("ascii")
+
+    async def list_compare_dev_samples(self) -> dict[str, Any]:
+        """List locally cached `yanshi-robotics/so101-snack-sorting-v2-dev` samples offline."""
+        py_exec = self._resolve_compare_python(mock_mode=True)
+        env = dict(os.environ)
+        vla_src = str(REPO_ROOT / "vla-runtime")
+        env["PYTHONPATH"] = vla_src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                str(py_exec),
+                "-m",
+                "vla_runtime.compare_bench",
+                "--list-dev-samples",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+            )
+            stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+            if proc.returncode == 0 and stdout_b:
+                parsed = json.loads(stdout_b.decode("utf-8", errors="ignore"))
+                if isinstance(parsed, dict):
+                    return parsed
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "available": False,
+            "dataset_repo": "yanshi-robotics/so101-snack-sorting-v2-dev",
+            "samples": [],
+        }
+
+    async def run_policy_comparison(self, req: PolicyCompareRequest) -> dict[str, Any]:
+        """Run sequential 1-at-a-time 3-model comparison via `vla_runtime.compare_bench` and save receipt."""
+        if not req.mock_mode and self.worker_state in ("running_sort", "returning_rest"):
+            return {
+                "ok": False,
+                "compare_id": f"cmp-rejected-{uuid.uuid4().hex[:6]}",
+                "created_at_iso": datetime.now(timezone.utc).isoformat(),
+                "source": req.source,
+                "task": req.task,
+                "seed": req.seed,
+                "sequential_16gb_mode": True,
+                "mock_mode": req.mock_mode,
+                "observation": {"source": req.source, "task": req.task, "state_deg": []},
+                "results": [],
+                "pairwise_deltas": [],
+                "error": "机械臂正在执行动作，请等待完成或暂停至 IDLE 后再运行多模型对比。",
+            }
+
+        settings = self._settings_store.get()
+        policy_specs: list[dict[str, Any]] = []
+        for pid in req.policy_ids:
+            entry = get_manifest_policy(pid)
+            if entry is None:
+                return {
+                    "ok": False,
+                    "compare_id": f"cmp-err-{uuid.uuid4().hex[:6]}",
+                    "created_at_iso": datetime.now(timezone.utc).isoformat(),
+                    "source": req.source,
+                    "task": req.task,
+                    "seed": req.seed,
+                    "sequential_16gb_mode": True,
+                    "mock_mode": req.mock_mode,
+                    "observation": {"source": req.source, "task": req.task, "state_deg": []},
+                    "results": [],
+                    "pairwise_deltas": [],
+                    "error": f"未知策略 ID：{pid}",
+                }
+            base_dep = check_policy_base_dependency(
+                str(entry["family"]),
+                (entry.get("offline_base_deps") or [None])[0],
+            )
+            policy_specs.append(
+                {
+                    "policy_id": entry["id"],
+                    "label": entry.get("label", entry["id"]),
+                    "family": entry["family"],
+                    "checkpoint_path": str(resolve_repo_path(f"policies/{entry['local_subdir']}")),
+                    "base_vlm_path": str(base_dep.get("resolved_path") or ""),
+                    "chunk_size": int(entry.get("chunk_size", 40 if entry["family"] == "groot" else 50)),
+                    "n_action_steps": int(entry.get("recommended_n_action_steps", 30)),
+                    "inference_precision": str(entry.get("inference_precision") or ""),
+                    "offline_v2_metrics": entry.get("offline_v2_metrics"),
+                }
+            )
+
+        joint_keys = (
+            "shoulder_pan.pos",
+            "shoulder_lift.pos",
+            "elbow_flex.pos",
+            "wrist_flex.pos",
+            "wrist_roll.pos",
+            "gripper.pos",
+        )
+        obs_payload: dict[str, Any] = {
+            "source": req.source,
+            "task": req.task,
+            "sample_idx": req.sample_idx if req.source == "v2_dev_sample" else None,
+        }
+
+        if req.source == "live_cameras":
+            pose_joints = self.get_arm_pose_status()["joints_deg"]
+            state_vec = (
+                [float(v) for v in req.state_deg]
+                if req.state_deg is not None
+                else [float(pose_joints.get(k, MEASURED_REST_JOINTS_DEG[k])) for k in joint_keys]
+            )
+            top_b64 = req.top_jpg_b64 or await asyncio.to_thread(self._capture_live_jpg_b64, "top")
+            wrist_b64 = req.wrist_jpg_b64 or await asyncio.to_thread(self._capture_live_jpg_b64, "wrist")
+            if not req.mock_mode and (not top_b64 or not wrist_b64):
+                return {
+                    "ok": False,
+                    "compare_id": f"cmp-nocam-{uuid.uuid4().hex[:6]}",
+                    "created_at_iso": datetime.now(timezone.utc).isoformat(),
+                    "source": req.source,
+                    "task": req.task,
+                    "seed": req.seed,
+                    "sequential_16gb_mode": True,
+                    "mock_mode": req.mock_mode,
+                    "observation": {"source": req.source, "task": req.task, "state_deg": state_vec},
+                    "results": [],
+                    "pairwise_deltas": [],
+                    "error": "未能采集到 TOP / WRIST 实时图像帧；请检查双摄连接或切换为「V2 Dev 样本帧」。",
+                }
+            obs_payload["state_deg"] = state_vec
+            obs_payload["top_jpg_b64"] = top_b64 or ""
+            obs_payload["wrist_jpg_b64"] = wrist_b64 or ""
+        elif req.source == "inline":
+            pose_joints = self.get_arm_pose_status()["joints_deg"]
+            obs_payload["state_deg"] = (
+                [float(v) for v in req.state_deg]
+                if req.state_deg is not None
+                else [float(pose_joints.get(k, MEASURED_REST_JOINTS_DEG[k])) for k in joint_keys]
+            )
+            obs_payload["top_jpg_b64"] = req.top_jpg_b64 or ""
+            obs_payload["wrist_jpg_b64"] = req.wrist_jpg_b64 or ""
+
+        bench_req = {
+            "policy_specs": policy_specs,
+            "observation": obs_payload,
+            "source": req.source,
+            "sample_idx": req.sample_idx,
+            "task": req.task,
+            "canonical_tasks": {
+                "left_guoren": "Put the brown macadamia snack into the left box.",
+                "middle_nangua": "Put the pumpkin seed crisp into the middle box.",
+                "right_mahua": "Put the yellow twist snack into the right box.",
+            },
+            "include_language_probe": req.include_language_probe,
+            "seed": req.seed,
+            "device": "cpu" if req.mock_mode else settings.robot.device,
+            "mock_mode": req.mock_mode,
+        }
+
+        py_exec = self._resolve_compare_python(mock_mode=req.mock_mode)
+        env = dict(os.environ)
+        vla_src = str(REPO_ROOT / "vla-runtime")
+        env["PYTHONPATH"] = vla_src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                str(py_exec),
+                "-m",
+                "vla_runtime.compare_bench",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+            )
+            stdout_b, stderr_b = await asyncio.wait_for(
+                proc.communicate(json.dumps(bench_req, ensure_ascii=False).encode("utf-8")),
+                timeout=300.0,
+            )
+        except Exception as exc:
+            return {
+                "ok": False,
+                "compare_id": f"cmp-subproc-{uuid.uuid4().hex[:6]}",
+                "created_at_iso": datetime.now(timezone.utc).isoformat(),
+                "source": req.source,
+                "task": req.task,
+                "seed": req.seed,
+                "sequential_16gb_mode": True,
+                "mock_mode": req.mock_mode,
+                "observation": {"source": req.source, "task": req.task, "state_deg": obs_payload.get("state_deg", [])},
+                "results": [],
+                "pairwise_deltas": [],
+                "error": f"多模型顺序对比子进程执行异常：{exc}",
+            }
+
+        raw_out = stdout_b.decode("utf-8", errors="ignore").strip()
+        if not raw_out:
+            err_tail = stderr_b.decode("utf-8", errors="ignore").strip()[-320:]
+            return {
+                "ok": False,
+                "compare_id": f"cmp-empty-{uuid.uuid4().hex[:6]}",
+                "created_at_iso": datetime.now(timezone.utc).isoformat(),
+                "source": req.source,
+                "task": req.task,
+                "seed": req.seed,
+                "sequential_16gb_mode": True,
+                "mock_mode": req.mock_mode,
+                "observation": {"source": req.source, "task": req.task, "state_deg": obs_payload.get("state_deg", [])},
+                "results": [],
+                "pairwise_deltas": [],
+                "error": str(sanitize_for_debug_trace(f"对比引擎无输出 (rc={proc.returncode})：{err_tail}")),
+            }
+
+        # Parse the last valid JSON line in case any library wrote stray text before redirect
+        parsed_raw: dict[str, Any] | None = None
+        for line in reversed(raw_out.splitlines()):
+            line_s = line.strip()
+            if line_s.startswith("{") and line_s.endswith("}"):
+                with contextlib.suppress(json.JSONDecodeError):
+                    parsed_raw = json.loads(line_s)
+                    break
+        if parsed_raw is None:
+            parsed_raw = json.loads(raw_out)
+
+        # Save comparison receipt cleanly under temp/runs/YYYY-MM-DD/compare-<ts>.json (or isolated test dir)
+        day = datetime.now().strftime("%Y-%m-%d")
+        ts_slug = datetime.now().strftime("%H%M%S")
+        runs_root = (
+            (self._rollout_log_dir.parent / "runs")
+            if self._rollout_log_dir is not None
+            else (REPO_ROOT / "temp" / "runs")
+        )
+        receipt_dir = runs_root / day
+        receipt_dir.mkdir(parents=True, exist_ok=True)
+        receipt_file = receipt_dir / f"compare-{ts_slug}-{uuid.uuid4().hex[:4]}.json"
+        try:
+            receipt_rel = receipt_file.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+        except ValueError:
+            receipt_rel = f"runs/{day}/{receipt_file.name}"
+        parsed_raw["receipt_path"] = receipt_rel
+
+        validated = PolicyCompareResponse.model_validate(parsed_raw)
+        dump_obj = validated.model_dump(mode="json")
+        receipt_file.write_text(json.dumps(dump_obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+        if self._debug_tracer is not None:
+            self._debug_tracer.record(
+                kind="vla_ipc",
+                title="VLA Compare · Sequential 3-Model Benchmark",
+                direction="Gateway ↔ vla_runtime.compare_bench",
+                status="ok" if validated.ok else "error",
+                summary=f"{len(validated.results)} models · source={validated.source} · receipt={receipt_rel}",
+                payload={
+                    "compare_id": validated.compare_id,
+                    "source": validated.source,
+                    "receipt_path": receipt_rel,
+                    "models": [
+                        {
+                            "policy_id": r.policy_id,
+                            "ok": r.ok,
+                            "infer_ms": r.infer_ms,
+                            "peak_vram_gib": r.peak_vram_gib,
+                            "chunk_horizon": r.chunk_horizon,
+                        }
+                        for r in validated.results
+                    ],
+                },
+            )
+        return dump_obj

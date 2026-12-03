@@ -5,6 +5,8 @@ import {
   type ArmPoseState,
   type CamerasListResponse,
   type ConfigCheckResponse,
+  type ManifestPolicyInfo,
+  type PolicySwitchResponse,
   type StationInventory,
   type StationSnapshot,
   type VlaPreflightCheckItem,
@@ -26,6 +28,12 @@ import {
 } from './estopGateState'
 import { HarnessFlowView } from './HarnessFlowView'
 import { InteractionTraceView, type DebugTraceEntry, type HarnessStepRecord } from './InteractionTraceView'
+import {
+  PolicyCompareView,
+  getPolicyColor,
+  getPolicyGateBadge,
+  getPolicyShortName,
+} from './PolicyCompareView'
 import '../styles/console.css'
 
 const REST_POSE_DEG: Record<string, number> = {
@@ -451,6 +459,8 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
   const [gateState, setGateState] = useState<GateVerdictState>('checking')
   const [configCheck, setConfigCheck] = useState<ConfigCheckResponse | null>(null)
   const [switchingModel, setSwitchingModel] = useState<boolean>(false)
+  const [switchingPolicyId, setSwitchingPolicyId] = useState<string | null>(null)
+  const [policySwitchError, setPolicySwitchError] = useState<string | null>(null)
   const [connectError, setConnectError] = useState<string | null>(null)
   const [disconnectNotice, setDisconnectNotice] = useState<string | null>(null)
   const [estopActionError, setEstopActionError] = useState<string | null>(null)
@@ -772,6 +782,14 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
             }
             pushLog('info', `[Worker] state -> ${msg.worker_state}${msg.worker_error ? ` (${msg.worker_error})` : ''}`)
             void refreshMeta()
+          } else if (msg.type === 'policy_switched') {
+            const line =
+              msg.mode === 'hot_switched'
+                ? `VLA 策略已零掉臂热切换至 ${msg.policy_id} (${msg.policy_family}) · 持位待命`
+                : `默认 VLA 策略已切换为 ${msg.policy_id} (${msg.policy_family})`
+            pushLog('ok', `[Policy] ${line}`)
+            pushChatEvent('ok', line)
+            void refreshMeta()
           } else if (msg.type === 'item_completed') {
             const line = `单步 VLA 抓放完成：${msg.item?.label_zh ?? ''}（${msg.item?.stop_reason ?? 'early_stop_rest'}）`
             pushLog('ok', `[VLA] ${line}`)
@@ -880,7 +898,8 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
           setSnapshot((prev) => ({ ...prev, ...data.snapshot }))
         }
         setStreamRev((v) => v + 1)
-        const msg = 'SO-101 真机驱动已接管且 SmolVLA 已载入 GPU 持位待命！现在可通过对话或 ⚡动作 启动 ReAct 闭环分拣。'
+        const activePol = data.snapshot?.policy_id ?? snapshot.policy_id
+        const msg = `SO-101 真机驱动已接管且 ${activePol} 已载入 GPU 持位待命！现在可通过对话或 ⚡动作 启动 ReAct 闭环分拣。`
         pushLog('ok', msg)
         pushChatEvent('ok', msg)
       }
@@ -1046,6 +1065,51 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
       }
     },
     [pushLog, refreshMeta, runStartupConfigCheck],
+  )
+
+  const selectOrSwitchVlaPolicy = useCallback(
+    async (policyId: string, opts?: { recheckGate?: boolean }) => {
+      setSwitchingPolicyId(policyId)
+      setPolicySwitchError(null)
+      try {
+        const r = await fetch('/api/vla/switch-policy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ policy_id: policyId }),
+        })
+        const data = (await r.json()) as PolicySwitchResponse
+        if (!r.ok || !data.ok) {
+          const err = String(data.error ?? `HTTP ${r.status}`)
+          setPolicySwitchError(err)
+          pushLog('err', `[VLA Policy] Switch failed: ${err}`)
+          pushChatEvent('err', `VLA 策略切换失败：${err}`)
+          return
+        }
+        if (data.snapshot) {
+          setSnapshot((prev) => ({ ...prev, ...data.snapshot }))
+        } else {
+          setSnapshot((prev) => ({
+            ...prev,
+            policy_id: data.policy_id,
+            policy_family: data.policy_family,
+          }))
+        }
+        const tag = data.mode === 'hot_switched' ? '零掉臂热切换成功 (IDLE)' : '已写入 config.yaml'
+        pushLog('ok', `[VLA Policy] ${data.policy_id} (${data.policy_family}) · ${tag}`)
+        if (opts?.recheckGate) {
+          await runStartupConfigCheck({ skipAutoEnter: true })
+        } else {
+          await refreshMeta()
+        }
+      } catch (err) {
+        const msg = `切换 VLA 策略异常：${String(err)}`
+        setPolicySwitchError(msg)
+        pushLog('err', msg)
+      } finally {
+        setSwitchingPolicyId(null)
+      }
+    },
+    [pushChatEvent, pushLog, refreshMeta, runStartupConfigCheck],
   )
 
   const disconnectWorker = async (
@@ -1559,6 +1623,14 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
   const activeModelKey = `${activeProvider}:${activeChatModel}`
   const activeEffort = (activeSummary?.reasoning_effort ?? 'low') as ReasoningEffort
   const configFileLabel = activeSummary?.config_file ?? health?.config_status?.config_file ?? 'config/config.yaml'
+  const manifestPolicies: ManifestPolicyInfo[] =
+    preflight?.policies?.length
+      ? preflight.policies
+      : configCheck?.preflight?.policies?.length
+        ? configCheck.preflight.policies
+        : []
+  const activePolicyId = snapshot.policy_id || preflight?.policy_id || activeSummary?.policy_id || 'smolvla-sort-en3-96ep-v2'
+  const canHotSwitchPolicy = !switchingPolicyId && (!isRealConnected || (snapshot.worker_state === 'ready_holding' && !snapshot.estop_latched))
 
   const preflightItems: VlaPreflightCheckItem[] = preflight?.checks_zh?.length
     ? preflight.checks_zh
@@ -1689,6 +1761,15 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
               onClick={() => setActiveTab('traces')}
             >
               {isEn ? `📜 Traces (${traces.length})` : `📜 交互与追踪 (${traces.length})`}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'compare'}
+              className={`eng-tab-btn ${activeTab === 'compare' ? 'active' : ''}`}
+              onClick={() => setActiveTab('compare')}
+            >
+              {isEn ? '⚖️ Compare' : '⚖️ 三模型对比'}
             </button>
           </nav>
         </div>
@@ -2042,6 +2123,43 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
                   {isEn ? '⏏ Disconnect' : '⏏ 断开并卸力'}
                 </button>
               )}
+            </div>
+
+            <div className="eng-vla-switch-bar" aria-label={isEn ? 'VLA Model Switcher' : 'VLA 策略热切换栏'}>
+              <span className="eng-direct-label">{isEn ? 'VLA Policy:' : 'VLA 策略:'}</span>
+              <div className="eng-vla-pill-row">
+                {manifestPolicies.map((pol) => {
+                  const isCurrent = pol.id === activePolicyId
+                  const gate = getPolicyGateBadge(pol, isEn)
+                  const isLoadingThis = switchingPolicyId === pol.id
+                  const vram = pol.estimated_vram_gb ?? pol.vram_estimate_gb
+                  return (
+                    <button
+                      key={pol.id}
+                      type="button"
+                      className={`eng-vla-pill ${isCurrent ? 'active' : ''} ${pol.weights_present ? 'ready' : 'missing'}`}
+                      style={isCurrent ? { borderColor: getPolicyColor(pol.family) } : undefined}
+                      disabled={isCurrent || !canHotSwitchPolicy || isWarming}
+                      onClick={() => void selectOrSwitchVlaPolicy(pol.id)}
+                      title={
+                        isRealConnected
+                          ? isEn
+                            ? `Zero-drop hot-switch in IDLE to ${pol.id} (${vram.toFixed(1)} GB · ${pol.inference_precision ?? ''})`
+                            : `在 IDLE 持位状态零掉臂热切换至 ${pol.id}（${vram.toFixed(1)} GB · ${pol.inference_precision ?? ''}）`
+                          : isEn
+                            ? `Select ${pol.id} in config.yaml`
+                            : `选中 ${pol.id} 并写入 config.yaml`
+                      }
+                    >
+                      <span className={`eng-vla-dot ${pol.weights_present ? 'ok' : 'miss'}`} />
+                      <strong>{isLoadingThis ? '⏳' : getPolicyShortName(pol)}</strong>
+                      <span className="eng-vla-meta">{vram.toFixed(1)}G</span>
+                      <span className={`eng-vla-gate ${gate.tone}`}>{gate.tone === 'pass' ? 'PASS' : 'GATE'}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              {policySwitchError && <span className="eng-vla-err">{policySwitchError}</span>}
             </div>
 
             <div className="eng-direct-bar" aria-label={isEn ? 'Zero-LLM direct hardware hot-switch buttons' : '直连硬件热切换调试按钮（零 LLM）'}>
@@ -2579,6 +2697,15 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
         />
       )}
 
+      {/* Tab 4: 16 GB Sequential 3-Model Direct Comparison View */}
+      {activeTab === 'compare' && (
+        <PolicyCompareView
+          policies={manifestPolicies}
+          isRealConnected={isRealConnected}
+          uiLang={uiLang}
+        />
+      )}
+
       {/* Minimalist Config-Driven Startup Gate (`PASS` vs `SHALL NOT PASS`) */}
       {showStartupGate && (
         <div className="eng-modal-backdrop eng-gate-backdrop" role="presentation">
@@ -2706,6 +2833,68 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
                       })}
                     </div>
                   </div>
+
+                  {/* VLA 3-Model Policy Switcher right on the Startup Gate */}
+                  {manifestPolicies.length > 0 && (
+                    <div className="eng-gate-model-switcher">
+                      <div className="eng-gate-list-hd">
+                        <span>
+                          {isEn
+                            ? `🦾 Select System-1 VLA Policy (SmolVLA V2 · π₀.₅ V2 · GR00T N1.7 V2 -> saved to ${configFileLabel}):`
+                            : `🦾 选择 System-1 VLA 分拣策略（SmolVLA V2 · π₀.₅ V2 · GR00T N1.7 V2，自动写入 ${configFileLabel}）：`}
+                        </span>
+                      </div>
+                      <div className="eng-gate-preset-grid">
+                        {manifestPolicies.map((pol) => {
+                          const isCurrent = pol.id === activePolicyId
+                          const gate = getPolicyGateBadge(pol, isEn)
+                          const vram = pol.estimated_vram_gb ?? pol.vram_estimate_gb
+                          const isBusyPol = switchingPolicyId === pol.id
+                          return (
+                            <button
+                              key={pol.id}
+                              type="button"
+                              className={`eng-gate-preset-card ${isCurrent ? 'current' : ''} ${
+                                isCurrent ? (pol.weights_present ? 'probe-ok' : 'probe-err') : ''
+                              }`}
+                              disabled={Boolean(switchingPolicyId) || isWarming}
+                              onClick={() => void selectOrSwitchVlaPolicy(pol.id, { recheckGate: true })}
+                            >
+                              <div className="eng-gate-card-top">
+                                <span className={`eng-vla-dot ${pol.weights_present ? 'ok' : 'miss'}`} />
+                                <strong>{getPolicyShortName(pol)}</strong>
+                                <span className="eng-vla-meta">{vram.toFixed(1)} GB</span>
+                                <span className={`eng-vla-gate ${gate.tone}`}>{gate.text}</span>
+                              </div>
+                              <div className="eng-gate-card-status">
+                                {isBusyPol ? (
+                                  <span>{isEn ? '⏳ Switching…' : '⏳ 切换并校验中…'}</span>
+                                ) : (
+                                  <span className={pol.weights_present ? 'ok-txt' : 'err-txt'}>
+                                    {pol.weights_present
+                                      ? isCurrent
+                                        ? isEn
+                                          ? '✓ Active · Weights Ready'
+                                          : '✓ 当前生效 · 权重就绪'
+                                        : isEn
+                                          ? 'Local Ready · Click to select'
+                                          : '本地已就绪 · 点击切换'
+                                      : isEn
+                                        ? 'Weights not pulled (pull_policy.py)'
+                                        : '权重未下载（需 pull_policy.py）'}
+                                    {pol.offline_v2_metrics
+                                      ? ` · H15 ${pol.offline_v2_metrics.h15_arm5_mae_deg}°`
+                                      : ''}
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          )
+                        })}
+                      </div>
+                      {policySwitchError && <div className="eng-vla-err">⚠ {policySwitchError}</div>}
+                    </div>
+                  )}
 
                   {isGateFailed ? (
                     <>
@@ -2891,6 +3080,9 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
                 </button>
                 <button type="button" className="eng-btn" onClick={() => setActiveTab('traces')}>
                   {isEn ? '📜 Traces' : '📜 追踪日志'}
+                </button>
+                <button type="button" className="eng-btn" onClick={() => setActiveTab('compare')}>
+                  {isEn ? '⚖️ Compare 3 Models' : '⚖️ 三模型对比'}
                 </button>
                 {onSwitchToGui && (
                   <button type="button" className="eng-btn" onClick={onSwitchToGui}>

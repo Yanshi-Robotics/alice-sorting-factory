@@ -583,3 +583,459 @@ def test_load_profile_protocol_supports_arbitrary_dynamic_canonical_tasks(tmp_pa
     assert len(tasks) == 4
     assert tasks[0] == "Put the silver M4 bolt into slot A."
     assert tasks[3] == "Put the coil spring into slot D."
+
+
+def test_resolve_camera_remap_and_family_safe_policy_loading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify resolve_camera_remap, pi05 selective BF16 (NEVER blanket .to(bf16)), groot BF16+SDPA, and predict_full_chunk on CPU."""
+    import torch
+    from vla_runtime import policy_loader as pl
+
+    # 1. resolve_camera_remap: native top/wrist, camera1/camera2, preprocessor dedup, explicit override
+    assert pl.resolve_camera_remap({"input_features": {"observation.images.top": {}, "observation.images.wrist": {}}}) == {}
+    assert pl.resolve_camera_remap({"input_features": {"observation.images.camera1": {}, "observation.images.camera2": {}}}) == {
+        "observation.images.top": "observation.images.camera1",
+        "observation.images.wrist": "observation.images.camera2",
+    }
+    assert (
+        pl.resolve_camera_remap(
+            {"input_features": {"observation.images.camera1": {}, "observation.images.camera2": {}}},
+            preproc_cfg={
+                "steps": [
+                    {
+                        "registry_name": "rename_observations_processor",
+                        "config": {"rename_map": {"observation.images.top": "observation.images.camera1"}},
+                    }
+                ]
+            },
+        )
+        == {}
+    )
+    assert pl.resolve_camera_remap({}, explicit_rename_map={"observation.images.top": "cam_a"}) == {
+        "observation.images.top": "cam_a"
+    }
+
+    # 2. Pure-CPU mocked CUDA loading tests for smolvla, pi05, and groot (ZERO real CUDA allocation)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    if hasattr(torch.cuda, "ipc_collect"):
+        monkeypatch.setattr(torch.cuda, "ipc_collect", lambda: None)
+
+    recorded_pre_overrides: list[dict] = []
+
+    def _fake_make_pre_post(*, policy_cfg, pretrained_path, preprocessor_overrides):
+        recorded_pre_overrides.append(dict(preprocessor_overrides))
+        return (lambda obs: obs), (lambda act: act)
+
+    import lerobot.policies.factory as lr_factory
+
+    monkeypatch.setattr(lr_factory, "make_pre_post_processors", _fake_make_pre_post)
+
+    # 2a. pi05 selective BF16 guard
+    pi05_ckpt = tmp_path / "pi05_ckpt"
+    pi05_ckpt.mkdir()
+    (pi05_ckpt / "config.json").write_text(
+        json.dumps(
+            {
+                "type": "pi05",
+                "input_features": {"observation.images.top": {}, "observation.images.wrist": {}},
+                "chunk_size": 50,
+                "n_action_steps": 30,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (pi05_ckpt / "model.safetensors").write_bytes(b"mock")
+    tok_dir = tmp_path / "paligemma-3b-pt-224"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+
+    class _FakePi05Cfg:
+        device = "cuda"
+        chunk_size = 50
+        n_action_steps = 30
+
+        @classmethod
+        def from_pretrained(cls, _path: str):
+            return cls()
+
+    class _FakePwe:
+        def __init__(self) -> None:
+            self.selected_dtypes: list[str] = []
+
+        def to_bfloat16_for_selected_params(self, dtype_name: str) -> None:
+            self.selected_dtypes.append(dtype_name)
+
+    class _FakePi05Policy:
+        def __init__(self, cfg) -> None:
+            self.config = cfg
+            self.to_calls: list[tuple] = []
+            self.model = type("_M", (), {"paligemma_with_expert": _FakePwe()})()
+
+        @classmethod
+        def from_pretrained(cls, _path: str, config=None):
+            return cls(config)
+
+        def to(self, *args, **kwargs):
+            self.to_calls.append((args, kwargs))
+            return self
+
+        def eval(self):
+            return self
+
+        def reset(self):
+            return None
+
+        def predict_action_chunk(self, _batch):
+            return torch.ones((1, 50, 6), dtype=torch.float32) * 3.5
+
+    monkeypatch.setattr(pl, "_get_policy_classes", lambda kind: (_FakePi05Cfg, _FakePi05Policy))
+    pi_bundle = pl.load_warm_policy(pi05_ckpt, paligemma_tokenizer_dir=tok_dir, device="cuda")
+    assert pi_bundle.policy_family == "pi05"
+    assert pi_bundle.inference_precision == "selective_bf16"
+    assert pi_bundle.policy.model.paligemma_with_expert.selected_dtypes == ["bfloat16"]
+    # MUST NEVER call blanket policy.to(torch.bfloat16)!
+    assert all(torch.bfloat16 not in args and kwargs.get("dtype") != torch.bfloat16 for args, kwargs in pi_bundle.policy.to_calls)
+    assert recorded_pre_overrides[-1]["tokenizer_processor"]["tokenizer_name"] == str(tok_dir.resolve())
+
+    # 2b. groot BF16 + SDPA + cosmos processor + local groot-n17-3b-config fallback
+    groot_ckpt = tmp_path / "groot_ckpt"
+    groot_ckpt.mkdir()
+    (groot_ckpt / "config.json").write_text(
+        json.dumps(
+            {
+                "type": "groot",
+                "input_features": {"observation.images.top": {}, "observation.images.wrist": {}},
+                "chunk_size": 40,
+                "n_action_steps": 30,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (groot_ckpt / "model.safetensors").write_bytes(b"mock")
+    cosmos_dir = tmp_path / "cosmos-reason2-2b-processor"
+    cosmos_dir.mkdir()
+    (cosmos_dir / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+    groot_cfg_dir = tmp_path / "groot-n17-3b-config"
+    groot_cfg_dir.mkdir()
+    (groot_cfg_dir / "config.json").write_text("{}", encoding="utf-8")
+
+    class _FakeGrootCfg:
+        device = "cuda"
+        chunk_size = 40
+        n_action_steps = 30
+        use_flash_attention = True
+        model_params_fp32 = True
+        use_bf16 = False
+        base_model_path = "nvidia/GR00T-N1.7-3B"
+
+        @classmethod
+        def from_pretrained(cls, _path: str):
+            return cls()
+
+    class _FakeGrootPolicy:
+        def __init__(self, cfg) -> None:
+            self.config = cfg
+
+        @classmethod
+        def from_pretrained(cls, _path: str, config=None):
+            return cls(config)
+
+        def to(self, *_args, **_kwargs):
+            return self
+
+        def eval(self):
+            return self
+
+        def reset(self):
+            return None
+
+        def predict_action_chunk(self, _batch):
+            return torch.full((1, 40, 6), 2.25, dtype=torch.float32)
+
+    monkeypatch.setattr(pl, "_get_policy_classes", lambda kind: (_FakeGrootCfg, _FakeGrootPolicy))
+    gr_bundle = pl.load_warm_policy(
+        groot_ckpt,
+        cosmos_processor_dir=cosmos_dir,
+        groot_base_config_dir=groot_cfg_dir,
+        device="cuda",
+    )
+    assert gr_bundle.policy_family == "groot"
+    assert gr_bundle.chunk_size == 40
+    assert gr_bundle.inference_precision == "bf16_sdpa"
+    assert gr_bundle.policy.config.use_flash_attention is False
+    assert gr_bundle.policy.config.model_params_fp32 is False
+    assert gr_bundle.policy.config.use_bf16 is True
+    assert gr_bundle.policy.config.base_model_path == str(groot_cfg_dir.resolve())
+    assert recorded_pre_overrides[-1]["groot_n1_7_vlm_encode_v1"]["model_name"] == str(cosmos_dir.resolve())
+
+    # 3. predict_full_chunk (CPU bundle) + unload_policy
+    gr_bundle.device = "cpu"
+    top_img = np.zeros((32, 32, 3), dtype=np.uint8)
+    wrist_img = np.zeros((32, 32, 3), dtype=np.uint8)
+    out = pl.predict_full_chunk(gr_bundle, [0.9, -103.5, 93.9, 74.1, 14.3, 1.0], top_img, wrist_img, "Put the brown macadamia snack into the left box.")
+    assert out["chunk"].shape == (40, 6)
+    assert out["chunk_horizon"] == 40
+    assert len(out["t0"]) == 6
+    assert abs(out["t0"][0] - 2.25) < 1e-4
+
+    pl.unload_policy(gr_bundle)
+    assert gr_bundle.policy is None and gr_bundle.preprocessor is None and gr_bundle.postprocessor is None
+
+
+def test_worker_switch_policy_idle_zero_drop_and_failure_safety(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify switch_policy works in IDLE with 0 arm drop, rejects in VLA_RUN/ESTOP_HOLD, and stays safe in IDLE on load failure."""
+    # Part A: Full subprocess IPC verification (--sim-driver)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "vla_runtime.worker",
+            "--checkpoint",
+            str(REPO_ROOT / "policies" / "smolvla" / "2026-11-30-smolvla-sort-en3-96ep-v2"),
+            "--profile",
+            str(PROFILE_PATH),
+            "--sim-driver",
+            "--sim-duration-s",
+            "1.0",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=str(REPO_ROOT / "vla-runtime"),
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+
+    def _send(obj: dict) -> None:
+        assert proc.stdin is not None
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+
+    def _read_until(pred, timeout_s: float = 6.0) -> list[dict]:
+        assert proc.stdout is not None
+        msgs: list[dict] = []
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            m = json.loads(line)
+            msgs.append(m)
+            if pred(msgs):
+                return msgs
+        raise AssertionError(f"Timed out; got {msgs[-5:]}")
+
+    try:
+        hello = json.loads(proc.stdout.readline())
+        assert hello["type"] == "hello"
+        assert hello["switch_policy_supported"] is True
+
+        # 1. IDLE hot-switch smolvla -> pi05 -> groot
+        _send({"type": "switch_policy", "request_id": "sw1", "policy_id": "pi05-sort-en3-96ep-v2", "policy_family": "pi05", "n_action_steps": 30})
+        m1 = _read_until(lambda ms: any(m["type"] == "switch_policy_result" and m["request_id"] == "sw1" for m in ms))
+        r1 = next(m for m in m1 if m["type"] == "switch_policy_result" and m["request_id"] == "sw1")
+        assert r1["ok"] is True and r1["policy_family"] == "pi05" and r1["torque_held"] is True and r1["cross_thread_violations"] == 0
+
+        _send({"type": "switch_policy", "request_id": "sw2", "policy_id": "groot-sort-en3-96ep-v2", "policy_family": "groot", "n_action_steps": 30})
+        m2 = _read_until(lambda ms: any(m["type"] == "switch_policy_result" and m["request_id"] == "sw2" for m in ms))
+        r2 = next(m for m in m2 if m["type"] == "switch_policy_result" and m["request_id"] == "sw2")
+        assert r2["ok"] is True and r2["policy_family"] == "groot" and r2["chunk_size"] == 40 and r2["torque_held"] is True
+
+        # 2. Reject switch during VLA_RUN
+        _send({"type": "run_task", "task_id": "t_busy", "task": "Put the yellow twist snack into the right box."})
+        time.sleep(0.15)
+        _send({"type": "switch_policy", "request_id": "sw_busy", "policy_id": "smolvla-sort-en3-96ep-v2", "policy_family": "smolvla"})
+        m3 = _read_until(lambda ms: any(m["type"] == "switch_policy_result" and m["request_id"] == "sw_busy" for m in ms))
+        r3 = next(m for m in m3 if m["type"] == "switch_policy_result" and m["request_id"] == "sw_busy")
+        assert r3["ok"] is False and "IDLE" in r3["error"]
+        _send({"type": "cancel_task"})
+        _read_until(lambda ms: any(m["type"] == "task_result" and m["task_id"] == "t_busy" for m in ms))
+
+        # 3. Reject switch during ESTOP_HOLD
+        _send({"type": "estop", "reason": "switch_test"})
+        _read_until(lambda ms: any(m["type"] == "estop_ack" for m in ms))
+        _send({"type": "switch_policy", "request_id": "sw_es", "policy_id": "smolvla-sort-en3-96ep-v2"})
+        m4 = _read_until(lambda ms: any(m["type"] == "switch_policy_result" and m["request_id"] == "sw_es" for m in ms))
+        r4 = next(m for m in m4 if m["type"] == "switch_policy_result" and m["request_id"] == "sw_es")
+        assert r4["ok"] is False and "E-Stop" in r4["error"]
+
+        _send({"type": "shutdown"})
+        assert proc.wait(timeout=5) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+    # Part B: Direct worker test verifying load failure stays safely in IDLE holding torque (0 disconnect!)
+    from vla_runtime import worker as worker_mod
+    from vla_runtime.policy_loader import LoadedPolicyBundle
+
+    emitted: list[dict] = []
+    monkeypatch.setattr(worker_mod, "_emit", lambda mtype, **kw: emitted.append({"type": mtype, **kw}))
+    drv = SimulatedSortDriver(initial_joints_deg=DEFAULT_REST_POSE_DEG)
+    drv.connect()
+    unloaded_bundles: list[object] = []
+    old_bundle = LoadedPolicyBundle(
+        policy_family="smolvla",
+        device="cpu",
+        policy=object(),
+        preprocessor=object(),
+        postprocessor=object(),
+        n_action_steps=30,
+        chunk_size=50,
+        vram_used_gb=0.0,
+        load_time_s=0.1,
+    )
+
+    def _failing_loader(*_args, **_kwargs):
+        raise FileNotFoundError("Missing model.safetensors")
+
+    w = worker_mod.WarmVlaWorker(
+        driver=drv,
+        policy_bundle=old_bundle,
+        relay=None,
+        policy_id="smolvla-sort-en3-96ep-v2",
+        sim_mode=False,
+        policy_loader_fn=_failing_loader,
+        policy_unloader_fn=lambda b: unloaded_bundles.append(b),
+    )
+    w._active_phase = "idle"
+    w._handle_ipc_message(
+        {
+            "type": "switch_policy",
+            "request_id": "sw_fail",
+            "policy_id": "pi05-sort-en3-96ep-v2",
+            "policy_family": "pi05",
+            "checkpoint_path": str(tmp_path / "nonexistent"),
+        }
+    )
+    assert w._switch_thread is not None
+    w._switch_thread.join(timeout=3.0)
+    res_fail = next(m for m in emitted if m["type"] == "switch_policy_result" and m["request_id"] == "sw_fail")
+    assert res_fail["ok"] is False
+    assert res_fail["torque_held"] is True
+    assert res_fail["actor_phase"] == "idle"
+    assert "FileNotFoundError" in res_fail["error"]
+    assert len(unloaded_bundles) == 1
+    assert drv.disconnect_count == 0
+    assert drv.torque_enabled is True
+    for fd in (w._sig_r_fd, w._sig_w_fd):
+        import os
+
+        os.close(fd)
+
+
+def test_compare_bench_sequential_16gb_mock_and_dev_samples(tmp_path: Path) -> None:
+    """Verify sequential 1-at-a-time VRAM invariant, mock 3-model comparison, language probe, and dev sample helpers."""
+    from vla_runtime.compare_bench import list_v2_dev_samples, load_v2_dev_sample, run_sequential_comparison
+    from vla_runtime.policy_loader import LoadedPolicyBundle
+
+    # 1. Pure-CPU mock_mode across all 3 V2 models
+    out = run_sequential_comparison(
+        {
+            "source": "inline",
+            "task": "Put the brown macadamia snack into the left box.",
+            "include_language_probe": True,
+            "seed": 42,
+            "mock_mode": True,
+        }
+    )
+    assert out["ok"] is True
+    assert out["sequential_16gb_mode"] is True
+    assert len(out["results"]) == 3
+    by_fam = {r["policy_family"]: r for r in out["results"]}
+    assert by_fam["smolvla"]["chunk_horizon"] == 50
+    assert by_fam["pi05"]["chunk_horizon"] == 50
+    assert by_fam["groot"]["chunk_horizon"] == 40
+    assert by_fam["smolvla"]["language_probe"]["pan_monotonic_strict"] is True
+    assert by_fam["smolvla"]["language_probe"]["language_gate_passed"] is True
+    assert len(out["pairwise_deltas"]) == 3
+
+    # 2. Enforce STRICT sequential invariant (never >1 loaded model simultaneously!)
+    active_loaded = {"count": 0, "max_seen": 0}
+
+    def _seq_loader(ckpt_path: Path, **_kwargs) -> LoadedPolicyBundle:
+        active_loaded["count"] += 1
+        active_loaded["max_seen"] = max(active_loaded["max_seen"], active_loaded["count"])
+        assert active_loaded["count"] == 1, "VIOLATION: >1 heavy policy loaded simultaneously!"
+        fam = "groot" if "groot" in str(ckpt_path) else ("pi05" if "pi05" in str(ckpt_path) else "smolvla")
+        h = 40 if fam == "groot" else 50
+        return LoadedPolicyBundle(
+            policy_family=fam,
+            device="cpu",
+            policy=object(),
+            preprocessor=object(),
+            postprocessor=object(),
+            n_action_steps=30,
+            chunk_size=h,
+            vram_used_gb=0.0,
+            load_time_s=0.01,
+        )
+
+    def _seq_unloader(_bundle) -> None:
+        active_loaded["count"] -= 1
+
+    def _seq_predict(bundle: LoadedPolicyBundle, state_deg, _top, _wrist, task, seed=42) -> dict:
+        offset = 8.0 if "left" in task else (-8.0 if "right" in task else 0.0)
+        ch = np.tile(np.asarray(state_deg, dtype=np.float32), (bundle.chunk_size, 1))
+        ch[:, 0] += offset
+        return {"chunk": ch, "t0": ch[0].tolist(), "infer_ms": 5.0, "chunk_horizon": bundle.chunk_size}
+
+    seq_out = run_sequential_comparison(
+        {
+            "source": "inline",
+            "task": "Put the brown macadamia snack into the left box.",
+            "include_language_probe": True,
+            "mock_mode": False,
+            "device": "cpu",
+        },
+        loader_fn=_seq_loader,
+        unloader_fn=_seq_unloader,
+        predict_fn=_seq_predict,
+    )
+    assert seq_out["ok"] is True
+    assert active_loaded["max_seen"] == 1
+    assert active_loaded["count"] == 0
+
+    # 3. Dev sample listing graceful fallback & synthetic fixture loading + GT metrics
+    assert list_v2_dev_samples(dev_dir=tmp_path / "does_not_exist") == []
+    dev_dir = tmp_path / "synthetic_v2_dev"
+    dev_dir.mkdir()
+    gt_chunk = [[0.9, -103.5, 93.9, 74.1, 14.3, 1.0] for _ in range(40)]
+    (dev_dir / "samples.json").write_text(
+        json.dumps(
+            [
+                {
+                    "episode_index": 0,
+                    "dataset_index": 120,
+                    "progress": 0.625,
+                    "task": "Put the brown macadamia snack into the left box.",
+                    "state_deg": [0.9, -103.5, 93.9, 74.1, 14.3, 1.0],
+                    "gt_chunk": gt_chunk,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    listed = list_v2_dev_samples(dev_dir=dev_dir)
+    assert len(listed) == 1 and listed[0]["episode_index"] == 0
+    sample = load_v2_dev_sample(0, dev_dir=dev_dir)
+    assert sample["top_rgb"].ndim == 3 and len(sample["gt_chunk"]) == 40
+
+    dev_cmp = run_sequential_comparison(
+        {"source": "v2_dev_sample", "sample_idx": 0, "dev_dir": str(dev_dir), "mock_mode": True}
+    )
+    assert dev_cmp["ok"] is True
+    assert dev_cmp["results"][0]["gt_metrics"]["h15_arm5_mae_deg"] >= 0.0
+
+    # 4. CLI invocation returns clean JSON on stdout
+    cli = subprocess.run(
+        [sys.executable, "-m", "vla_runtime.compare_bench", "--mock", "--policy-ids", "smolvla-sort-en3-96ep-v2", "groot-sort-en3-96ep-v2"],
+        cwd=str(REPO_ROOT / "vla-runtime"),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cli_json = json.loads(cli.stdout)
+    assert cli_json["ok"] is True and len(cli_json["results"]) == 2

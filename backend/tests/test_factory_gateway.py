@@ -2895,6 +2895,173 @@ def test_voice_hallucination_guard_and_expired_hydration_tagging() -> None:
     assert not plain.startswith("[HISTORICAL_EXPIRED_CONTEXT")
 
 
+def test_manifest_v2_three_models_sha256_and_groot_chunk_size_fix(client: TestClient) -> None:
+    """Verify MANIFEST.json exposes all 3 V2 models with exact SSOT SHA-256s, V2 metrics, and GR00T chunk_size=40."""
+    res = client.get("/api/vla/policies").json()
+    assert res["ok"] is True
+    by_id = {p["id"]: p for p in res["policies"]}
+    assert set(by_id.keys()) == {
+        "smolvla-sort-en3-96ep-v2",
+        "pi05-sort-en3-96ep-v2",
+        "groot-sort-en3-96ep-v2",
+    }
+
+    smol = by_id["smolvla-sort-en3-96ep-v2"]
+    pi05 = by_id["pi05-sort-en3-96ep-v2"]
+    groot = by_id["groot-sort-en3-96ep-v2"]
+
+    assert smol["hf_repo_id"] == "yanshi-robotics/so101-smolvla-snack-sorting-v2"
+    assert smol["revision"] == "v2.0.0-best-step-017500"
+    assert smol["weights_sha256"] == "3c541fe3d113ab79dcafa4c9fa326107f48428820ed7b7c83194ae523bde7f8e"
+    assert smol["chunk_size"] == 50 and smol["recommended_n_action_steps"] == 30
+    assert smol["estimated_vram_gb"] == 2.5 and smol["inference_precision"] == "fp32_expert"
+    assert smol["offline_v2_metrics"]["h15_arm5_mae_deg"] == 4.067
+    assert smol["offline_v2_metrics"]["all_gates_passed"] is True
+
+    assert pi05["hf_repo_id"] == "yanshi-robotics/so101-pi05-snack-sorting-v2"
+    assert pi05["revision"] == "v2.0.0-best-step-027000"
+    assert pi05["weights_sha256"] == "558ad29dfd1ed55de614e77f3006a463005833c4bc071b0c64241afe099c72bb"
+    assert pi05["chunk_size"] == 50 and pi05["recommended_n_action_steps"] == 30
+    assert pi05["estimated_vram_gb"] == 8.0 and pi05["inference_precision"] == "selective_bf16"
+    assert pi05["offline_v2_metrics"]["h15_arm5_mae_deg"] == 3.705
+    assert pi05["offline_v2_metrics"]["do_nothing_gate_passed"] is True
+    assert pi05["offline_v2_metrics"]["language_gate_passed"] is False
+    assert pi05["offline_v2_metrics"]["all_gates_passed"] is False
+
+    assert groot["hf_repo_id"] == "yanshi-robotics/so101-groot-snack-sorting-v2"
+    assert groot["revision"] == "v2.0.0-best-step-012500"
+    assert groot["weights_sha256"] == "71e452683ed2595f49065dcb96d4db5d7d5fd7541f9939d3153e9a103b8959de"
+    assert groot["chunk_size"] == 40 and groot["recommended_n_action_steps"] == 30
+    assert groot["estimated_vram_gb"] == 8.5 and groot["inference_precision"] == "bf16_sdpa"
+    assert groot["offline_v2_metrics"]["h15_arm5_mae_deg"] == 5.561
+    assert groot["offline_v2_metrics"]["language_gate_passed"] is True
+    assert groot["offline_v2_metrics"]["do_nothing_gate_passed"] is False
+    assert groot["offline_v2_metrics"]["all_gates_passed"] is False
+
+
+def test_select_policy_family_aware_preflight_and_idle_hot_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify select-policy persists to config.yaml, preflight is family-aware, and switch-policy hot-switches safely in IDLE."""
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+
+    with TestClient(app) as tc:
+        # 1. Disconnected select-policy persists pi05 cleanly to isolated config.yaml
+        sel_pi = tc.post("/api/vla/select-policy", json={"policy_id": "pi05-sort-en3-96ep-v2"}).json()
+        assert sel_pi["ok"] is True
+        assert sel_pi["mode"] == "config_updated"
+        assert sel_pi["policy_family"] == "pi05"
+        assert sel_pi["checkpoint_path"] == "policies/pi05/2026-11-30-pi05-sort-en3-96ep-v2"
+        assert sel_pi["n_action_steps"] == 30
+        cfg_yaml = (tmp_path / "config.yaml").read_text(encoding="utf-8")
+        assert 'policy_id: "pi05-sort-en3-96ep-v2"' in cfg_yaml
+        assert 'policy_family: "pi05"' in cfg_yaml
+
+        # 2. Family-aware preflight checks PaliGemma for pi05 (NOT hardcoded SmolVLA!)
+        pf_pi = tc.get("/api/vla/preflight?deep=false").json()
+        assert pf_pi["policy_family"] == "pi05"
+        pi_labels = {item["key"]: item["label_zh"] for item in pf_pi["checks_zh"]}
+        assert "π₀.₅" in pi_labels["weights_ready"]
+        assert "PaliGemma" in pi_labels["offline_base_vlm_ready"]
+
+        # 3. Switch to groot while disconnected -> family-aware preflight checks Cosmos-Reason2-2B
+        sw_gr = tc.post("/api/vla/switch-policy", json={"policy_id": "groot-sort-en3-96ep-v2"}).json()
+        assert sw_gr["ok"] is True and sw_gr["mode"] == "config_updated" and sw_gr["chunk_size"] == 40
+        pf_gr = tc.get("/api/vla/preflight?deep=false").json()
+        gr_labels = {item["key"]: item["label_zh"] for item in pf_gr["checks_zh"]}
+        assert "GR00T N1.7" in gr_labels["weights_ready"]
+        assert "Cosmos-Reason2-2B" in gr_labels["offline_base_vlm_ready"]
+
+        # 4. Switch back to smolvla and connect dry-sim worker -> hot-switch in IDLE (zero disconnect!)
+        tc.post("/api/vla/select-policy", json={"policy_id": "smolvla-sort-en3-96ep-v2"})
+        conn = tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.4}).json()
+        assert conn["ok"] is True and conn["worker_state"] == "ready_holding"
+
+        # select-policy while connected rejects cleanly directing to switch-policy
+        rej_sel = tc.post("/api/vla/select-policy", json={"policy_id": "pi05-sort-en3-96ep-v2"}).json()
+        assert rej_sel["ok"] is False and rej_sel["mode"] == "rejected"
+
+        # switch-policy while connected & IDLE hot-switches over IPC!
+        hot = tc.post("/api/vla/switch-policy", json={"policy_id": "pi05-sort-en3-96ep-v2"}).json()
+        assert hot["ok"] is True
+        assert hot["mode"] == "hot_switched"
+        assert hot["policy_id"] == "pi05-sort-en3-96ep-v2"
+        assert hot["policy_family"] == "pi05"
+        assert hot["torque_held"] is True
+        assert hot["worker_state"] == "ready_holding"
+
+        # switch-policy rejected when E-Stop latched
+        tc.post("/api/estop", json={"reason": "test_switch_reject"})
+        rej_es = tc.post("/api/vla/switch-policy", json={"policy_id": "groot-sort-en3-96ep-v2"}).json()
+        assert rej_es["ok"] is False and rej_es["mode"] == "rejected"
+        tc.post("/api/estop/reset")
+
+        tc.post("/api/vla/disconnect", json={"reason": "cleanup"})
+
+
+def test_debug_compare_api_and_receipt_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify /api/vla/compare and /api/vla/compare/dev-samples work in CPU mock mode with isolated receipts."""
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    repo_runs_dir = Path(__file__).resolve().parents[2] / "temp" / "runs"
+    before_repo_compares = set(repo_runs_dir.rglob("compare-*.json")) if repo_runs_dir.is_dir() else set()
+
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    with TestClient(app) as tc:
+        ds_res = tc.get("/api/vla/compare/dev-samples").json()
+        assert ds_res["ok"] is True
+        assert isinstance(ds_res["samples"], list)
+
+        # Register synthetic live camera bypass frames to test live_cameras source cleanly
+        hub = tc.app.state.camera_hub
+        img = np.full((120, 160, 3), 80, dtype=np.uint8)
+        hub.register_bypass_provider("top", lambda: img.copy(), already_oriented=True)
+        hub.register_bypass_provider("wrist", lambda: img.copy(), already_oriented=True)
+        try:
+            cmp_res = tc.post(
+                "/api/vla/compare",
+                json={
+                    "policy_ids": [
+                        "smolvla-sort-en3-96ep-v2",
+                        "pi05-sort-en3-96ep-v2",
+                        "groot-sort-en3-96ep-v2",
+                    ],
+                    "source": "live_cameras",
+                    "task": "Put the brown macadamia snack into the left box.",
+                    "include_language_probe": True,
+                    "seed": 42,
+                    "mock_mode": True,
+                },
+            ).json()
+        finally:
+            hub.unregister_bypass_provider("top")
+            hub.unregister_bypass_provider("wrist")
+
+        assert cmp_res["ok"] is True
+        assert cmp_res["sequential_16gb_mode"] is True
+        assert len(cmp_res["results"]) == 3
+        assert len(cmp_res["pairwise_deltas"]) == 3
+        assert cmp_res["observation"]["top_jpg_b64"]
+        assert cmp_res["observation"]["wrist_jpg_b64"]
+        assert cmp_res["receipt_path"]
+        assert "/home/" not in str(cmp_res["receipt_path"])
+
+        by_fam = {r["policy_family"]: r for r in cmp_res["results"]}
+        assert by_fam["smolvla"]["chunk_horizon"] == 50
+        assert by_fam["pi05"]["chunk_horizon"] == 50
+        assert by_fam["groot"]["chunk_horizon"] == 40
+        assert by_fam["smolvla"]["language_probe"]["pan_monotonic_strict"] is True
+
+    # Verify receipt stayed inside isolated tmp_path/runs/, never polluting repo temp/runs/
+    saved_receipts = list((tmp_path / "runs").rglob("compare-*.json"))
+    assert len(saved_receipts) == 1
+    after_repo_compares = set(repo_runs_dir.rglob("compare-*.json")) if repo_runs_dir.is_dir() else set()
+    assert after_repo_compares == before_repo_compares
+
+
+
 
 
 
