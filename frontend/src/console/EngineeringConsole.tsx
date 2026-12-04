@@ -56,7 +56,7 @@ const JOINT_ORDER: Array<{ key: string; label: string }> = [
 
 const FALLBACK_PREFLIGHT_LABELS_ZH: Record<string, string> = {
   vla_venv_ready: 'VLA 独立环境 (torch + lerobot)',
-  weights_ready: 'SmolVLA 策略权重',
+  weights_ready: 'VLA 策略权重',
   offline_base_vlm_ready: 'SmolVLM2-500M 离线底座',
   calibration_ready: 'SO-101 从臂关节标定档',
   profile_ready: '工位配置与 Rest 安全包络',
@@ -442,10 +442,10 @@ function formatProviderLabel(meta?: ChatTurnMeta): string {
 }
 
 export interface EngineeringConsoleProps {
-  onSwitchToGui?: () => void
+  onSwitchTo3dFactory?: () => void
 }
 
-export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = {}) {
+export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsoleProps = {}) {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme)
   const [uiLang, setUiLang] = useState<UiLang>(readInitialUiLang)
   const [langSyncRev, setLangSyncRev] = useState<number>(0)
@@ -1662,8 +1662,8 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
       return warmupStage
         ? `⏳ [${warmupStage.step}/${warmupStage.total}] ${warmupStage.label}`
         : isEn
-          ? '⏳ Connecting SO-101 & loading SmolVLA…'
-          : '⏳ 正在接管串口并加载 SmolVLA…'
+          ? '⏳ Connecting SO-101 & loading VLA policy…'
+          : '⏳ 正在接管串口并加载 VLA 策略…'
     }
     if (snapshot.worker_state === 'returning_rest') {
       return isEn ? '↩ System 0 Returning to Rest' : '↩ System 0 零掉臂回位中'
@@ -1679,8 +1679,8 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
         : `✅ 真机在线 · ${activeProvider}:${activeChatModel}`
     }
     return isEn
-      ? `🦾 Standby · ${configFileLabel} (${pfTotal ? `${pfPassed}/${pfTotal}` : '…'})`
-      : `🦾 待连接 · ${configFileLabel} (${pfTotal ? `${pfPassed}/${pfTotal}` : '…'})`
+      ? `🦾 Standby (${pfTotal ? `${pfPassed}/${pfTotal}` : '…'})`
+      : `🦾 待连接 (${pfTotal ? `${pfPassed}/${pfTotal}` : '…'})`
   })()
 
   const composerPlaceholder = snapshot.estop_latched
@@ -1701,7 +1701,7 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
       ? [
           {
             key: 'runtime_connect_fault',
-            label_zh: 'SO-101 串口 / 双摄 / SmolVLA 接管异常',
+            label_zh: 'SO-101 串口 / 双摄 / VLA 策略接管异常',
             config_field: 'robot.follower_port / cameras.top / cameras.wrist',
             current_value: runtimeConnectErr,
             fix_hint_zh: `请确认无其他程序占用串口或摄像头，核对 ${configFileLabel} 后点下方「重新检查 config.yaml」。`,
@@ -1730,8 +1730,8 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
             }
           >
             <span className="eng-brand-dot" />
-            <span>Alice Sorting Factory Harness</span>
-            <span className="eng-version-chip">v1.4.1</span>
+            <span>Alice Sorting Factory</span>
+            <span className="eng-version-chip">{isEn ? 'Naive Mode · v1.4.1' : '朴素模式 · v1.4.1'}</span>
           </button>
 
           <nav className="eng-tabs" role="tablist" aria-label={isEn ? 'Console navigation' : '调试台主导航'}>
@@ -1882,22 +1882,22 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
           >
             {theme === 'light' ? (isEn ? '☾ Dark' : '☾ 深色') : isEn ? '☀ Light' : '☀ 浅色'}
           </button>
-          {onSwitchToGui ? (
+          {onSwitchTo3dFactory ? (
             <button
               type="button"
               className="eng-btn eng-link-btn"
-              onClick={onSwitchToGui}
-              title={isEn ? 'Return to 3D Cyber Factory GUI (keeps live connection & session)' : '返回 3D 赛博分拣工厂界面（保持真机连接与会话）'}
+              onClick={onSwitchTo3dFactory}
+              title={isEn ? 'Switch to 3D Factory Mode (keeps live connection & session)' : '切换至 3D 工厂模式（保持真机连接与会话）'}
             >
-              {isEn ? '🏭 3D GUI ↩' : '🏭 返回 3D 界面'}
+              {isEn ? '🏭 3D Factory Mode ↩' : '🏭 3D 工厂模式 ↩'}
             </button>
           ) : (
             <a
-              href="?mode=gui"
+              href="?mode=3d-factory"
               className="eng-btn eng-link-btn"
-              title={isEn ? 'Open 3D Cyber Factory GUI' : '切换至 3D 赛博分拣工厂 GUI 界面'}
+              title={isEn ? 'Open 3D Factory Mode' : '切换至 3D 工厂模式 (3D Factory Mode)'}
             >
-              {isEn ? '🏭 3D GUI ↩' : '🏭 返回 3D 界面'}
+              {isEn ? '🏭 3D Factory Mode ↩' : '🏭 3D 工厂模式 ↩'}
             </a>
           )}
         </div>
@@ -1913,7 +1913,7 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
                 <span>{isEn ? 'TOP · Overhead' : 'TOP · 俯视'}</span>
                 <span
                   className="eng-vis-badge ai"
-                  title={isEn ? 'Overhead camera visible to VLM & SmolVLA' : '机器人俯视镜头：供 VLM 扫描盘点与 SmolVLA 闭环使用'}
+                  title={isEn ? 'Overhead camera visible to VLM & active VLA policy' : '机器人俯视镜头：供 VLM 扫描盘点与当前 VLA 策略闭环使用'}
                 >
                   {isEn ? '🤖 AI Visible · View 1' : '🤖 AI 可见 · 视角 1'}
                 </span>
@@ -1954,8 +1954,8 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
                   className="eng-vis-badge ai"
                   title={
                     isEn
-                      ? 'Wrist camera (rot180 upright) visible to VLM & SmolVLA'
-                      : '机器人腕部镜头（已 rot180 正立）：供 VLM 辅助确认与 SmolVLA 闭环使用'
+                      ? 'Wrist camera (rot180 upright) visible to VLM & active VLA policy'
+                      : '机器人腕部镜头（已 rot180 正立）：供 VLM 辅助确认与当前 VLA 策略闭环使用'
                   }
                 >
                   {isEn ? '🤖 AI Visible · View 2' : '🤖 AI 可见 · 视角 2'}
@@ -3013,8 +3013,8 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
                               ? warmupStage
                                 ? `[${warmupStage.step}/${warmupStage.total}] ${warmupStage.label}`
                                 : isEn
-                                  ? 'Connecting SO-101 serial bus & loading SmolVLA weights…'
-                                  : '正在接管 SO-101 串口并加载 SmolVLA 模型…'
+                                  ? 'Connecting SO-101 serial bus & loading active VLA weights…'
+                                  : '正在接管 SO-101 串口并加载当前 VLA 模型…'
                               : isEn
                                 ? 'Confirm workspace is clear and enter Cockpit'
                                 : '确认台面安全后进入主控台'}
@@ -3084,9 +3084,9 @@ export function EngineeringConsole({ onSwitchToGui }: EngineeringConsoleProps = 
                 <button type="button" className="eng-btn" onClick={() => setActiveTab('compare')}>
                   {isEn ? '⚖️ Compare 3 Models' : '⚖️ 三模型对比'}
                 </button>
-                {onSwitchToGui && (
-                  <button type="button" className="eng-btn" onClick={onSwitchToGui}>
-                    {isEn ? '🏭 Back to 3D GUI' : '🏭 返回 3D 界面'}
+                {onSwitchTo3dFactory && (
+                  <button type="button" className="eng-btn" onClick={onSwitchTo3dFactory}>
+                    {isEn ? '🏭 3D Factory Mode' : '🏭 3D 工厂模式'}
                   </button>
                 )}
               </div>

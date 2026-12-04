@@ -2,7 +2,7 @@
 
 [English](../../configuration.md) · [简体中文](configuration.md) · [← 返回首页](README.md)
 
-本文档提供完整的 `config/config.yaml` 配置说明、Linux 持久化硬件路径绑定、API 密钥隔离、VLA 权重缓存，以及 3D 赛博车间 GUI 与 2D Debug 控制台操作说明。
+本文档提供完整的 `config/config.yaml` 配置说明、Linux 持久化硬件路径绑定、API 密钥隔离、三模型 VLA 权重管理与同帧对比，以及 **3D 工厂模式（`3d-factory`，默认）** 与 **朴素模式（`naive`）** 操作说明。
 
 ---
 
@@ -39,7 +39,7 @@ startup:
 
 ai:
   provider: "openai"                # 纯文字对话与 ReAct 规划：openai | deepseek | gemini | ollama
-  model: "gpt-6.2-sol"              # 支持在闸门、设置中心与 Debug 控制台实时热切
+  model: "gpt-6.2-sol"              # 支持在闸门、设置中心与朴素模式实时热切
   reasoning_effort: "low"           # none (gpt-5.4) | low | medium | high
 
 vlm:
@@ -98,40 +98,72 @@ recording:
 
 ---
 
-## 4. VLA 权重与离线视觉底座
+## 4. VLA 权重、三模型热切与同帧直出对比（双模式平权）
 
-策略权重不入 Git，统一通过 [`policies/MANIFEST.json`](../../../policies/MANIFEST.json) 管理与 SHA-256 校验：
+第一季 V2 全部三款策略模型（**SmolVLA V2**、**π₀.₅ V2**、**GR00T N1.7 V2**）均在 [`policies/MANIFEST.json`](../../../policies/MANIFEST.json) 完成 SHA-256 登记与按架构隔离的离线底座预检。二进制权重不入 Git：
 
 ```bash
-# 方式 A：从 Hugging Face 拉取默认 SmolVLA 权重并校验 SHA-256
-make pull-policy
+# 方式 A：从 Hugging Face 拉取并校验 SHA-256
+make pull-policy                                                   # 默认 SmolVLA V2（~2.5 GB 显存）
+python3 scripts/pull_policy.py --policy-id pi05-sort-en3-96ep-v2   # π₀.₅ V2（~8.0 GB 显存，selective_bf16）
+python3 scripts/pull_policy.py --policy-id groot-sort-en3-96ep-v2  # GR00T N1.7 V2（~8.5 GB 显存，bf16_sdpa，chunk=40）
 
 # 方式 B：从本机已有权重目录导入
-python3 scripts/pull_policy.py --from-local /path/to/your/smolvla-checkpoint
+python3 scripts/pull_policy.py --policy-id pi05-sort-en3-96ep-v2 --from-local /path/to/your/checkpoint
 
 # 仅校验本机权重完整性（不联网下载）
-python3 scripts/pull_policy.py --verify-only
+python3 scripts/pull_policy.py --policy-id smolvla-sort-en3-96ep-v2 --verify-only
 ```
 
-建议将离线视觉底座（`HuggingFaceTB/SmolVLM2-500M-Video-Instruct`）预置在 `policies/base/smolvlm2-500m/`，以实现 100% 离线零等待热加载。
+### 按家族区分的离线视觉底座 / 分词器依赖
+- **SmolVLA**：`policies/base/smolvlm2-500m/`（`HuggingFaceTB/SmolVLM2-500M-Video-Instruct`）
+- **π₀.₅**：标准 Hugging Face 缓存中的 `google/paligemma-3b-pt-224` 分词器（或 `policies/base/paligemma-3b-pt-224/`）
+- **GR00T N1.7**：`policies/base/cosmos-reason2-2b-processor/`（或 HF 缓存 `nvidia/Cosmos-Reason2-2B`），纯离线时可选配 `policies/base/groot-n17-3b-config/`。
+
+### 三模型选型与零掉力矩热切（3D 工厂模式 & 朴素模式通用）
+- **未连机预选**：可在 **3D 赛博闸门第 4 块**、**设置中心 → 硬件与 VLA**、**朴素模式驾驶舱** 或 `POST /api/vla/select-policy` 切换，网关将原子写回 `config/config.yaml` 中的 `robot.{policy_id,policy_family,checkpoint_path,base_vlm_path,n_action_steps}`。
+- **已连机 `IDLE` 持位热切**：可在 **3D 工厂模式**（顶栏 VLA 胶囊 → 对比弹窗、`🎛 车间直控` 抽屉、`⚙ 设置 → 硬件`）或 **朴素模式**（驾驶舱 VLA 切换条）直接发起 `POST /api/vla/switch-policy`。底层在保持 `Goal = Present` 连续持位的同时卸载旧模型、加载新模型（`0 ms` 掉力矩、绝不调用 `robot.disconnect()`）；在 `VLA_RUN`、`GO_REST` 或 `ESTOP_HOLD` 期间自动拒绝切换以保安全。
+
+### 同帧三模型直出对比（16 GB RTX 5070 Ti 按序显存安全）
+在 **3D 工厂模式**（闸门第 4 块 **`⚖️ 三模型对比测试`**、顶栏 VLA 胶囊、车间直控抽屉或设置中心）与 **朴素模式**（**`⚖️ 三模型对比`** 页，零真机硬件亦可用）均可直接对比 **SmolVLA V2**、**π₀.₅ V2** 与 **GR00T N1.7 V2** 在同一冻结 `TOP + WRIST` 双摄帧与 6 关节态下的完整动作块与反事实语言响应（输入支持 **实时双摄** 或本地 **24-Episode V2 Dev 样本**）：
+- **16 GB 显存共存护栏**：每次严格仅加载 **1 个模型**，跑完 `0..15` / `0..40` 动作块与可选三指令 `L / M / R` 反事实 `shoulder_pan` 探针后立即执行 `unload_policy()`（`gc.collect()` + `torch.cuda.empty_cache()`），并将结果落盘至 `temp/runs/YYYY-MM-DD/compare-*.json`。若已连机工位当前驻留大显存模型（`π₀.₅ ~8.0 GB` 或 `GR00T ~8.5 GB`），后端会自动拦截非 Mock CUDA 对比以防 16 GB OOM，提示先热切至 `SmolVLA (~2.5 GB)` 或断连后再跑。
+- **独立 CUDA CLI（RTX 5070 Ti / 16 GB 显存）**：
+
+```bash
+# 基于本地 V2 Dev 样本按序运行三模型真实 CUDA 对比
+ALICE_V2_DEV_DATASET_DIR=/path/to/so101-snack-sorting-v2-dev \
+vla-runtime/.venv/bin/python -m vla_runtime.compare_bench \
+  --sample-idx 0 \
+  --device cuda \
+  --output-json temp/runs/compare_cli_cuda.json
+
+# 纯 CPU 演练模式（零 GPU 占用、无需权重）
+vla-runtime/.venv/bin/python -m vla_runtime.compare_bench --mock
+```
 
 ---
 
-## 5. 3D 赛博车间与 2D 调试台操作说明
+## 5. 3D 工厂模式（`3d-factory`）与朴素模式（`naive`）操作说明
+
+### 启动参数选择
+- **默认启动（`3d-factory`）**：`make run` / `make start` / `python3 scripts/launch.py`（或显式指定 `make run-3d-factory` / `python3 scripts/launch.py 3d-factory` / `python3 scripts/launch.py --mode 3d-factory`）默认直接进入 **3D 工厂模式**。
+- **朴素模式（`naive`）**：`make run-naive` / `make start-naive` / `python3 scripts/launch.py naive` / `python3 scripts/launch.py --mode naive` 直接进入零 WebGL **朴素模式**（通过 `React.lazy` 严格零加载 Three.js / R3F / VRM 资源）。
 
 ### 3D 赛博入口闸门（`http://127.0.0.1:8178`）
 1. 选择交互模式：**实时语音 + 文字** 或 **纯文字**（纯文字无需麦克风授权与本地语音模型下载）。
 2. 选择 **语音与对话模型**（`OpenAI Realtime`、`Gemini 3.8 Live`、`DeepSeek + 本地声纹` 或 `Ollama 全离线`）。
 3. 独立选择 **TOP + WRIST 视觉理解模型（`vlm:`）**。
-4. 核对 `POST /api/config/check` 双通道就绪清单全部显示 **PASS** 后，点击解锁装甲闸门并连接 SO-101。
+4. 选择 **System-1 VLA 策略模型**（`SmolVLA V2` / `π₀.₅ V2` / `GR00T N1.7 V2`），或直接点击 **`⚖️ 三模型对比测试`** 离线评测。
+5. 核对 `POST /api/config/check` 双通道就绪清单全部显示 **PASS** 后，点击解锁装甲闸门并连接 SO-101。
 
 ### 3D 分拣车间
 - **左侧三屏安防监控台**：同框实时显示 `TOP`（俯视）、`WRIST`（腕部）与 `MAIN`（主视角）三路流（`/ws/cameras?roles=top,wrist,main&fps=12`）。点击屏幕或顶栏 **📺 三屏特写** 可切入 `monitor_inspector` 特写视角并通过顶部悬浮条退出。
+- **顶栏 VLA 策略胶囊与对比弹窗**：实时展示当前激活的 System-1 模型（`🦾 SmolVLA / π₀.₅ / GR00T · ⚖️ 对比`），点击即可在 3D 工厂模式内原地打开三模型切换与同帧对比弹窗。
 - **语音、SSE 文字与安全控制**：支持全双工语音与按住说话（`PTT`）、带取消按钮与工具进度指示的 SSE 流式文字输入、纯净展示模式（`H` 键）、60 秒离席自动退回闸门外节能守卫（机械臂作业时自动静默不打扰），以及 `<1 ms` 语音/`Esc` 持位急停。
-- **车间直控抽屉（`🎛 车间直控`）**：提供零 LLM 单品直抓、显式双摄盘点、暂停持位、回 Rest 与显式断开卸力。
-- **设置中心（`⚙ 设置`）**：采用显式 `取消` / `保存设置` 草稿事务与未保存提示，集成独立语音与 VLM 切换、逐音色试听（`POST /api/voice/test`）、Kokoro 语速/音量滑块、实时麦克风电平条、后端权威 6 槽激活链路与 GPU 显存遥测，以及用户摄像头选择器。
+- **车间直控抽屉（`🎛 车间直控`）**：提供零 LLM 单品直抓、已连机 `IDLE` 三模型热切与对比入口、显式双摄盘点、暂停持位、回 Rest 与显式断开卸力。
+- **设置中心（`⚙ 设置`）**：采用显式 `取消` / `保存设置` 草稿事务与未保存提示，集成独立语音与 VLM 切换、已连机 `IDLE` VLA 实时热切、逐音色试听（`POST /api/voice/test`）、Kokoro 语速/音量滑块、实时麦克风电平条、后端权威 6 槽激活链路与 GPU 显存遥测，以及用户摄像头选择器。
 
-### 原地切换「🔧 维修」↔ 2D Debug 控制台
-- 在 3D 入口或 3D 车间点击左下角低调的 **`🔧 维修`** 按钮，即可原地无缝切入 2D 工程 Debug 控制台（**不断开 SO-101、不掉力矩**）。
-- 两侧共享同一 `station-01` 会话历史（含 WebRTC 语音转录与 SSE 文字轮次）、`DebugTraceLedger`（**`📜 交互与追踪`**）与 3 张交互式架构图（**`🗺 Harness 架构`**）。
-- 如需无 WebGL 启动纯 2D 调试台，可直接运行 `make run-debug`（或访问 `http://127.0.0.1:8178/?mode=debug`）。
+### 原地双向切换（`🧰 朴素模式` ↔ `🏭 3D 工厂模式`）
+- 在 3D 入口或 3D 车间点击左下角低调的 **`🧰 朴素模式`** 按钮，即可原地无缝切入 **朴素模式**（**不断开 SO-101、不掉力矩**）；在朴素模式顶栏点击 **`🏭 3D 工厂模式`** 可随时切回。
+- 两侧共享同一 `station-01` 会话历史（含 WebRTC 语音转录与 SSE 文字轮次）、当前 VLA 策略选型、`DebugTraceLedger`（**`📜 交互与追踪`**）、**`⚖️ 三模型对比`** 与 3 张交互式架构图（**`🗺 Harness 架构`**）。
+- 也可通过 URL 参数直接覆盖初始模式（`http://127.0.0.1:8178/?mode=naive` 或 `?mode=3d-factory`）。

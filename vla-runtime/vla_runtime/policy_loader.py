@@ -97,6 +97,77 @@ def _is_cosmos_processor_dir(path: Path | None) -> bool:
     )
 
 
+def _has_groot_base_weights(path: Path | None) -> bool:
+    if path is None or not path.is_dir():
+        return False
+    return (path / "model.safetensors").is_file() or any(path.glob("model-*-of-*.safetensors"))
+
+
+@contextlib.contextmanager
+def _groot_config_only_init(groot_cfg_dir: Path):
+    """Build GR00TN17 architecture from config.json only when loading a full fine-tuned safetensors checkpoint.
+
+    LeRobot's `GrootPolicy.from_pretrained(ckpt)` instantiates `GrootPolicy(cfg)` ->
+    `GR00TN17.from_pretrained(cfg.base_model_path)` BEFORE immediately overwriting all 1,030 tensors
+    from `ckpt/model.safetensors`. When `groot-n17-3b-config/` holds config JSONs without the 6 GB
+    base weight shards (100% offline deployment), instantiating `GR00TN17(n17_cfg, load_backbone_weights=False)`
+    avoids both the missing base shard FileNotFoundError and wasted base-weight I/O.
+    """
+    from lerobot.policies.groot.groot_n1_7 import GR00TN17, GR00TN17Config
+
+    orig_from_pretrained = GR00TN17.from_pretrained
+
+    @classmethod  # type: ignore[misc]
+    def _from_config_only(cls, pretrained_model_name_or_path: str, **kwargs: Any):
+        tune_visual = kwargs.pop("tune_visual", True)
+        tune_llm = kwargs.pop("tune_llm", False)
+        tune_projector = kwargs.pop("tune_projector", True)
+        tune_diffusion_model = kwargs.pop("tune_diffusion_model", True)
+        tune_vlln = kwargs.pop("tune_vlln", True)
+        transformers_loading_kwargs = kwargs.pop("transformers_loading_kwargs", None) or {
+            "trust_remote_code": True
+        }
+        kwargs.pop("load_backbone_weights", None)
+
+        n17_cfg = GR00TN17Config.from_pretrained(str(groot_cfg_dir))
+        for key in (
+            "tune_top_llm_layers",
+            "use_flash_attention",
+            "num_inference_timesteps",
+            "rtc_ramp_rate",
+        ):
+            if key in kwargs and kwargs[key] is not None and hasattr(n17_cfg, key):
+                setattr(n17_cfg, key, kwargs[key])
+        n17_cfg.tune_visual = bool(tune_visual)
+        n17_cfg.tune_llm = bool(tune_llm)
+        n17_cfg.tune_projector = bool(tune_projector)
+        n17_cfg.tune_diffusion_model = bool(tune_diffusion_model)
+        n17_cfg.tune_vlln = bool(tune_vlln)
+
+        model = cls(
+            n17_cfg,
+            transformers_loading_kwargs=transformers_loading_kwargs,
+            load_backbone_weights=False,
+        )
+        model.backbone.set_trainable_parameters(
+            tune_visual=tune_visual,
+            tune_llm=tune_llm,
+            tune_top_llm_layers=model.config.tune_top_llm_layers,
+        )
+        model.action_head.set_trainable_parameters(
+            tune_projector=tune_projector,
+            tune_diffusion_model=tune_diffusion_model,
+            tune_vlln=tune_vlln,
+        )
+        return model
+
+    GR00TN17.from_pretrained = _from_config_only  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        GR00TN17.from_pretrained = orig_from_pretrained  # type: ignore[assignment]
+
+
 def _candidate_base_roots(checkpoint_dir: Path, base_vlm_dir: Path | None) -> list[Path]:
     roots: list[Path] = []
     if base_vlm_dir is not None:
@@ -202,6 +273,7 @@ def load_warm_policy(
 
     pre_overrides: dict[str, Any] = {"device_processor": {"device": eff_device}}
     inference_precision = "fp32_expert"
+    groot_cfg_dir: Path | None = None
 
     if kind == "smolvla":
         smol_dir = _discover_local_base_subdir(ckpt, base_vlm_dir, "smolvlm2-500m")
@@ -260,15 +332,45 @@ def load_warm_policy(
     if n_action_steps is not None:
         cfg.n_action_steps = max(1, min(int(cfg.chunk_size), int(n_action_steps)))
 
-    policy = PolicyCls.from_pretrained(str(ckpt), config=cfg)
-    policy.to(eff_device)
+    # CRITICAL 16 GB desktop GPU OOM guard: fine-tuned pi05 (13.0 GiB) & groot (11.7 GiB)
+    # checkpoints store FP32 safetensors. Passing `cfg.device="cuda"` directly into
+    # `from_pretrained()` loads all FP32 tensors straight onto CUDA before BF16 conversion,
+    # spiking past 11+ GiB and causing OOM when desktop/WebGL2 shares the 16 GB GPU.
+    # Stage load on CPU, apply family-safe BF16 conversion in RAM, then move once to CUDA.
+    stage_on_cpu = eff_device == "cuda" and kind in ("pi05", "groot")
+    if stage_on_cpu:
+        cfg.device = "cpu"
+
+    use_groot_config_only = (
+        kind == "groot"
+        and (ckpt / "model.safetensors").is_file()
+        and groot_cfg_dir is not None
+        and (groot_cfg_dir / "config.json").is_file()
+        and not _has_groot_base_weights(groot_cfg_dir)
+    )
+    init_ctx = (
+        _groot_config_only_init(groot_cfg_dir)
+        if use_groot_config_only and groot_cfg_dir is not None
+        else contextlib.nullcontext()
+    )
+    with init_ctx:
+        policy = PolicyCls.from_pretrained(str(ckpt), config=cfg)
+
+    if stage_on_cpu:
+        cfg.device = eff_device
 
     # Selective BF16 ONLY for pi0.5 on CUDA — NEVER blanket `policy.to(torch.bfloat16)`!
     if kind == "pi05" and eff_device == "cuda":
         pwe = getattr(getattr(policy, "model", None), "paligemma_with_expert", None)
         if pwe is not None and hasattr(pwe, "to_bfloat16_for_selected_params"):
             pwe.to_bfloat16_for_selected_params("bfloat16")
+    elif kind == "groot" and eff_device == "cuda":
+        # Match GR00T-N1.7-3B's native BF16 inference precision (~6.0 GiB VRAM instead of 11.7 GiB FP32)
+        groot_core = getattr(policy, "_groot_model", None)
+        if groot_core is not None:
+            groot_core.to(dtype=torch.bfloat16)
 
+    policy.to(eff_device)
     policy.eval()
 
     preprocessor, postprocessor = make_pre_post_processors(

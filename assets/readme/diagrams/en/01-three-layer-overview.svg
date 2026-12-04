@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="438" viewBox="0 0 1120 438" role="img" aria-labelledby="svg-title svg-desc">
   <title id="svg-title">Alice Sorting Factory v1.4.1 — Three-Layer Embodied Architecture Overview</title>
-  <desc id="svg-desc">Three-layer embodied architecture pairing 3D GUI/2D Debug and decoupled Voice+VLM System 2 with native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.</desc>
+  <desc id="svg-desc">Three-layer embodied architecture pairing 3D Factory Mode / Naive Mode and decoupled Voice+VLM System 2 with 3-model native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -104,13 +104,13 @@
 
     <g>
   <rect x="24" y="48" width="200" height="190" rx="11" class="card-entry"/>
-  <rect x="35" y="57" width="122" height="19" rx="9.5" class="badge-entry"/>
-  <text x="96.0" y="70" text-anchor="middle" class="mono badge-txt">3D GUI / 2D DEBUG</text>
-  <text x="36" y="94" class="card-title">Gate, Workshop &amp; Shell</text>
-  <text x="36" y="113.0" class="mono card-sub">· Cyber Gate + Workshop + VRM</text>
-  <text x="36" y="131.0" class="mono card-sub">· 4-tier voice &amp; SSE text chat</text>
-  <text x="36" y="149.0" class="mono card-sub">· Zero-LLM direct pick / rest</text>
-  <text x="36" y="167.0" class="mono card-sub">· Hold-position E-Stop (Esc)</text>
+  <rect x="35" y="57" width="132" height="19" rx="9.5" class="badge-entry"/>
+  <text x="101.0" y="70" text-anchor="middle" class="mono badge-txt">3D FACTORY / NAIVE</text>
+  <text x="36" y="94" class="card-title">3D Factory &amp; Naive Mode</text>
+  <text x="36" y="113.0" class="mono card-sub">· 3D Gate/Workshop + Alice VRM</text>
+  <text x="36" y="131.0" class="mono card-sub">· Zero-WebGL Naive Mode + Compare</text>
+  <text x="36" y="149.0" class="mono card-sub">· 4-tier voice &amp; SSE text chat</text>
+  <text x="36" y="167.0" class="mono card-sub">· Zero-LLM direct / E-Stop (Esc)</text>
   </g>
 
     <g>
@@ -128,10 +128,10 @@
   <rect x="596" y="48" width="232" height="190" rx="11" class="card-s1"/>
   <rect x="607" y="57" width="124" height="19" rx="9.5" class="badge-s1"/>
   <text x="669.0" y="70" text-anchor="middle" class="mono badge-txt">SYSTEM 1 · 30 Hz</text>
-  <text x="608" y="94" class="card-title">Native SmolVLA Cerebellum</text>
-  <text x="608" y="113.0" class="mono card-sub">· LeRobot 0.6.1 zero-clip pass</text>
-  <text x="608" y="131.0" class="mono card-sub">· Full PD pinch + HW torque reg</text>
-  <text x="608" y="149.0" class="mono card-sub">· 20s cap + opt. stop_on_rest</text>
+  <text x="608" y="94" class="card-title">3-Model VLA Cerebellum</text>
+  <text x="608" y="113.0" class="mono card-sub">· SmolVLA / π₀.₅ / GR00T N1.7</text>
+  <text x="608" y="131.0" class="mono card-sub">· LeRobot 0.6.1 zero-clip pass</text>
+  <text x="608" y="149.0" class="mono card-sub">· 0ms IDLE hot-switch &amp; Compare</text>
   <text x="608" y="167.0" class="mono card-sub">· 4-state single-owner Actor</text>
   </g>
 

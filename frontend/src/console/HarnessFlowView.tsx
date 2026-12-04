@@ -97,11 +97,11 @@ const FLOW_NODE_SPECS: FlowNodeSpec[] = [
   {
     id: 'api_entry',
     badge: '1',
-    title: '3D 实时语音 / 维修台对话 & 零 LLM 直控入口',
+    title: '3D 工厂模式 / 朴素模式对话 & 零 LLM 直控入口',
     layer: 'entry',
     layerLabel: '外部接入层 · 双模前端与 16/16 安检门禁',
     file: 'frontend/src/stage/CyberFactoryApp.tsx + frontend/src/console/EngineeringConsole.tsx',
-    summary: '统一单端口 (:8178) 提供 3D 赛博分拣车间（实时语音 + 三屏监控台 + 废土 Alice）与 2D 工程维修台双视图，支持 0 ms 不断力矩原地切换，且网页刷新/关闭时即刻安全归位并释放全部串口与三路相机。',
+    summary: '统一单端口 (:8178) 提供 3D 工厂模式（3d-factory，默认，实时语音 + 三屏监控台 + 废土 Alice + 三模型切换/对比）与零 WebGL 朴素模式（naive）双视图，支持 0 ms 不断力矩原地双向切换，且网页刷新/关闭时即刻安全归位并释放全部串口与三路相机。',
     inputs: [
       'GATE-01 16/16 安检门禁：实时语音/文字方案 + 麦克风授权 + TOP/WRIST/MAIN 三摄 + SO-101 6 舵机 + AI 链路',
       '零 LLM 直控 REST：POST /api/vla/sort · POST /api/vla/return-to-rest · POST /api/vla/cancel · POST /api/vlm/inspect',
@@ -254,7 +254,7 @@ const FLOW_NODE_SPECS: FlowNodeSpec[] = [
   {
     id: 'vla_system1',
     badge: 'T3',
-    title: 'System 1 · SmolVLA 原生 30Hz 零限幅透传 Actor',
+    title: 'System 1 · 三模型 VLA 原生 30Hz 零限幅透传 Actor',
     layer: 's1',
     layerLabel: 'System 1 · 注册工具 T3 与直控抓放执行器',
     file: 'vla-runtime/vla_runtime/so101_driver.py + vla-runtime/vla_runtime/worker.py',
@@ -482,7 +482,7 @@ const FLOW_NODE_EN_OVERRIDES: Record<
     outputs: ['Loops to next S1_REASON round or streams final operator summary'],
   },
   vla_system1: {
-    title: 'System 1 · Native 30Hz Zero-Clip SmolVLA Actor',
+    title: 'System 1 · Native 30Hz Zero-Clip 3-Model VLA Actor',
     layerLabel: 'System 1 · Tool T3 & Direct Pick Executor',
     summary:
       'Matches native LeRobot 0.6.1 SOFollower.send_action (max_relative_target=None): deleted anti_whip software clipping so the gripper retains full STS3215 PD pinch preload.',
@@ -685,7 +685,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
     <div className="eng-subpage eng-flow-page">
       <div className="eng-flow-container">
         <header className="eng-flow-hero">
-          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.4.1 · 3D GUI + REALTIME VOICE + MINIMALIST HARNESS</div>
+          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.4.1 · 3D FACTORY MODE + NAIVE MODE + MINIMALIST HARNESS</div>
           <h2>
             {isEn
               ? 'Embodied 3-Layer Architecture, ReAct Tool Loop & Complete Harness Orchestration Map'
@@ -790,7 +790,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
               <g {...clickableProps('api_entry', isEn ? 'Operator Input' : '操作员自然语言与实时语音输入', false)}>
                 <rect x="60" y="22" width="632" height="66" rx="12" style={{ fill: 'var(--hd-indigo-bg)', stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="2" />
                 <text x="76" y="45" fontSize="13" fontWeight="700" style={{ fill: 'var(--hd-indigo-title)' }}>
-                  {isEn ? 'Operator Input · 3D Realtime Voice / Console Chat' : '操作员输入 · 3D 实时语音 / 维修台对话'}
+                  {isEn ? 'Operator Input · 3D Factory Voice / Naive Mode Chat' : '操作员输入 · 3D 工厂语音 / 朴素模式对话'}
                 </text>
                 <text x="76" y="71" fontSize="15" fontWeight="700" style={{ fill: 'var(--hd-text-strong)' }}>
                   {isEn ? '"Sort the yellow twist and pumpkin crisp into their bins"' : '“把绿垫上的小麻花和南瓜仁酥分拣归位”'}
@@ -900,8 +900,8 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                 </text>
                 <text x="76" y="550" fontSize="14" style={{ fill: 'var(--hd-text-body)' }}>
                   {isEn
-                    ? `• SmolVLA active (π₀.₅ / GR00T slots ready) · Cap ${maxDurS}s · Rest early-stop ${stopOnRestOn ? 'ON' : 'OFF'}`
-                    : `• 默认 SmolVLA（预留 π₀.₅ / GR00T N1.7）· 上限 ${maxDurS}s · 回位早停 ${stopOnRestOn ? 'ON' : 'OFF'}`}
+                    ? `• 3 V2 VLAs ready (SmolVLA / π₀.₅ / GR00T N1.7) · Cap ${maxDurS}s · Rest early-stop ${stopOnRestOn ? 'ON' : 'OFF'}`
+                    : `• 3 款 V2 策略就绪（SmolVLA / π₀.₅ / GR00T N1.7）· 上限 ${maxDurS}s · 回位早停 ${stopOnRestOn ? 'ON' : 'OFF'}`}
                 </text>
               </g>
               <line x1="340" y1="572" x2="340" y2="598" style={{ stroke: 'var(--hd-slate-stroke)' }} strokeWidth="2.5" markerEnd="url(#hdArrSlate)" />
@@ -961,7 +961,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                   {isEn ? '1. frontend/ (:8178) Dual Mode' : '1. frontend/ (:8178) 双模前端'}
                 </text>
                 <text x="756" y="198" fontSize="12" style={{ fill: 'var(--hd-text-muted)' }}>
-                  {isEn ? '3D Workshop ↔ 2D Debug (0ms switch)' : '3D 赛博车间 ↔ 维修台 0ms 不断臂'}
+                  {isEn ? '3D Factory ↔ Naive Mode (0ms switch)' : '3D 工厂模式 ↔ 朴素模式 0ms 不断臂'}
                 </text>
                 <text x="756" y="232" fontSize="13.5" fontWeight="700" style={{ fill: 'var(--hd-amber-title)' }}>
                   {isEn ? '2. core-harness/ (Pure Python)' : '2. core-harness/ (纯 Python 契约)'}
@@ -1013,7 +1013,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                   {isEn ? 'Single-GPU 16 GB Budget' : '单卡 16 GB 显存零冲突'}
                 </text>
                 <text x="756" y="680" fontSize="12" style={{ fill: 'var(--hd-green-title)' }}>
-                  {isEn ? 'SmolVLA ~2.4 GB · Local Voice 0 GB' : 'SmolVLA ~2.4 GB · 本地 CPU 语音 0 GB'}
+                  {isEn ? 'SmolVLA 2.5G · π₀.₅ 8.0G · GR00T 8.5G' : 'SmolVLA 2.5G · π₀.₅ 8.0G · GR00T 8.5G'}
                 </text>
                 <text x="756" y="700" fontSize="11.5" style={{ fill: 'var(--hd-text-subtle)' }}>
                   {isEn ? 'Ollama auto-clamps to CPU when VLA runs' : '高显存 VLA 启动时自动钳位防 OOM'}
@@ -1382,7 +1382,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                     <text x="104" y="82" fontSize="15.5" fontWeight="800" style={{ fill: 'var(--hd-indigo-title)' }}>
                       {isEn
                         ? '① Entry Router (3D Realtime Voice / Chat vs Zero-LLM Direct & E-Stop)'
-                        : '① 入口分流（3D 实时语音 / 维修台对话 vs 按钮直控 & 急停）'}
+                        : '① 入口分流（3D 工厂语音 / 朴素模式对话 vs 按钮直控 & 急停）'}
                     </text>
                     <text x="104" y="108" fontSize="13" style={{ fill: 'var(--hd-text-muted)' }}>
                       {isEn
@@ -1536,7 +1536,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                   <rect x="48" y="798" width="944" height="26" rx="6" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1" />
                   <text x="60" y="815" className="hd-mono" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
                     {isEn
-                      ? 'Baseline: Alice Sorting Factory Harness v1.4.1 · 3D GUI + Realtime Voice + Minimalist 3-Primitive Harness'
+                      ? 'Baseline: Alice Sorting Factory Harness v1.4.1 · 3D Factory Mode + Naive Mode + 3-Model VLA Harness'
                       : '基线版本：Alice Sorting Factory Harness v1.4.1 · 3D 车间 + 实时语音 + 极简三层具身 Harness'}
                   </text>
                 </svg>
@@ -1557,7 +1557,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                 </span>
                 <span className="eng-legend-item">
                   <i className="eng-legend-swatch sw-ext" />{' '}
-                  {isEn ? 'External · 3D GUI / Direct Bus / Traces / Key Vault' : '外围层 · 3D 车间 / 直控快车道 / 追踪 / 密钥库'}
+                  {isEn ? 'External · 3D Factory / Naive Mode / Direct Bus / Key Vault' : '外围层 · 3D 工厂模式 / 朴素模式 / 直控总线 / 密钥库'}
                 </span>
                 <span className="eng-legend-item">
                   <i className="eng-legend-swatch sw-cycle" />{' '}

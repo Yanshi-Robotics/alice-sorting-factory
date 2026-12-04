@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified development launcher for alice-sorting-factory: FastAPI (:8179) + Vite HMR (:8178).
 
-Supports `--mode gui` (3D Cyber Gate & Workshop) and `--mode debug` (zero-3D Engineering Console).
+Supports `--mode 3d-factory` (default: 3D Cyber Gate & Workshop) and `--mode naive` (zero-3D Naive Mode).
 """
 from __future__ import annotations
 
@@ -13,25 +13,40 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+VALID_MODES = ("3d-factory", "naive")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run FastAPI reload + Vite HMR for alice-sorting-factory.")
     parser.add_argument(
+        "mode_pos",
+        nargs="?",
+        choices=VALID_MODES,
+        default=None,
+        help="Optional positional UI mode ('3d-factory' or 'naive').",
+    )
+    parser.add_argument(
         "--mode",
-        choices=("gui", "debug"),
-        default=os.environ.get("ALICE_UI_MODE", "gui").strip().lower() or "gui",
-        help="Default UI mode ('gui' or 'debug').",
+        choices=VALID_MODES,
+        default=None,
+        help="Default UI mode ('3d-factory' or 'naive', default: '3d-factory').",
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--backend-port", default=os.environ.get("BACKEND_PORT", "8179"))
     parser.add_argument("--frontend-port", default=os.environ.get("FRONTEND_PORT", "8178"))
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.mode_pos is not None and args.mode is not None and args.mode_pos != args.mode:
+        parser.error(f"Conflicting mode arguments: positional '{args.mode_pos}' vs --mode '{args.mode}'.")
+    resolved = args.mode or args.mode_pos or os.environ.get("ALICE_UI_MODE", "3d-factory").strip().lower() or "3d-factory"
+    if resolved not in VALID_MODES:
+        parser.error(f"Invalid mode '{resolved}'. Expected '3d-factory' or 'naive'.")
+    args.mode = resolved
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    mode = "debug" if str(args.mode).strip().lower() == "debug" else "gui"
+    mode = "naive" if str(args.mode).strip().lower() == "naive" else "3d-factory"
     backend_port = str(args.backend_port)
     frontend_port = str(args.frontend_port)
     backend_py = REPO_ROOT / "backend" / ".venv" / "bin" / "uvicorn"

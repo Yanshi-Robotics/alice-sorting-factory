@@ -47,7 +47,10 @@ export interface FactorySettingsModalProps {
   testingVoice: boolean
   activeRunId?: string | null
   videoRecordingActive?: boolean
+  switchingPolicyId?: string | null
   onToggleLiveVideo?: (enabled: boolean) => Promise<void> | void
+  onHotSwitchPolicy?: (policyId: string) => Promise<void> | void
+  onOpenCompareModal?: () => void
   onClose: () => void
   onSaveSettings: (next: AppRuntimeSettings) => Promise<string | null>
   onTestVoice: (opts?: VoiceTestOptions) => Promise<void>
@@ -95,7 +98,10 @@ export function FactorySettingsModal({
   testingVoice,
   activeRunId,
   videoRecordingActive,
+  switchingPolicyId,
   onToggleLiveVideo,
+  onHotSwitchPolicy,
+  onOpenCompareModal,
   onClose,
   onSaveSettings,
   onTestVoice,
@@ -948,7 +954,7 @@ export function FactorySettingsModal({
                       )}
                       {health.vram && (
                         <div className="ssot-row">
-                          <span>SmolVLA + 本地模型预计总占用</span>
+                          <span>当前 VLA 策略 ({draft.robot.policy_family.toUpperCase()}) + 本地模型预计总占用</span>
                           <strong className={health.vram.status === 'safe' ? 'txt-ok' : 'txt-warn'}>
                             {health.vram.projected_total_gb} GB / 预算 {health.vram.budget_gb} GB ({health.vram.status})
                           </strong>
@@ -1265,12 +1271,33 @@ export function FactorySettingsModal({
                 </div>
 
                 <div className="settings-section-card">
-                  <div className="settings-section-hd">SO-101 机械臂 VLA 策略选择（SmolVLA V2 / π₀.₅ V2 / GR00T N1.7 V2）</div>
+                  <div className="settings-section-hd">
+                    <span>SO-101 机械臂 VLA 策略选择（SmolVLA V2 / π₀.₅ V2 / GR00T N1.7 V2）</span>
+                    {onOpenCompareModal && (
+                      <button
+                        type="button"
+                        className="mini-toggle-btn ok"
+                        onClick={() => {
+                          onClose()
+                          onOpenCompareModal()
+                        }}
+                      >
+                        ⚖️ 三模型直出对比
+                      </button>
+                    )}
+                  </div>
                   {(() => {
                     const wState = health?.worker_state ?? 'disconnected'
                     const workerConnected =
                       wState === 'warming_up' ||
                       wState === 'ready_holding' ||
+                      wState === 'running_sort' ||
+                      wState === 'returning_rest' ||
+                      wState === 'estop_latched'
+                    const canHotSwitchIdle = wState === 'ready_holding' && Boolean(onHotSwitchPolicy)
+                    const policyBusy =
+                      Boolean(switchingPolicyId) ||
+                      wState === 'warming_up' ||
                       wState === 'running_sort' ||
                       wState === 'returning_rest' ||
                       wState === 'estop_latched'
@@ -1299,14 +1326,15 @@ export function FactorySettingsModal({
                         },
                       }))
                     }
+                    const selectedPolicyChanged = draft.robot.policy_id !== settings.robot.policy_id
                     return (
                       <>
                         <div className="settings-row">
-                          <label htmlFor="settings-vla-policy-select">默认 VLA 策略权重</label>
+                          <label htmlFor="settings-vla-policy-select">当前 / 默认 VLA 策略权重</label>
                           <select
                             id="settings-vla-policy-select"
                             className="settings-select"
-                            disabled={workerConnected}
+                            disabled={policyBusy}
                             value={draft.robot.policy_id}
                             onChange={(e) => onSelectPolicy(e.target.value)}
                           >
@@ -1324,9 +1352,22 @@ export function FactorySettingsModal({
                             })}
                           </select>
                         </div>
-                        {workerConnected && (
+                        {canHotSwitchIdle && selectedPolicyChanged && onHotSwitchPolicy && (
+                          <div className="settings-row">
+                            <label>机械臂当前处于 IDLE 持位待命，可直接零掉力矩原地热切</label>
+                            <button
+                              type="button"
+                              className="mini-toggle-btn ok"
+                              disabled={Boolean(switchingPolicyId)}
+                              onClick={() => void onHotSwitchPolicy(draft.robot.policy_id)}
+                            >
+                              {switchingPolicyId ? '⏳ 热切中…' : '⚡ 立即热切（0 ms 掉力矩）'}
+                            </button>
+                          </div>
+                        )}
+                        {workerConnected && !canHotSwitchIdle && (
                           <div className="gate-blocker-note">
-                            当前真机已连接（{wState}）：请保持机械臂处于 <code>IDLE</code> 待命态，通过左下角「🔧 维修」进入 2D Debug 控制台执行零掉臂热切换，或先断开连接后再在此修改默认策略。
+                            当前真机状态（{wState}）：请等待机械臂回到 <code>ready_holding</code> (IDLE) 持位待命态后再执行零掉臂热切换，或先断开连接。
                           </div>
                         )}
                         <div className="pipeline-ssot-grid">

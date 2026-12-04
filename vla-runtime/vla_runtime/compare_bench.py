@@ -106,9 +106,12 @@ def _make_synthetic_rgb(role: str, width: int = 320, height: int = 240) -> np.nd
 
 def _resolve_v2_dev_dataset_dir(dev_dir: Path | str | None = None) -> Path | None:
     """Locate locally cached `yanshi-robotics/so101-snack-sorting-v2-dev` strictly offline."""
-    candidates: list[Path] = []
     if dev_dir is not None and str(dev_dir).strip():
-        candidates.append(Path(dev_dir).expanduser())
+        explicit = Path(dev_dir).expanduser()
+        if explicit.is_dir() and ((explicit / "meta" / "info.json").is_file() or (explicit / "samples.json").is_file()):
+            return explicit.resolve()
+        return None
+    candidates: list[Path] = []
     env_dir = (os.environ.get("ALICE_V2_DEV_DATASET_DIR") or "").strip()
     if env_dir:
         candidates.append(Path(env_dir).expanduser())
@@ -126,6 +129,16 @@ def _resolve_v2_dev_dataset_dir(dev_dir: Path | str | None = None) -> Path | Non
         candidates.extend(snaps)
 
     candidates.append(_repo_root() / "temp" / "v2-dev")
+    # Standard Season-1 monorepo sibling discovery (zero private path hardcoding)
+    if len(_repo_root().parents) >= 2:
+        candidates.append(
+            _repo_root().parents[1]
+            / "M1-Dataset"
+            / "vla"
+            / "2026-11-29-snack-sorting-task-v2"
+            / "smolvla-and-groot"
+            / "sort_dev"
+        )
 
     for cand in candidates:
         if not cand.is_dir():

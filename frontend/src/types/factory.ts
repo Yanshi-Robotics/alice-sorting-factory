@@ -12,7 +12,7 @@ export type VlaWorkerState =
   | 'estop_latched'
   | 'fault'
 export type WorkerState = VlaWorkerState
-export type UiBootMode = 'gui' | 'debug'
+export type UiBootMode = '3d-factory' | 'naive'
 export type LanguageMode = 'zh-CN' | 'en-US' | 'auto'
 export type InteractionMode = 'voice' | 'text'
 export type VoiceTier = 'cloud_realtime' | 'gemini_live' | 'hybrid_balanced' | 'local_offline'
@@ -395,6 +395,7 @@ export interface HealthStatus {
   version?: string
   default_ui_mode?: UiBootMode
   worker_state?: VlaWorkerState
+  policies?: ManifestPolicyInfo[]
   keys?: Record<string, { ready: boolean; source?: string }>
   ollama?: { online: boolean; base_url?: string; models?: string[] }
   sherpa?: {

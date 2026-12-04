@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { EngineeringConsole } from './console/EngineeringConsole'
 import type { UiBootMode } from './types/factory'
 
-// Strict bundle isolation: direct Debug boots NEVER load Three.js, R3F, VRM, or postprocessing chunks!
+// Strict bundle isolation: direct Naive Mode boots NEVER load Three.js, R3F, VRM, or postprocessing chunks!
 const LazyCyberFactoryApp = lazy(() => import('./stage/CyberFactoryApp'))
 
 declare global {
@@ -13,10 +13,10 @@ declare global {
 
 /**
  * Resolve active UI boot mode with strict precedence:
- * 1. Explicit URL query (`?mode=debug|console` -> `'debug'`; `?mode=gui|3d` or `?gate=s1` -> `'gui'`)
- * 2. Server-injected runtime global `window.__ALICE_BOOT_MODE__` (`scripts/launch.py --mode gui|debug`)
- * 3. Vite dev environment variable `VITE_DEFAULT_UI_MODE` (`scripts/dev.py --mode gui|debug`)
- * 4. Default `'gui'` (3D Cyber Gate & Sorting Workshop)
+ * 1. Explicit URL query (`?mode=naive` -> `'naive'`; `?mode=3d-factory` or `?gate=s1` -> `'3d-factory'`)
+ * 2. Server-injected runtime global `window.__ALICE_BOOT_MODE__` (`scripts/launch.py [--mode] 3d-factory|naive`)
+ * 3. Vite dev environment variable `VITE_DEFAULT_UI_MODE` (`scripts/dev.py [--mode] 3d-factory|naive`)
+ * 4. Default `'3d-factory'` (3D Factory Mode: Cyber Gate & Sorting Workshop)
  */
 export function resolveBootMode(
   search: string,
@@ -27,26 +27,26 @@ export function resolveBootMode(
   const queryMode = (params.get('mode') ?? '').trim().toLowerCase()
   const gateS1 = params.get('gate') === 's1'
 
-  if (queryMode === 'debug' || queryMode === 'console') {
-    return 'debug'
+  if (queryMode === 'naive') {
+    return 'naive'
   }
-  if (queryMode === 'gui' || queryMode === '3d' || gateS1) {
-    return 'gui'
+  if (queryMode === '3d-factory' || gateS1) {
+    return '3d-factory'
   }
 
   const injected = (injectedMode ?? '').trim().toLowerCase()
-  if (injected === 'debug' || injected === 'console') {
-    return 'debug'
+  if (injected === 'naive') {
+    return 'naive'
   }
-  if (injected === 'gui' || injected === '3d') {
-    return 'gui'
+  if (injected === '3d-factory') {
+    return '3d-factory'
   }
 
   const env = (envMode ?? '').trim().toLowerCase()
-  if (env === 'debug' || env === 'console') {
-    return 'debug'
+  if (env === 'naive') {
+    return 'naive'
   }
-  return 'gui'
+  return '3d-factory'
 }
 
 function readInitialMode(): UiBootMode {
@@ -58,13 +58,13 @@ function readInitialMode(): UiBootMode {
 
 export default function App() {
   const [viewMode, setViewMode] = useState<UiBootMode>(readInitialMode)
-  // True ONLY when switching back from in-app Debug Maintenance Console to 3D GUI without unloading the page.
+  // True ONLY when switching back from in-app Naive Mode to 3D Factory Mode without unloading the page.
   // Any fresh page load or browser refresh (F5/Ctrl+R) starts with false -> mandatory Gate security check!
   const [allowResumeLiveWorkshop, setAllowResumeLiveWorkshop] = useState<boolean>(false)
   const unloadBeaconSentRef = useRef<boolean>(false)
 
   // Always disconnect SO-101 hardware + release all 3 V4L2 camera channels on browser refresh or tab close.
-  // In-app 3D GUI <-> Debug Maintenance switches never fire pagehide/beforeunload, preserving active sessions smoothly.
+  // In-app 3D Factory Mode <-> Naive Mode switches never fire pagehide/beforeunload, preserving active sessions smoothly.
   useEffect(() => {
     if (typeof window === 'undefined') return
     const params = new URLSearchParams(window.location.search)
@@ -114,12 +114,12 @@ export default function App() {
   }, [])
 
   const switchViewMode = useCallback((next: UiBootMode) => {
-    setAllowResumeLiveWorkshop(next === 'gui')
+    setAllowResumeLiveWorkshop(next === '3d-factory')
     setViewMode(next)
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href)
-      if (next === 'debug') {
-        url.searchParams.set('mode', 'debug')
+      if (next === 'naive') {
+        url.searchParams.set('mode', 'naive')
         url.searchParams.delete('gate')
         url.searchParams.delete('qaPreview')
       } else {
@@ -137,8 +137,8 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  if (viewMode === 'debug') {
-    return <EngineeringConsole onSwitchToGui={() => switchViewMode('gui')} />
+  if (viewMode === 'naive') {
+    return <EngineeringConsole onSwitchTo3dFactory={() => switchViewMode('3d-factory')} />
   }
 
   return (
@@ -146,15 +146,15 @@ export default function App() {
       fallback={
         <div className="factory-boot-splash" role="status">
           <div className="boot-splash-card">
-            <div className="card-eyebrow">STATION-01 // ALICE SORTING FACTORY</div>
-            <strong>正在加载 3D 赛博分拣车间与废土值守官 Alice…</strong>
+            <div className="card-eyebrow">STATION-01 // ALICE SORTING FACTORY · 3D FACTORY MODE</div>
+            <strong>正在加载 3D 赛博分拣工厂与废土值守官 Alice…</strong>
           </div>
         </div>
       }
     >
       <LazyCyberFactoryApp
         allowResumeLiveWorkshop={allowResumeLiveWorkshop}
-        onSwitchToDebug={() => switchViewMode('debug')}
+        onSwitchToNaive={() => switchViewMode('naive')}
       />
     </Suspense>
   )

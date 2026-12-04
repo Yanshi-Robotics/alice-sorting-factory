@@ -1773,7 +1773,17 @@ def test_dual_boot_mode_html_injection_and_health(tmp_path: Path, monkeypatch: p
         encoding="utf-8",
     )
 
-    for mode in ("gui", "debug"):
+    # Default (omitted) boots into 3d-factory
+    default_app = create_app(
+        settings_path=tmp_path / "settings_default.json",
+        frontend_dist_dir=dist,
+        serve_frontend=True,
+    )
+    with TestClient(default_app) as tc:
+        assert 'window.__ALICE_BOOT_MODE__="3d-factory";' in tc.get("/").text
+        assert tc.get("/api/health").json()["default_ui_mode"] == "3d-factory"
+
+    for mode in ("3d-factory", "naive"):
         app = create_app(
             settings_path=tmp_path / f"settings_{mode}.json",
             frontend_dist_dir=dist,
@@ -1789,6 +1799,30 @@ def test_dual_boot_mode_html_injection_and_health(tmp_path: Path, monkeypatch: p
             health = tc.get("/api/health").json()
             assert health["version"] == "1.4.1"
             assert health["default_ui_mode"] == mode
+
+
+def test_launch_cli_mode_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify scripts/launch.py supports naive/3d-factory (--mode or positional) and defaults to 3d-factory."""
+    import importlib.util
+
+    monkeypatch.delenv("ALICE_UI_MODE", raising=False)
+    launch_path = Path(__file__).resolve().parents[2] / "scripts" / "launch.py"
+    spec = importlib.util.spec_from_file_location("alice_launch_mod", launch_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod.parse_args([]).mode == "3d-factory"
+    assert mod.parse_args(["naive"]).mode == "naive"
+    assert mod.parse_args(["3d-factory"]).mode == "3d-factory"
+    assert mod.parse_args(["--mode", "naive"]).mode == "naive"
+    assert mod.parse_args(["--mode", "3d-factory"]).mode == "3d-factory"
+    with pytest.raises(SystemExit):
+        mod.parse_args(["--mode", "debug"])
+    with pytest.raises(SystemExit):
+        mod.parse_args(["--mode", "gui"])
+    with pytest.raises(SystemExit):
+        mod.parse_args(["naive", "--mode", "3d-factory"])
 
 
 def test_config_yaml_optional_voice_section_and_roundtrip(tmp_path: Path) -> None:
@@ -3059,6 +3093,33 @@ def test_debug_compare_api_and_receipt_isolation(
     assert len(saved_receipts) == 1
     after_repo_compares = set(repo_runs_dir.rglob("compare-*.json")) if repo_runs_dir.is_dir() else set()
     assert after_repo_compares == before_repo_compares
+
+
+def test_compare_16gb_vram_coexistence_guard_rejects_heavy_resident_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a connected hardware worker holds pi05/groot (~8-8.5 GB), non-mock CUDA compare must guard against 16 GB OOM."""
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    with TestClient(app) as tc:
+        # Select heavy pi05 and connect dry-sim worker so worker_state == ready_holding
+        tc.post("/api/vla/select-policy", json={"policy_id": "pi05-sort-en3-96ep-v2"})
+        conn = tc.post("/api/vla/connect", json={"dry_sim_worker": True, "sim_duration_s": 0.2}).json()
+        assert conn["ok"] is True
+
+        # Non-mock CUDA compare with groot (8.0 + 8.5 = 16.5 GB > 14.5 GB) must be cleanly blocked before spawning subprocess
+        rej = tc.post(
+            "/api/vla/compare",
+            json={
+                "policy_ids": ["smolvla-sort-en3-96ep-v2", "groot-sort-en3-96ep-v2"],
+                "source": "v2_dev_sample",
+                "task": "Put the brown macadamia snack into the left box.",
+                "mock_mode": False,
+            },
+        ).json()
+        assert rej["ok"] is False
+        assert "16 GB" in str(rej.get("error") or "")
+        tc.post("/api/vla/disconnect", json={"reason": "cleanup"})
 
 
 

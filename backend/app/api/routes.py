@@ -288,7 +288,7 @@ async def get_health(request: Request) -> dict[str, Any]:
         **base,
         "app": "alice-sorting-factory",
         "version": "1.4.1",
-        "default_ui_mode": getattr(request.app.state, "default_ui_mode", "gui"),
+        "default_ui_mode": getattr(request.app.state, "default_ui_mode", "3d-factory"),
         "worker_state": mgr.worker_state,
         "config_status": store.get_config_status(),
         "policies": list_manifest_policies(),

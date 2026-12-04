@@ -198,15 +198,15 @@ def build_diagram_1(lang: str) -> str:
     {edge_pill(861, 118, "3-WP" if is_en else "3 路点", 52 if is_en else 56, "s0")}
     {edge_pill(442, 300, "Zero-LLM Fast Bus: Esc/E-Stop <1ms SIGUSR1 · Direct Pick / Return-Rest / Pause <35ms" if is_en else "零 LLM 直通总线：急停 <1ms SIGUSR1 · 直抓单品 / ↩回Rest / ⏸暂停 <35ms 直达 Actor", 584 if is_en else 532, "s0")}
 
-    {card(24, 48, 200, 190, "3D GUI / 2D DEBUG" if is_en else "3D GUI / 2D 调试", 122 if is_en else 118, "Gate, Workshop & Shell" if is_en else "3D 车间与零 LLM 直控",
-          ["· Cyber Gate + Workshop + VRM", "· 4-tier voice & SSE text chat", "· Zero-LLM direct pick / rest", "· Hold-position E-Stop (Esc)"] if is_en else ["· 3D 闸门/车间 + Alice VRM", "· 四档实时语音 & SSE 文字", "· 直抓单品 / ↩回Rest / ⏸暂停", "· 持位急停物理按钮 (Esc)"], "entry")}
+    {card(24, 48, 200, 190, "3D FACTORY / NAIVE" if is_en else "3D 工厂 / 朴素模式", 132 if is_en else 128, "3D Factory & Naive Mode" if is_en else "3D 工厂 & 朴素模式",
+          ["· 3D Gate/Workshop + Alice VRM", "· Zero-WebGL Naive Mode + Compare", "· 4-tier voice & SSE text chat", "· Zero-LLM direct / E-Stop (Esc)"] if is_en else ["· 3D 闸门/车间 + Alice VRM", "· 零 WebGL 朴素模式 + 三模型对比", "· 四档实时语音 & SSE 文字", "· 零 LLM 直控 / 持位急停 (Esc)"], "entry")}
 
     {card(286, 48, 236, 190, "SYSTEM 2 · VLM REACT" if is_en else "SYSTEM 2 · VLM中枢", 148 if is_en else 136, "Unified VLM ReAct Brain" if is_en else "统一 VLM 视觉规划大脑",
           ["· Thin voice -> StationBridge", "· VLM owns 4 atomic tools", "· Stale/absent/Rest guards"] if is_en else ["· 语音薄前端 -> StationBridge", "· 后端 VLM 独占 4 原子工具", "· 陈旧/无物/未归位前置门禁"], "prompt", hero=True,
           cta="Live System Prompt & Snapshot" if is_en else "实时编译 System Prompt + 实况快照")}
 
-    {card(596, 48, 232, 190, "SYSTEM 1 · 30 Hz", 124, "Native SmolVLA Cerebellum" if is_en else "SmolVLA 原生小脑",
-          ["· LeRobot 0.6.1 zero-clip pass", "· Full PD pinch + HW torque reg", "· 20s cap + opt. stop_on_rest", "· 4-state single-owner Actor"] if is_en else ["· 原生 LeRobot 0.6.1 零限幅透传", "· 完整夹爪 PD 预载 + 硬件保护", "· 上限 20s · 可选被动回位早停", "· 4 态单线程 Actor · 零半空误杀"], "s1")}
+    {card(596, 48, 232, 190, "SYSTEM 1 · 30 Hz", 124, "3-Model VLA Cerebellum" if is_en else "三模型 VLA 原生小脑",
+          ["· SmolVLA / π₀.₅ / GR00T N1.7", "· LeRobot 0.6.1 zero-clip pass", "· 0ms IDLE hot-switch & Compare", "· 4-state single-owner Actor"] if is_en else ["· SmolVLA / π₀.₅ / GR00T N1.7", "· 原生 LeRobot 0.6.1 零限幅透传", "· IDLE 零掉力矩热切 & 同帧对比", "· 4 态单线程 Actor · 零半空误杀"], "s1")}
 
     {card(894, 48, 202, 190, "SYSTEM 0 · <35 ms", 128, "Physical Safety Spine" if is_en else "物理安全兜底脊髓",
           ["· Deterministic 3-WP retract", "· Shoulder-settle lag barrier", "· SIGUSR1 hold-position lock", "· 0 ms torque-drop switching"] if is_en else ["· 确定性 3 路点防刮板回位", "· 肩轴物理收敛滞后栅栏", "· SIGUSR1 原地持位急停锁", "· 全向热切换 · 0 ms 掉力矩"], "s0")}
@@ -216,7 +216,7 @@ def build_diagram_1(lang: str) -> str:
         1120,
         438,
         "Alice Sorting Factory v1.4.1 — Three-Layer Embodied Architecture Overview" if is_en else "Alice Sorting Factory v1.4.1 — 三层具身架构总览图",
-        "Three-layer embodied architecture pairing 3D GUI/2D Debug and decoupled Voice+VLM System 2 with native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.",
+        "Three-layer embodied architecture pairing 3D Factory Mode / Naive Mode and decoupled Voice+VLM System 2 with 3-model native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.",
         "ALICE SORTING FACTORY v1.4.1 · DIAGRAM 01 / THREE-LAYER OVERVIEW" if is_en else "ALICE SORTING FACTORY v1.4.1 · 图 ① 三层具身总览",
         "Three-Layer Embodied Architecture (System 2 / System 1 / System 0)" if is_en else "三层具身架构总览（System 2 / System 1 / System 0）",
         "3 Physical Minimal Invariants: Single-Owner SOFollower Handle (0 ms torque drop) · SIGUSR1 Hold-Position E-Stop · Exclusive /dev/shm V4L2 Relay" if is_en else "严守 3 条物理最小不变量：单句柄 0 ms 掉力矩切换 · SIGUSR1 持位急停 · /dev/shm 独占双摄零 EBUSY 中继",
@@ -376,8 +376,8 @@ def build_diagram_3(lang: str) -> str:
     {edge_pill(841, 844, "<35ms Bidirectional Hot-Switch" if is_en else "双向 <35ms 热切 ↔ System 0 回 Rest", 236, "s0")}
     {edge_pill(445, 1045, "Feedback Loop: System 1/0 Real Joints & Stop Reason → System 2 Next Decision" if is_en else "闭环 Cycle：System 1/0 真实关节与结束原因 → System 2 显式复检或下一轮决策", 548 if is_en else 532, "cycle")}
 
-    {card(60, 50, 298, 90, "1", 26, "3D Cyber GUI & 2D Debug Shell" if is_en else "3D 赛博车间 & 2D 调试控制台",
-          ["3D Gate/Workshop + Alice VRM + 3-Screen", "4-tier voice · In-place 🔧 Debug · EN/ZH"] if is_en else ["3D 闸门/车间 + Alice VRM + 三屏台", "四档实时语音 · 原地 🔧 维修切 2D · 双语"], "entry")}
+    {card(60, 50, 298, 90, "1", 26, "3D Factory Mode & Naive Mode" if is_en else "3D 工厂模式 & 朴素模式入口",
+          ["3D Gate/Workshop + Alice VRM + 3-Screen", "4-tier voice · 🧰 Naive Switch · 3-VLA"] if is_en else ["3D 闸门/车间 + Alice VRM + 三屏台", "四档语音 · 🧰 朴素模式切换 · 三模型对比"], "entry")}
     {card(402, 50, 300, 90, "2", 26, "E-Stop Bypass & Busy Preempt" if is_en else "急停旁路 & 忙碌抢占分流",
           ["E-Stop <1ms · Busy → cancel_task hold", "Honest missing-key prompt · Direct bar live"] if is_en else ["纯急停 <1ms 穿透 · 忙碌先 cancel_task", "无 Key 诚实提示（零 LLM 直控始终可用）"], "entry")}
     {card(778, 50, 312, 90, "2A", 32, "Direct REST & SIGUSR1 Fast Bus" if is_en else "零 LLM 直控 & SIGUSR1 快车道",
@@ -421,15 +421,15 @@ def build_diagram_3(lang: str) -> str:
     {card(772, 486, 318, 114, "S2", 32, "S2 ToolExecutor Safety Gate" if is_en else "S2 ToolExecutor 非阻塞闸门",
           ["Pydantic strict schema · E-Stop gate", "Exact call_id dedup · Motion scan lock", "Post-timeout out-of-Rest retry guard"] if is_en else ["Pydantic 强校验 · E-Stop 互锁门禁", "精确 call_id 去重 · 运动中锁扫台", "超时未归位拦截盲目重抓"], "tool")}
 
-    {card(60, 700, 482, 110, "T3", 32, "System 1 · Native 30Hz Zero-Clip Single-Owner Actor" if is_en else "System 1 · 原生 30Hz 零限幅单主控 Actor",
+    {card(60, 700, 482, 110, "T3", 32, "System 1 · 3-Model Native 30Hz Zero-Clip Actor" if is_en else "System 1 · 三模型原生 30Hz 零限幅单主控 Actor",
           [
+              "SmolVLA / π₀.₅ / GR00T N1.7 · 0ms IDLE hot-switch + 16GB Compare",
               "Direct SOFollower.send_action (zero slew clipping, full PD pinch)",
-              "Native STS3215 gripper HW protection · 4-state single thread (0 races)",
-              "_active_op_id generation guard · 256KiB stderr drain · /dev/shm relay",
+              "_active_op_id generation guard · 4-state single thread · /dev/shm relay",
           ] if is_en else [
-              "直通 SOFollower.send_action（零软件限幅，完整夹紧预载）",
-              "依赖原生夹爪硬件保护寄存器 · 4 态单线程 Actor（0 跨线程违例）",
-              "_active_op_id 世代守卫防热切竞态 · 持续排空 stderr 防死锁",
+              "SmolVLA / π₀.₅ / GR00T N1.7 · IDLE 零掉力矩热切 + 16GB 同帧对比",
+              "直通 SOFollower.send_action（零软件限幅，完整夹紧预载与硬件保护）",
+              "_active_op_id 世代守卫 · 4 态单线程 Actor（0 跨线程串口违例）",
           ], "s1")}
     {card(592, 700, 498, 110, "8A", 32, "PassiveRestWatcher Optional Auto-Finish" if is_en else "PassiveRestWatcher 被动回位早停",
           [
@@ -473,7 +473,7 @@ def build_diagram_3(lang: str) -> str:
         1160,
         1296,
         "Alice Sorting Factory v1.4.1 — Full 16-Node Engineering Orchestration & Concurrency Safety Graph" if is_en else "Alice Sorting Factory v1.4.1 — 完整 16 节点工程编排与并发安全架构图",
-        "Full 5-lane 16-node engineering graph covering 3D/2D entry routing, decoupled Voice+VLM System 2 loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.",
+        "Full 5-lane 16-node engineering graph covering 3D Factory/Naive entry routing, decoupled Voice+VLM System 2 loop, System 1 3-model native 30Hz passthrough actor, System 0 safety spine, and observability.",
         "ALICE SORTING FACTORY v1.4.1 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH" if is_en else "ALICE SORTING FACTORY v1.4.1 · 图 ③ 16 节点完整工程编排图",
         "Full 16-Node Engineering Orchestration & Concurrency Safety Architecture" if is_en else "完整 16 节点工程编排与并发安全架构图",
         "Zero software action clipping · Zero EBUSY camera races · Zero cross-thread serial violations · Generation-guarded <35 ms hot-switching" if is_en else "零软件动作限幅 · 零 V4L2 抢占死锁 · 零跨线程串口违例 · 世代守卫全向 <35 ms 热切换",

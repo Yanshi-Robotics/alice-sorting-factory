@@ -45,6 +45,7 @@ import {
   type GateAccessStatus,
   type HealthStatus,
   type InteractionMode,
+  type ManifestPolicyInfo,
   type MicroLifeCue,
   type RealtimeBillingSummary,
   type SkuSlotId,
@@ -56,11 +57,13 @@ import {
   type VoiceTestOptions,
   type VoiceTier,
 } from '../types/factory'
+import { getPolicyShortName } from '../console/PolicyCompareView'
 import { CyberGateEntryOverlay, type GateMicPermissionStatus } from '../ui/stage/CyberGateEntryOverlay'
 import { EstopFrozenModal } from '../ui/stage/EstopFrozenModal'
 import { FactoryQuickControlDrawer } from '../ui/stage/FactoryQuickControlDrawer'
 import { FactorySettingsModal } from '../ui/stage/FactorySettingsModal'
 import { FactorySubtitleBar } from '../ui/stage/FactorySubtitleBar'
+import { PolicyCompareModal } from '../ui/stage/PolicyCompareModal'
 import { TopFactoryBar } from '../ui/stage/TopFactoryBar'
 import { UserPortraitPanel } from '../ui/stage/UserPortraitPanel'
 import { WaitingOutsideOverlay } from '../ui/stage/WaitingOutsideOverlay'
@@ -231,7 +234,7 @@ function formatToolActivityChip(name: string, status: 'running' | 'done' | 'erro
   if (name === 'cancel_station_task') return '⏹ 取消后台分拣任务…'
   if (name === 'get_station_status') return '📡 读取工位实时状态…'
   if (name === 'inspect_sorting_station') return '🔍 双摄 VLM 盘点中…'
-  if (name === 'execute_vla_pick_and_place') return '🦾 下发 SmolVLA 分拣…'
+  if (name === 'execute_vla_pick_and_place') return '🦾 下发 VLA 策略分拣…'
   if (name === 'return_arm_to_rest') return '↩ 机械臂平滑归位…'
   if (name === 'get_arm_pose_status') return '📐 读取关节姿态…'
   return `⚙ ${name}…`
@@ -298,12 +301,12 @@ function readStageBootParams(): StageUrlBootParams {
 
 export interface CyberFactoryAppProps {
   allowResumeLiveWorkshop?: boolean
-  onSwitchToDebug?: () => void
+  onSwitchToNaive?: () => void
 }
 
 export default function CyberFactoryApp({
   allowResumeLiveWorkshop = false,
-  onSwitchToDebug,
+  onSwitchToNaive,
 }: CyberFactoryAppProps = {}) {
   const boot = useMemo(() => readStageBootParams(), [])
 
@@ -341,6 +344,11 @@ export default function CyberFactoryApp({
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false)
   const [settingsInitialTab, setSettingsInitialTab] = useState<'voice_vlm' | 'pipeline' | 'recording' | 'visual' | 'hardware'>('voice_vlm')
   const [keyModalOpen, setKeyModalOpen] = useState<boolean>(false)
+  const [compareModalOpen, setCompareModalOpen] = useState<boolean>(false)
+  const [manifestPolicies, setManifestPolicies] = useState<ManifestPolicyInfo[]>([])
+  const [switchingPolicyId, setSwitchingPolicyId] = useState<string | null>(null)
+  const [policySwitchNotice, setPolicySwitchNotice] = useState<string | null>(null)
+  const [policySwitchError, setPolicySwitchError] = useState<string | null>(null)
   const [aliceLoaded, setAliceLoaded] = useState<boolean>(false)
 
   const [settings, setSettings] = useState<AppRuntimeSettings>(DEFAULT_SETTINGS)
@@ -479,13 +487,24 @@ export default function CyberFactoryApp({
       fetch('/api/settings').catch(() => null),
       fetch('/api/health').catch(() => null),
       fetch('/api/voices').catch(() => null),
-    ]).then(async ([settingsRes, healthRes, voicesRes]) => {
+      fetch('/api/vla/policies').catch(() => null),
+    ]).then(async ([settingsRes, healthRes, voicesRes, policiesRes]) => {
       if (settingsRes?.ok) {
         const s = unwrapSettingsPayload(await settingsRes.json())
         setSettings((prev) => mergeRuntimeSettings(prev, s))
       }
-      if (healthRes?.ok) setHealth((await healthRes.json()) as HealthStatus)
+      if (healthRes?.ok) {
+        const h = (await healthRes.json()) as HealthStatus
+        setHealth(h)
+        if (Array.isArray(h.policies) && h.policies.length > 0) {
+          setManifestPolicies(h.policies)
+        }
+      }
       if (voicesRes?.ok) setVoicesCatalog((await voicesRes.json()) as VoicesCatalogResponse)
+      if (policiesRes?.ok) {
+        const pd = (await policiesRes.json()) as { policies?: ManifestPolicyInfo[] }
+        if (Array.isArray(pd.policies)) setManifestPolicies(pd.policies)
+      }
     })
 
     const checkPromise = fetch('/api/config/check', { method: 'POST' })
@@ -533,7 +552,7 @@ export default function CyberFactoryApp({
                 Boolean(stData.estop_latched) && stData.arm_pose?.in_rest_envelope === false
               if (elevatedEstop) {
                 setSnapshot((prev) => ({ ...prev, ...stData }))
-                setEnterError('检测到机械臂处于悬空急停持位状态，已保留安全锁止防坠落；请在维修台确认姿态后手动复位。')
+                setEnterError('检测到机械臂处于悬空急停持位状态，已保留安全锁止防坠落；请在朴素模式确认姿态后手动复位。')
               } else {
                 setCheckingConfig(true)
                 const discRes = await fetch('/api/vla/disconnect', {
@@ -547,7 +566,7 @@ export default function CyberFactoryApp({
                     setSnapshot((prev) => ({ ...prev, ...discData.snapshot }))
                   }
                   if (discData.preserved_elevated_estop) {
-                    setEnterError('检测到机械臂处于悬空急停持位状态，已保留安全锁止防坠落；请在维修台确认姿态后手动复位。')
+                    setEnterError('检测到机械臂处于悬空急停持位状态，已保留安全锁止防坠落；请在朴素模式确认姿态后手动复位。')
                   }
                 }
               }
@@ -656,6 +675,20 @@ export default function CyberFactoryApp({
           } else if (msg.type === 'vla_worker_state' || msg.type === 'retract_completed') {
             voiceClientRef.current?.refreshWebRtcInstructions()
             void refreshRunStatus()
+          } else if (msg.type === 'policy_switched') {
+            const nextPid = typeof msg.policy_id === 'string' ? msg.policy_id : null
+            const nextFam = typeof msg.policy_family === 'string' ? msg.policy_family : null
+            if (nextPid) {
+              setSettings((prev) => ({
+                ...prev,
+                robot: {
+                  ...prev.robot,
+                  policy_id: nextPid,
+                  policy_family: (nextFam as AppRuntimeSettings['robot']['policy_family']) || prev.robot.policy_family,
+                },
+              }))
+            }
+            voiceClientRef.current?.refreshWebRtcInstructions()
           } else if (msg.type === 'estop_latched') {
             setSnapshot((prev) => applyEstopLatchSnapshot(prev, String(msg.reason ?? 'E-Stop')))
             setStationAgentBusy(false)
@@ -1245,7 +1278,11 @@ export default function CyberFactoryApp({
       }
 
       // Step 3: Connect real SO-101 VLA worker BEFORE opening armored doors & playing "Access granted"
-      setEnterStatusText('安检 PASS · 正在上电接管 SO-101 机械臂与加载 SmolVLA…')
+      const activePolName = getPolicyShortName({
+        id: settings.robot.policy_id,
+        family: settings.robot.policy_family,
+      })
+      setEnterStatusText(`安检 PASS · 正在上电接管 SO-101 机械臂与加载 ${activePolName}…`)
       const connRes = await fetch('/api/vla/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1650,18 +1687,81 @@ export default function CyberFactoryApp({
     })
   }, [])
 
-  const handleSwitchDebugMode = useCallback(() => {
+  const handleSwitchPolicy = useCallback(
+    async (policyId: string) => {
+      if (!policyId || switchingPolicyId) return
+      setSwitchingPolicyId(policyId)
+      setPolicySwitchError(null)
+      setPolicySwitchNotice(null)
+      try {
+        const r = await fetch('/api/vla/switch-policy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ policy_id: policyId }),
+        })
+        const d = (await r.json().catch(() => ({}))) as {
+          ok?: boolean
+          mode?: string
+          policy_id?: string
+          policy_family?: AppRuntimeSettings['robot']['policy_family']
+          checkpoint_path?: string
+          base_vlm_path?: string
+          n_action_steps?: number
+          vram_used_gb?: number
+          load_time_s?: number
+          error?: string
+          detail?: string
+          snapshot?: Partial<StationSnapshot>
+        }
+        if (!r.ok || !d.ok) {
+          setPolicySwitchError(d.error || d.detail || `策略切换失败 (HTTP ${r.status})`)
+          return
+        }
+        if (d.snapshot) {
+          setSnapshot((prev) => ({ ...prev, ...d.snapshot }))
+        }
+        const nextId = d.policy_id ?? policyId
+        const nextFam = d.policy_family ?? settings.robot.policy_family
+        setSettings((prev) => ({
+          ...prev,
+          robot: {
+            ...prev.robot,
+            policy_id: nextId,
+            policy_family: nextFam,
+            checkpoint_path: d.checkpoint_path ?? prev.robot.checkpoint_path,
+            base_vlm_path: d.base_vlm_path ?? prev.robot.base_vlm_path,
+            n_action_steps: d.n_action_steps ?? prev.robot.n_action_steps,
+          },
+        }))
+        const shortName = getPolicyShortName({ id: nextId, family: nextFam })
+        const msg =
+          d.mode === 'hot_switched'
+            ? `已零掉力矩热切至 ${shortName} (${(d.vram_used_gb ?? 0).toFixed(1)} GB · ${(d.load_time_s ?? 0).toFixed(1)}s)`
+            : `已切换默认 VLA 策略为 ${shortName}，正在同步入场体检…`
+        setPolicySwitchNotice(msg)
+        setStatusNotice(msg)
+        void refreshSystemState()
+      } catch (err) {
+        setPolicySwitchError(`策略切换请求异常：${String(err)}`)
+      } finally {
+        setSwitchingPolicyId(null)
+      }
+    },
+    [switchingPolicyId, settings.robot.policy_family, refreshSystemState],
+  )
+
+  const handleSwitchNaiveMode = useCallback(() => {
     voiceClientRef.current?.stop()
-    if (onSwitchToDebug) {
-      onSwitchToDebug()
+    if (onSwitchToNaive) {
+      onSwitchToNaive()
       return
     }
     const url = new URL(window.location.href)
-    url.searchParams.set('mode', 'debug')
+    url.searchParams.set('mode', 'naive')
     url.searchParams.delete('gate')
     url.searchParams.delete('qaPreview')
     window.location.assign(url.toString())
-  }, [onSwitchToDebug])
+  }, [onSwitchToNaive])
 
   // Direct zero-LLM robot controls
   const runRobotOp = useCallback(
@@ -1873,6 +1973,11 @@ export default function CyberFactoryApp({
           selectedUserCamDeviceId={selectedUserCamDeviceId}
           micLabel={micLabel}
           gazeCameraEnabled={gazeCameraEnabled}
+          policies={manifestPolicies}
+          switchingPolicyId={switchingPolicyId}
+          policySwitchError={policySwitchError}
+          onSelectPolicy={(pid) => void handleSwitchPolicy(pid)}
+          onOpenCompareModal={() => setCompareModalOpen(true)}
           onSelectInteractionMode={(mode: InteractionMode) => void handleUpdateSettings({ interaction_mode: mode })}
           onSelectVoiceTier={(tier: VoiceTier) => void handleUpdateSettings({ voice_tier: tier })}
           onSelectVoiceModel={(patch) => void handleUpdateSettings(patch)}
@@ -1915,6 +2020,10 @@ export default function CyberFactoryApp({
             language={settings.language}
             modelPillLabel={resolvedPipeline.topPillLabel}
             modelPillBillable={resolvedPipeline.billable}
+            activePolicyShortLabel={getPolicyShortName({
+              id: snapshot.policy_id || settings.robot.policy_id,
+              family: snapshot.policy_family || settings.robot.policy_family,
+            })}
             activeRunId={activeRunId}
             videoRecordingActive={videoRecordingActive}
             inspectorOpen={inspectorOpen}
@@ -1926,6 +2035,7 @@ export default function CyberFactoryApp({
             onToggleDrawer={() => setDrawerOpen((v) => !v)}
             onTogglePureShowcase={() => setPureShowcase((v) => !v)}
             onOpenSettings={() => openSettingsTab('voice_vlm')}
+            onOpenCompareModal={() => setCompareModalOpen(true)}
             onOpenRecordingSettings={() => openSettingsTab('recording')}
             onEstopClick={() => void handleEstopClick()}
           />
@@ -1939,6 +2049,12 @@ export default function CyberFactoryApp({
                 busyAction={busyAction}
                 statusNotice={statusNotice}
                 hardwareConnected={hardwareConnected}
+                policies={manifestPolicies}
+                activePolicyId={snapshot.policy_id || settings.robot.policy_id}
+                switchingPolicyId={switchingPolicyId}
+                policySwitchError={policySwitchError}
+                onSwitchPolicy={(pid) => void handleSwitchPolicy(pid)}
+                onOpenCompareModal={() => setCompareModalOpen(true)}
                 onClose={() => setDrawerOpen(false)}
                 onSortSku={handleSortSku}
                 onAutoSort={handleAutoSort}
@@ -2011,7 +2127,10 @@ export default function CyberFactoryApp({
         testingVoice={testingVoice}
         activeRunId={activeRunId}
         videoRecordingActive={videoRecordingActive}
+        switchingPolicyId={switchingPolicyId}
         onToggleLiveVideo={handleToggleLiveVideo}
+        onHotSwitchPolicy={handleSwitchPolicy}
+        onOpenCompareModal={() => setCompareModalOpen(true)}
         onClose={() => setSettingsOpen(false)}
         onSaveSettings={handleSaveSettings}
         onTestVoice={handleTestVoice}
@@ -2027,16 +2146,31 @@ export default function CyberFactoryApp({
         onOpenKeyModal={() => setKeyModalOpen(true)}
       />
 
-      {/* Discreet low-key Maintenance switch -> 2D Debug & Trace Inspector (shared backend & station-01 session) */}
+      {/* In-3D 3-Model Policy Switch & Direct Comparison Modal */}
+      <PolicyCompareModal
+        open={compareModalOpen}
+        policies={manifestPolicies}
+        activePolicyId={snapshot.policy_id || settings.robot.policy_id}
+        workerState={snapshot.worker_state}
+        isRealConnected={hardwareConnected}
+        switchingPolicyId={switchingPolicyId}
+        switchNotice={policySwitchNotice}
+        switchError={policySwitchError}
+        uiLang={settings.language === 'en-US' ? 'en' : 'zh'}
+        onSwitchPolicy={(pid) => void handleSwitchPolicy(pid)}
+        onClose={() => setCompareModalOpen(false)}
+      />
+
+      {/* Discreet low-key switch -> Naive Mode (shared backend kernel & station-01 session, zero torque drop) */}
       {!boot.gateS1 && !boot.qaHideHud && !pureShowcase && (
         <button
           type="button"
           className="maintenance-corner-btn"
-          onClick={handleSwitchDebugMode}
-          title="进入工程维修台（查看 Debug 控制台、Harness 架构与全量交互追踪记录）"
-          aria-label="进入工程维修台"
+          onClick={handleSwitchNaiveMode}
+          title="切换至朴素模式 Naive Mode（零 3D 工程台、Harness 架构、三模型对比与追踪记录，共享 station-01 会话）"
+          aria-label="切换至朴素模式 Naive Mode"
         >
-          🔧 维修
+          🧰 朴素模式
         </button>
       )}
 

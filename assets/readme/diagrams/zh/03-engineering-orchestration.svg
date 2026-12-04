@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1296" viewBox="0 0 1160 1296" role="img" aria-labelledby="svg-title svg-desc">
   <title id="svg-title">Alice Sorting Factory v1.4.1 — 完整 16 节点工程编排与并发安全架构图</title>
-  <desc id="svg-desc">Full 5-lane 16-node engineering graph covering 3D/2D entry routing, decoupled Voice+VLM System 2 loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
+  <desc id="svg-desc">Full 5-lane 16-node engineering graph covering 3D Factory/Naive entry routing, decoupled Voice+VLM System 2 loop, System 1 3-model native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -134,9 +134,9 @@
   <rect x="60" y="50" width="298" height="90" rx="11" class="card-entry"/>
   <rect x="71" y="59" width="26" height="19" rx="9.5" class="badge-entry"/>
   <text x="84.0" y="72" text-anchor="middle" class="mono badge-txt">1</text>
-  <text x="72" y="96" class="card-title">3D 赛博车间 &amp; 2D 调试控制台</text>
+  <text x="72" y="96" class="card-title">3D 工厂模式 &amp; 朴素模式入口</text>
   <text x="72" y="115.0" class="mono card-sub">3D 闸门/车间 + Alice VRM + 三屏台</text>
-  <text x="72" y="133.0" class="mono card-sub">四档实时语音 · 原地 🔧 维修切 2D · 双语</text>
+  <text x="72" y="133.0" class="mono card-sub">四档语音 · 🧰 朴素模式切换 · 三模型对比</text>
   </g>
     <g>
   <rect x="402" y="50" width="300" height="90" rx="11" class="card-entry"/>
@@ -226,10 +226,10 @@
   <rect x="60" y="700" width="482" height="110" rx="11" class="card-s1"/>
   <rect x="71" y="709" width="32" height="19" rx="9.5" class="badge-s1"/>
   <text x="87.0" y="722" text-anchor="middle" class="mono badge-txt">T3</text>
-  <text x="72" y="746" class="card-title">System 1 · 原生 30Hz 零限幅单主控 Actor</text>
-  <text x="72" y="765.0" class="mono card-sub">直通 SOFollower.send_action（零软件限幅，完整夹紧预载）</text>
-  <text x="72" y="783.0" class="mono card-sub">依赖原生夹爪硬件保护寄存器 · 4 态单线程 Actor（0 跨线程违例）</text>
-  <text x="72" y="801.0" class="mono card-sub">_active_op_id 世代守卫防热切竞态 · 持续排空 stderr 防死锁</text>
+  <text x="72" y="746" class="card-title">System 1 · 三模型原生 30Hz 零限幅单主控 Actor</text>
+  <text x="72" y="765.0" class="mono card-sub">SmolVLA / π₀.₅ / GR00T N1.7 · IDLE 零掉力矩热切 + 16GB 同帧对比</text>
+  <text x="72" y="783.0" class="mono card-sub">直通 SOFollower.send_action（零软件限幅，完整夹紧预载与硬件保护）</text>
+  <text x="72" y="801.0" class="mono card-sub">_active_op_id 世代守卫 · 4 态单线程 Actor（0 跨线程串口违例）</text>
   </g>
     <g>
   <rect x="592" y="700" width="498" height="110" rx="11" class="card-s1"/>

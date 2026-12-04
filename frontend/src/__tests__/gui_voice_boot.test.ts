@@ -22,17 +22,17 @@ import { verifyMonitorScreenGeometryUvAndNormal } from '../stage/ConveyorRobotMo
 import { ALICE_GATE_POS, FACTORY_VRMA_CLIP_URLS, VRM_ALICE_WASTELAND_URL } from '../stage/sceneConfig'
 import type { AppRuntimeSettings, HealthStatus } from '../types/factory'
 
-describe('Dual boot mode resolution (GUI vs Debug)', () => {
-  it('enforces URL query > window.__ALICE_BOOT_MODE__ > VITE_DEFAULT_UI_MODE > gui default', () => {
-    expect(resolveBootMode('', undefined, undefined)).toBe('gui')
-    expect(resolveBootMode('', 'debug', 'gui')).toBe('debug')
-    expect(resolveBootMode('', 'gui', 'debug')).toBe('gui')
-    expect(resolveBootMode('', undefined, 'debug')).toBe('debug')
-    expect(resolveBootMode('?mode=debug', 'gui', 'gui')).toBe('debug')
-    expect(resolveBootMode('?mode=console', 'gui', 'gui')).toBe('debug')
-    expect(resolveBootMode('?mode=gui', 'debug', 'debug')).toBe('gui')
-    expect(resolveBootMode('?mode=3d', 'debug', 'debug')).toBe('gui')
-    expect(resolveBootMode('?gate=s1', 'debug', 'debug')).toBe('gui')
+describe('Dual boot mode resolution (3D Factory Mode vs Naive Mode)', () => {
+  it('enforces URL query > window.__ALICE_BOOT_MODE__ > VITE_DEFAULT_UI_MODE > 3d-factory default', () => {
+    expect(resolveBootMode('', undefined, undefined)).toBe('3d-factory')
+    expect(resolveBootMode('', 'naive', '3d-factory')).toBe('naive')
+    expect(resolveBootMode('', '3d-factory', 'naive')).toBe('3d-factory')
+    expect(resolveBootMode('', undefined, 'naive')).toBe('naive')
+    expect(resolveBootMode('?mode=naive', '3d-factory', '3d-factory')).toBe('naive')
+    expect(resolveBootMode('?mode=3d-factory', 'naive', 'naive')).toBe('3d-factory')
+    expect(resolveBootMode('?gate=s1', 'naive', 'naive')).toBe('3d-factory')
+    // Legacy aliases are not silently mapped; unknown values fall back to default 3d-factory
+    expect(resolveBootMode('?mode=debug', undefined, undefined)).toBe('3d-factory')
   })
 })
 

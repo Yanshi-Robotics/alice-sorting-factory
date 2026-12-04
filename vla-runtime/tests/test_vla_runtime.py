@@ -1039,3 +1039,18 @@ def test_compare_bench_sequential_16gb_mock_and_dev_samples(tmp_path: Path) -> N
     )
     cli_json = json.loads(cli.stdout)
     assert cli_json["ok"] is True and len(cli_json["results"]) == 2
+
+
+def test_groot_config_only_helper_detects_missing_base_shards(tmp_path: Path) -> None:
+    """Offline groot-n17-3b-config dir without 6 GB base shards must activate config-only init."""
+    from vla_runtime.policy_loader import _has_groot_base_weights
+
+    cfg_only = tmp_path / "groot-n17-3b-config"
+    cfg_only.mkdir()
+    (cfg_only / "config.json").write_text('{"model_type": "Gr00tN1d7"}', encoding="utf-8")
+    (cfg_only / "model.safetensors.index.json").write_text("{}", encoding="utf-8")
+    assert _has_groot_base_weights(cfg_only) is False
+
+    (cfg_only / "model-00001-of-00002.safetensors").write_bytes(b"")
+    assert _has_groot_base_weights(cfg_only) is True
+

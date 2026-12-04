@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="438" viewBox="0 0 1120 438" role="img" aria-labelledby="svg-title svg-desc">
   <title id="svg-title">Alice Sorting Factory v1.4.1 — 三层具身架构总览图</title>
-  <desc id="svg-desc">Three-layer embodied architecture pairing 3D GUI/2D Debug and decoupled Voice+VLM System 2 with native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.</desc>
+  <desc id="svg-desc">Three-layer embodied architecture pairing 3D Factory Mode / Naive Mode and decoupled Voice+VLM System 2 with 3-model native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -104,13 +104,13 @@
 
     <g>
   <rect x="24" y="48" width="200" height="190" rx="11" class="card-entry"/>
-  <rect x="35" y="57" width="118" height="19" rx="9.5" class="badge-entry"/>
-  <text x="94.0" y="70" text-anchor="middle" class="mono badge-txt">3D GUI / 2D 调试</text>
-  <text x="36" y="94" class="card-title">3D 车间与零 LLM 直控</text>
+  <rect x="35" y="57" width="128" height="19" rx="9.5" class="badge-entry"/>
+  <text x="99.0" y="70" text-anchor="middle" class="mono badge-txt">3D 工厂 / 朴素模式</text>
+  <text x="36" y="94" class="card-title">3D 工厂 &amp; 朴素模式</text>
   <text x="36" y="113.0" class="mono card-sub">· 3D 闸门/车间 + Alice VRM</text>
-  <text x="36" y="131.0" class="mono card-sub">· 四档实时语音 &amp; SSE 文字</text>
-  <text x="36" y="149.0" class="mono card-sub">· 直抓单品 / ↩回Rest / ⏸暂停</text>
-  <text x="36" y="167.0" class="mono card-sub">· 持位急停物理按钮 (Esc)</text>
+  <text x="36" y="131.0" class="mono card-sub">· 零 WebGL 朴素模式 + 三模型对比</text>
+  <text x="36" y="149.0" class="mono card-sub">· 四档实时语音 &amp; SSE 文字</text>
+  <text x="36" y="167.0" class="mono card-sub">· 零 LLM 直控 / 持位急停 (Esc)</text>
   </g>
 
     <g>
@@ -128,10 +128,10 @@
   <rect x="596" y="48" width="232" height="190" rx="11" class="card-s1"/>
   <rect x="607" y="57" width="124" height="19" rx="9.5" class="badge-s1"/>
   <text x="669.0" y="70" text-anchor="middle" class="mono badge-txt">SYSTEM 1 · 30 Hz</text>
-  <text x="608" y="94" class="card-title">SmolVLA 原生小脑</text>
-  <text x="608" y="113.0" class="mono card-sub">· 原生 LeRobot 0.6.1 零限幅透传</text>
-  <text x="608" y="131.0" class="mono card-sub">· 完整夹爪 PD 预载 + 硬件保护</text>
-  <text x="608" y="149.0" class="mono card-sub">· 上限 20s · 可选被动回位早停</text>
+  <text x="608" y="94" class="card-title">三模型 VLA 原生小脑</text>
+  <text x="608" y="113.0" class="mono card-sub">· SmolVLA / π₀.₅ / GR00T N1.7</text>
+  <text x="608" y="131.0" class="mono card-sub">· 原生 LeRobot 0.6.1 零限幅透传</text>
+  <text x="608" y="149.0" class="mono card-sub">· IDLE 零掉力矩热切 &amp; 同帧对比</text>
   <text x="608" y="167.0" class="mono card-sub">· 4 态单线程 Actor · 零半空误杀</text>
   </g>
 

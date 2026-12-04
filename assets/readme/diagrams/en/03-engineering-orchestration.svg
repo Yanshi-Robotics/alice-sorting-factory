@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1296" viewBox="0 0 1160 1296" role="img" aria-labelledby="svg-title svg-desc">
   <title id="svg-title">Alice Sorting Factory v1.4.1 — Full 16-Node Engineering Orchestration &amp; Concurrency Safety Graph</title>
-  <desc id="svg-desc">Full 5-lane 16-node engineering graph covering 3D/2D entry routing, decoupled Voice+VLM System 2 loop, System 1 native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
+  <desc id="svg-desc">Full 5-lane 16-node engineering graph covering 3D Factory/Naive entry routing, decoupled Voice+VLM System 2 loop, System 1 3-model native 30Hz passthrough actor, System 0 safety spine, and observability.</desc>
   <style>
   text {
     font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
@@ -134,9 +134,9 @@
   <rect x="60" y="50" width="298" height="90" rx="11" class="card-entry"/>
   <rect x="71" y="59" width="26" height="19" rx="9.5" class="badge-entry"/>
   <text x="84.0" y="72" text-anchor="middle" class="mono badge-txt">1</text>
-  <text x="72" y="96" class="card-title">3D Cyber GUI &amp; 2D Debug Shell</text>
+  <text x="72" y="96" class="card-title">3D Factory Mode &amp; Naive Mode</text>
   <text x="72" y="115.0" class="mono card-sub">3D Gate/Workshop + Alice VRM + 3-Screen</text>
-  <text x="72" y="133.0" class="mono card-sub">4-tier voice · In-place 🔧 Debug · EN/ZH</text>
+  <text x="72" y="133.0" class="mono card-sub">4-tier voice · 🧰 Naive Switch · 3-VLA</text>
   </g>
     <g>
   <rect x="402" y="50" width="300" height="90" rx="11" class="card-entry"/>
@@ -226,10 +226,10 @@
   <rect x="60" y="700" width="482" height="110" rx="11" class="card-s1"/>
   <rect x="71" y="709" width="32" height="19" rx="9.5" class="badge-s1"/>
   <text x="87.0" y="722" text-anchor="middle" class="mono badge-txt">T3</text>
-  <text x="72" y="746" class="card-title">System 1 · Native 30Hz Zero-Clip Single-Owner Actor</text>
-  <text x="72" y="765.0" class="mono card-sub">Direct SOFollower.send_action (zero slew clipping, full PD pinch)</text>
-  <text x="72" y="783.0" class="mono card-sub">Native STS3215 gripper HW protection · 4-state single thread (0 races)</text>
-  <text x="72" y="801.0" class="mono card-sub">_active_op_id generation guard · 256KiB stderr drain · /dev/shm relay</text>
+  <text x="72" y="746" class="card-title">System 1 · 3-Model Native 30Hz Zero-Clip Actor</text>
+  <text x="72" y="765.0" class="mono card-sub">SmolVLA / π₀.₅ / GR00T N1.7 · 0ms IDLE hot-switch + 16GB Compare</text>
+  <text x="72" y="783.0" class="mono card-sub">Direct SOFollower.send_action (zero slew clipping, full PD pinch)</text>
+  <text x="72" y="801.0" class="mono card-sub">_active_op_id generation guard · 4-state single thread · /dev/shm relay</text>
   </g>
     <g>
   <rect x="592" y="700" width="498" height="110" rx="11" class="card-s1"/>

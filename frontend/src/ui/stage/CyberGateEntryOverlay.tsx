@@ -15,8 +15,10 @@ import type {
   GateAccessStatus,
   HealthStatus,
   InteractionMode,
+  ManifestPolicyInfo,
   VoiceTier,
 } from '../../types/factory'
+import { getPolicyColor, getPolicyGateBadge, getPolicyShortName } from '../../console/PolicyCompareView'
 
 export type GateMicPermissionStatus = 'unknown' | 'prompt' | 'granted' | 'denied' | 'unsupported' | 'checking'
 
@@ -36,6 +38,11 @@ export interface CyberGateEntryOverlayProps {
   selectedUserCamDeviceId: string
   micLabel: string
   gazeCameraEnabled: boolean
+  policies: ManifestPolicyInfo[]
+  switchingPolicyId: string | null
+  policySwitchError: string | null
+  onSelectPolicy: (policyId: string) => void
+  onOpenCompareModal: () => void
   onSelectInteractionMode: (mode: InteractionMode) => void
   onSelectVoiceTier: (tier: VoiceTier) => void
   onSelectVoiceModel: (patch: Record<string, unknown>) => void
@@ -67,6 +74,11 @@ export function CyberGateEntryOverlay({
   selectedUserCamDeviceId,
   micLabel,
   gazeCameraEnabled,
+  policies,
+  switchingPolicyId,
+  policySwitchError,
+  onSelectPolicy,
+  onOpenCompareModal,
   onSelectInteractionMode,
   onSelectVoiceTier,
   onSelectVoiceModel,
@@ -489,11 +501,57 @@ export function CyberGateEntryOverlay({
         </section>
       )}
 
-      {/* Block 4: Combined Plan + VLM + Mic + Cameras + Motors Gate Checklist */}
+      {/* Block 4: System-1 VLA Policy Selector & Pre-Connect 3-Model Comparison */}
+      <section className="gate-block">
+        <div className="gate-block-title">
+          <strong>4. System-1 VLA 策略模型（SmolVLA V2 / π₀.₅ V2 / GR00T N1.7 V2）</strong>
+          <div className="gate-title-actions">
+            <button
+              type="button"
+              className="mini-toggle-btn ok"
+              disabled={entering}
+              onClick={onOpenCompareModal}
+              title="无需接真机，直接打开三模型直出对比测试弹窗（支持 V2 Dev 样本与实时双摄）"
+            >
+              ⚖️ 三模型对比测试
+            </button>
+          </div>
+        </div>
+        <div className="gate-policy-grid">
+          {policies.map((pol) => {
+            const selected = settings.robot.policy_id === pol.id
+            const badge = getPolicyGateBadge(pol, false)
+            const vram = (pol.estimated_vram_gb ?? pol.vram_estimate_gb).toFixed(1)
+            return (
+              <button
+                key={pol.id}
+                type="button"
+                className={`tier-card gate-policy-card ${selected ? 'selected' : ''}`}
+                style={{ borderColor: selected ? getPolicyColor(pol.family) : undefined }}
+                disabled={entering || switchingPolicyId !== null || !pol.weights_present}
+                onClick={() => onSelectPolicy(pol.id)}
+              >
+                <div className="tier-card-top">
+                  <span className="tier-name">{getPolicyShortName(pol)}</span>
+                  <span className={`tier-pill ${badge.tone === 'pass' ? 'ok' : 'warn'}`}>
+                    {switchingPolicyId === pol.id ? '切换中…' : badge.text}
+                  </span>
+                </div>
+                <small className="tier-desc">
+                  {pol.weights_present ? '✓ 本地权重就绪' : '⚠ 未下载'} · {vram} GB · H={pol.chunk_size ?? 50}
+                </small>
+              </button>
+            )
+          })}
+        </div>
+        {policySwitchError && <div className="gate-check-hint">{policySwitchError}</div>}
+      </section>
+
+      {/* Block 5: Combined Plan + VLM + Mic + Cameras + Motors Gate Checklist */}
       <section className="gate-block">
         <div className="gate-block-title">
           <strong>
-            4. 入场综合安检 ({configCheck ? `${passedCheckCount}/${totalCheckCount}` : '…'})
+            5. 入场综合安检 ({configCheck ? `${passedCheckCount}/${totalCheckCount}` : '…'})
           </strong>
           <div className="gate-title-actions">
             <button type="button" className="mini-toggle-btn" disabled={entering} onClick={onOpenKeyModal}>

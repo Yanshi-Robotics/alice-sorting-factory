@@ -1,9 +1,11 @@
 import {
   SKU_META,
   type ChatBubble,
+  type ManifestPolicyInfo,
   type SkuSlotId,
   type StationSnapshot,
 } from '../../types/factory'
+import { getPolicyColor, getPolicyShortName } from '../../console/PolicyCompareView'
 
 const JOINT_ORDER: Array<{ key: string; label: string }> = [
   { key: 'shoulder_pan.pos', label: 'PAN' },
@@ -21,6 +23,12 @@ export interface FactoryQuickControlDrawerProps {
   busyAction: string | null
   statusNotice: string | null
   hardwareConnected: boolean
+  policies: ManifestPolicyInfo[]
+  activePolicyId: string
+  switchingPolicyId: string | null
+  policySwitchError: string | null
+  onSwitchPolicy: (policyId: string) => void
+  onOpenCompareModal: () => void
   onClose: () => void
   onSortSku: (sku: SkuSlotId) => void
   onAutoSort: () => void
@@ -37,6 +45,12 @@ export function FactoryQuickControlDrawer({
   busyAction,
   statusNotice,
   hardwareConnected,
+  policies,
+  activePolicyId,
+  switchingPolicyId,
+  policySwitchError,
+  onSwitchPolicy,
+  onOpenCompareModal,
   onClose,
   onSortSku,
   onAutoSort,
@@ -47,6 +61,12 @@ export function FactoryQuickControlDrawer({
 }: FactoryQuickControlDrawerProps) {
   if (!open) return null
   const disabledOps = busyAction !== null || snapshot.estop_latched || !hardwareConnected
+  const canSwitchPolicyNow =
+    switchingPolicyId === null &&
+    !snapshot.estop_latched &&
+    snapshot.worker_state !== 'warming_up' &&
+    snapshot.worker_state !== 'running_sort' &&
+    snapshot.worker_state !== 'returning_rest'
 
   return (
     <aside className="dispatch-drawer" aria-label="车间直控与遥测抽屉">
@@ -55,6 +75,35 @@ export function FactoryQuickControlDrawer({
         <button type="button" className="mini-toggle-btn" onClick={onClose}>
           收起
         </button>
+      </div>
+
+      {/* Live 3-Model VLA Policy Hot-Switch & Compare Test */}
+      <div className="drawer-section">
+        <div className="drawer-title-row">
+          <span>🦾 VLA 策略热切 ({hardwareConnected ? 'IDLE 0 ms 掉力矩' : '离机预选'})</span>
+          <button type="button" className="mini-toggle-btn ok" onClick={onOpenCompareModal}>
+            ⚖️ 三模型对比
+          </button>
+        </div>
+        <div className="drawer-policy-row">
+          {policies.map((pol) => {
+            const active = pol.id === activePolicyId
+            return (
+              <button
+                key={pol.id}
+                type="button"
+                className={`mini-toggle-btn drawer-policy-btn ${active ? 'ok' : ''}`}
+                style={{ borderColor: active ? getPolicyColor(pol.family) : undefined }}
+                disabled={!canSwitchPolicyNow || !pol.weights_present}
+                onClick={() => onSwitchPolicy(pol.id)}
+                title={`${pol.label} (${(pol.estimated_vram_gb ?? pol.vram_estimate_gb).toFixed(1)} GB · H=${pol.chunk_size ?? 50})`}
+              >
+                {switchingPolicyId === pol.id ? '切换中…' : getPolicyShortName(pol)}
+              </button>
+            )
+          })}
+        </div>
+        {policySwitchError && <p className="gate-check-hint">{policySwitchError}</p>}
       </div>
 
       {/* Zero-LLM Direct Sort Buttons */}

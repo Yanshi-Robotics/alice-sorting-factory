@@ -14,6 +14,7 @@ export interface TopFactoryBarProps {
   language: LanguageMode
   modelPillLabel: string
   modelPillBillable: boolean
+  activePolicyShortLabel?: string
   activeRunId?: string | null
   videoRecordingActive?: boolean
   inspectorOpen: boolean
@@ -25,6 +26,7 @@ export interface TopFactoryBarProps {
   onToggleDrawer: () => void
   onTogglePureShowcase: () => void
   onOpenSettings: () => void
+  onOpenCompareModal?: () => void
   onOpenRecordingSettings?: () => void
   onEstopClick: () => void
 }
@@ -82,6 +84,7 @@ export function TopFactoryBar({
   language,
   modelPillLabel,
   modelPillBillable,
+  activePolicyShortLabel,
   activeRunId,
   videoRecordingActive,
   inspectorOpen,
@@ -93,6 +96,7 @@ export function TopFactoryBar({
   onToggleDrawer,
   onTogglePureShowcase,
   onOpenSettings,
+  onOpenCompareModal,
   onOpenRecordingSettings,
   onEstopClick,
 }: TopFactoryBarProps) {
@@ -132,6 +136,16 @@ export function TopFactoryBar({
             <span>{modelPillLabel}</span>
             {!modelPillBillable && <em className="model-pill-free">$0</em>}
           </button>
+          {activePolicyShortLabel && (
+            <button
+              type="button"
+              className="ghost-cyber-btn vla-policy-top-btn"
+              onClick={onOpenCompareModal ?? onOpenSettings}
+              title="当前激活 System-1 VLA 策略（点击打开三模型热切与直出对比测试弹窗）"
+            >
+              🦾 {activePolicyShortLabel} · ⚖️ 对比
+            </button>
+          )}
           {(activeRunId || videoRecordingActive) && (
             <button
               type="button"

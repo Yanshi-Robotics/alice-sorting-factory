@@ -2,14 +2,17 @@
 """Dual-mode launcher for alice-sorting-factory v1.4.1.
 
 Supports two explicit launch modes backed by the exact same FastAPI + SO-101 VLA gateway:
-  1. 3D GUI mode  (`--mode gui`)   : Full 3D Cyber Gate Entrance + Sorting Workshop + Wasteland Alice + 3-Screen Bay
-  2. Debug mode   (`--mode debug`) : Pure 2D Engineering Harness Console (zero 3D / zero WebGL / zero Three.js load)
+  1. 3D Factory Mode (`3d-factory`, default): Full 3D Cyber Gate Entrance + Sorting Workshop + Wasteland Alice + 3-Screen Bay
+  2. Naive Mode      (`naive`)              : Pure 2D Engineering Harness Console (zero 3D / zero WebGL / zero Three.js load)
 
 Examples:
-  python3 scripts/launch.py --mode gui
-  python3 scripts/launch.py --mode debug
-  python3 scripts/launch.py --mode gui --dev
-  python3 scripts/launch.py --mode debug --dev
+  python3 scripts/launch.py                       # Default: 3D Factory Mode (3d-factory)
+  python3 scripts/launch.py 3d-factory            # Positional 3D Factory Mode
+  python3 scripts/launch.py naive                 # Positional Naive Mode
+  python3 scripts/launch.py --mode 3d-factory
+  python3 scripts/launch.py --mode naive
+  python3 scripts/launch.py --mode 3d-factory --dev
+  python3 scripts/launch.py --mode naive --dev
 """
 from __future__ import annotations
 
@@ -24,12 +27,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
 FRONTEND_DIR = REPO_ROOT / "frontend"
+VALID_MODES = ("3d-factory", "naive")
 
 
 def _normalize_mode(raw: str | None) -> str:
-    val = (raw or "gui").strip().lower()
-    if val not in ("gui", "debug"):
-        raise SystemExit(f"[launch] Invalid --mode '{raw}'. Expected 'gui' or 'debug'.")
+    val = (raw or "3d-factory").strip().lower()
+    if val not in VALID_MODES:
+        raise SystemExit(
+            f"[launch] Invalid mode '{raw}'. Expected '3d-factory' or 'naive' (default: '3d-factory')."
+        )
     return val
 
 
@@ -45,11 +51,11 @@ def _ensure_frontend_dist(force_build: bool) -> None:
 
 def _print_banner(mode: str, url: str, dev: bool, backend_port: int | None = None) -> None:
     mode_label = (
-        "3D GUI (Cyber Gate + Sorting Workshop + Wasteland Alice)"
-        if mode == "gui"
-        else "Debug Engineering Console (Zero-3D / Zero-WebGL)"
+        "3D Factory Mode (Cyber Gate + Sorting Workshop + Wasteland Alice)"
+        if mode == "3d-factory"
+        else "Naive Mode (Zero-3D / Zero-WebGL Engineering Console)"
     )
-    alt_mode = "debug" if mode == "gui" else "gui"
+    alt_mode = "naive" if mode == "3d-factory" else "3d-factory"
     print("=" * 76, flush=True)
     print(f"  Alice Sorting Factory v1.4.1 — {mode_label}", flush=True)
     print(f"  Mode         : {mode} ({'Vite HMR + FastAPI' if dev else 'Unified single-process'})", flush=True)
@@ -62,13 +68,20 @@ def _print_banner(mode: str, url: str, dev: bool, backend_port: int | None = Non
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Launch alice-sorting-factory in 3D GUI mode or zero-3D Debug mode."
+        description="Launch alice-sorting-factory in 3D Factory Mode (default) or Naive Mode."
+    )
+    parser.add_argument(
+        "mode_pos",
+        nargs="?",
+        choices=VALID_MODES,
+        default=None,
+        help="Optional positional launch mode: '3d-factory' (default) or 'naive'.",
     )
     parser.add_argument(
         "--mode",
-        choices=("gui", "debug"),
-        default=os.environ.get("ALICE_UI_MODE", "gui").strip().lower() or "gui",
-        help="UI launch mode: 'gui' (3D Cyber Gate & Workshop) or 'debug' (zero-3D Engineering Console).",
+        choices=VALID_MODES,
+        default=None,
+        help="UI launch mode: '3d-factory' (3D Cyber Gate & Workshop, default) or 'naive' (zero-3D Naive Mode).",
     )
     parser.add_argument(
         "--dev",
@@ -94,7 +107,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="open_browser",
         help="Open the application URL in the system default browser.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.mode_pos is not None and args.mode is not None and args.mode_pos != args.mode:
+        parser.error(f"Conflicting mode arguments: positional '{args.mode_pos}' vs --mode '{args.mode}'.")
+    resolved = args.mode or args.mode_pos or os.environ.get("ALICE_UI_MODE", "3d-factory").strip().lower() or "3d-factory"
+    args.mode = _normalize_mode(resolved)
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:

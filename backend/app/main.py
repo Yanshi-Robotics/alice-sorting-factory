@@ -45,12 +45,12 @@ mimetypes.add_type("application/wasm", ".wasm")
 mimetypes.add_type("application/javascript", ".mjs")
 
 
-def _normalize_ui_mode(raw: str | None) -> Literal["gui", "debug"]:
-    val = (raw or "gui").strip().lower()
-    return "debug" if val == "debug" else "gui"
+def _normalize_ui_mode(raw: str | None) -> Literal["3d-factory", "naive"]:
+    val = (raw or "3d-factory").strip().lower()
+    return "naive" if val == "naive" else "3d-factory"
 
 
-def _render_spa_index(index_html: Path, default_ui_mode: Literal["gui", "debug"]) -> HTMLResponse:
+def _render_spa_index(index_html: Path, default_ui_mode: Literal["3d-factory", "naive"]) -> HTMLResponse:
     raw = index_html.read_text(encoding="utf-8")
     boot_script = f"<script>window.__ALICE_BOOT_MODE__={json.dumps(default_ui_mode)};</script>"
     if "</head>" in raw:
@@ -63,7 +63,7 @@ def _render_spa_index(index_html: Path, default_ui_mode: Literal["gui", "debug"]
 def _mount_frontend_spa(
     app: FastAPI,
     dist_dir: Path,
-    default_ui_mode: Literal["gui", "debug"] = "gui",
+    default_ui_mode: Literal["3d-factory", "naive"] = "3d-factory",
 ) -> None:
     resolved_root = dist_dir.resolve()
     index_html = resolved_root / "index.html"
@@ -101,7 +101,7 @@ def create_app(
     frontend_dist_dir: Path | None = None,
     serve_frontend: bool = True,
     client_disconnect_grace_s: float = 3.0,
-    default_ui_mode: Literal["gui", "debug"] | None = None,
+    default_ui_mode: Literal["3d-factory", "naive"] | None = None,
 ) -> FastAPI:
     shutdown_event = asyncio.Event()
 

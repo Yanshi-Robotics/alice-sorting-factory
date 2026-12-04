@@ -81,8 +81,8 @@ MEASURED_REST_JOINTS_DEG: dict[str, float] = {
 
 PREFLIGHT_LABELS_ZH: dict[str, str] = {
     "vla_venv_ready": "VLA 独立环境 (torch + lerobot)",
-    "weights_ready": "SmolVLA 策略权重",
-    "offline_base_vlm_ready": "SmolVLM2-500M 离线底座",
+    "weights_ready": "VLA 策略权重",
+    "offline_base_vlm_ready": "VLA 离线基座依赖",
     "calibration_ready": "SO-101 从臂关节标定档",
     "profile_ready": "工位配置与 Rest 安全包络",
     "serial_port_ready": "SO-101 串口总线",
@@ -2354,6 +2354,7 @@ class VlaSupervisorManager:
 
         settings = self._settings_store.get()
         policy_specs: list[dict[str, Any]] = []
+        max_candidate_vram_gb = 0.0
         for pid in req.policy_ids:
             entry = get_manifest_policy(pid)
             if entry is None:
@@ -2371,6 +2372,8 @@ class VlaSupervisorManager:
                     "pairwise_deltas": [],
                     "error": f"未知策略 ID：{pid}",
                 }
+            cand_vram = float(entry.get("estimated_vram_gb") or entry.get("vram_estimate_gb") or 2.5)
+            max_candidate_vram_gb = max(max_candidate_vram_gb, cand_vram)
             base_dep = check_policy_base_dependency(
                 str(entry["family"]),
                 (entry.get("offline_base_deps") or [None])[0],
@@ -2388,6 +2391,39 @@ class VlaSupervisorManager:
                     "offline_v2_metrics": entry.get("offline_v2_metrics"),
                 }
             )
+
+        # 16 GB VRAM coexistence guardrail: prevent live heavy worker (pi05/groot ~8-8.5 GB) + compare subprocess OOM
+        if not req.mock_mode and settings.robot.device == "cuda" and self.is_hardware_connected():
+            active_entry = get_manifest_policy(settings.robot.policy_id)
+            est_active = float(
+                (active_entry or {}).get("estimated_vram_gb")
+                or (active_entry or {}).get("vram_estimate_gb")
+                or (8.5 if settings.robot.policy_family == "groot" else 8.0 if settings.robot.policy_family == "pi05" else 2.5)
+            )
+            resident_vram_gb = max(
+                float(self.vla_capabilities.vram_used_gb) if self.vla_capabilities is not None else 0.0,
+                est_active,
+            )
+            projected_peak_gb = round(resident_vram_gb + max_candidate_vram_gb, 1)
+            if projected_peak_gb > 14.5:
+                return {
+                    "ok": False,
+                    "compare_id": f"cmp-vram-guard-{uuid.uuid4().hex[:6]}",
+                    "created_at_iso": datetime.now(timezone.utc).isoformat(),
+                    "source": req.source,
+                    "task": req.task,
+                    "seed": req.seed,
+                    "sequential_16gb_mode": True,
+                    "mock_mode": req.mock_mode,
+                    "observation": {"source": req.source, "task": req.task, "state_deg": []},
+                    "results": [],
+                    "pairwise_deltas": [],
+                    "error": (
+                        f"16 GB 显存共存保护拦截：当前连机 Worker 已驻留 {settings.robot.policy_id} "
+                        f"(约 {resident_vram_gb:.1f} GB)，叠加对比候选峰值约 {projected_peak_gb:.1f} GB > 14.5 GB 安全线。"
+                        "请先在 IDLE 态热切至轻量 SmolVLA V2 (2.5 GB) 或断开真机连接后再运行真卡三模型对比。"
+                    ),
+                }
 
         joint_keys = (
             "shoulder_pan.pos",

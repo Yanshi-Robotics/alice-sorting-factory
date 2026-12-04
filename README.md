@@ -1,12 +1,12 @@
 # Alice Sorting Factory
 
-[![Release](https://img.shields.io/badge/Release-v1.4.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.1) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](docs/architecture.md) [![UI](https://img.shields.io/badge/UI-3D%20GUI%20%2B%202D%20Debug-7c3aed?style=flat-square)](docs/configuration.md)
+[![Release](https://img.shields.io/badge/Release-v1.4.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v1.4.1) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](docs/architecture.md) [![UI](https://img.shields.io/badge/UI-3D%20Factory%20%2B%20Naive%20Mode-7c3aed?style=flat-square)](docs/configuration.md)
 
 English · [简体中文](docs/i18n/zh/README.md)
 
-**An open-source 3D Physical-AI sorting application and safety harness for the desktop SO-101 robot arm.** It pairs a 3D Cyber Gate & Sorting Workshop interface (`Wasteland Alice` VRM 1.0, 4-tier real-time voice, live 3-screen camera bay, and an in-place zero-WebGL 2D Debug view) with decoupled **System 2** Vision (`vlm:`) + Voice/Dialogue tool calling and a self-contained **System 1 / System 0** LeRobot `0.6.1` hardware runtime (`vla-runtime/`).
+**An open-source 3D Physical-AI sorting application and safety harness for the desktop SO-101 robot arm.** It pairs **3D Factory Mode** (`3d-factory`, default — Cyber Gate & Sorting Workshop, `Wasteland Alice` VRM 1.0, 4-tier real-time voice, live 3-screen camera bay, and 3-model VLA control/compare) and zero-WebGL **Naive Mode** (`naive` — lightweight engineering console & side-by-side benchmark bench) with decoupled **System 2** Vision (`vlm:`) + Voice/Dialogue tool calling and a self-contained **System 1 / System 0** LeRobot `0.6.1` hardware runtime (`vla-runtime/`).
 
-**Scope & verification boundary**: Targets Linux (`x86_64`) with a physical SO-101 follower arm, `TOP` + `WRIST` USB cameras, and an NVIDIA CUDA GPU. Ships the `SmolVLA` V2 checkpoint ([`yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130`](https://huggingface.co/yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130), `best-step-017500`, offline gates passed, pending physical robot verification) with `π₀.₅` and `GR00T N1.7` slots reserved in [`policies/MANIFEST.json`](policies/MANIFEST.json). Startup never opens serial ports or energizes motors; real hardware engages only after all required checks pass and the operator explicitly clicks connect.
+**Scope & verification boundary**: Targets Linux (`x86_64`) with a physical SO-101 follower arm, `TOP` + `WRIST` USB cameras, and an NVIDIA CUDA GPU (`16 GB` RTX 5070 Ti verified for all 3 V2 models sequentially). Supports all three published Season 1 V2 policies in [`policies/MANIFEST.json`](policies/MANIFEST.json) with zero-drop `IDLE` hot-switching and direct side-by-side comparison: **SmolVLA V2** ([`yanshi-robotics/so101-smolvla-snack-sorting-v2`](https://huggingface.co/yanshi-robotics/so101-smolvla-snack-sorting-v2) @ `v2.0.0-best-step-017500`, default, all offline gates pass), **π₀.₅ V2 Full-FT** ([`yanshi-robotics/so101-pi05-snack-sorting-v2`](https://huggingface.co/yanshi-robotics/so101-pi05-snack-sorting-v2) @ `v2.0.0-best-step-027000`), and **GR00T N1.7 V2** ([`yanshi-robotics/so101-groot-snack-sorting-v2`](https://huggingface.co/yanshi-robotics/so101-groot-snack-sorting-v2) @ `v2.0.0-best-step-012500`) — all offline-benchmarked on the shared 24-episode V2 dev split (`yanshi-robotics/so101-snack-sorting-v2-dev@v2.0.0`), pending physical robot rollout verification. Startup never opens serial ports or energizes motors; real hardware engages only after all required checks pass and the operator explicitly clicks connect.
 
 [Quick Start](#quick-start) · [Models & Voice Tiers](#models--voice-tiers) · [Architecture](docs/architecture.md) · [Configuration & Hardware](docs/configuration.md) · [Safety & Limits](#safety--current-limits)
 
@@ -29,7 +29,8 @@ English · [简体中文](docs/i18n/zh/README.md)
 ## What's in v1.4.1
 
 - **Unified VLM System-2 ReAct + Thin Voice Front-End**: Backend `vlm:` (`UnifiedConversationHub` + `StationAgentBridge`) is the sole owner of `TOP + WRIST` visual inspection and multi-step ReAct orchestration across both 3D voice and 2D text modes. End-to-end audio models (`gpt-realtime`, `gemini-3.8-live`) stay strictly thin conversational front-ends (listening, speaking, barge-in, `>= 5 s` silence banter, `<1 ms` E-Stop, and thin bridge tools `dispatch_station_task` / `cancel_station_task` / `get_station_status`) and never directly invoke physical robot or VLM tools.
-- **Unified 3D GUI + Zero-WebGL 2D Debug**: Launch into the 3D Cyber Gate & Sorting Workshop (`make start` / `make run-gui`) with Wasteland Alice (`alice-wasteland-v1.vrm`), WASM `wLipSync`, and a live 3-screen camera rig (`TOP`, `WRIST`, `MAIN`), or switch in-place via the bottom-left **🔧 维修** button to the 2D Engineering Console (`make run-debug` for zero-WebGL launch) without disconnecting SO-101.
+- **3D Factory Mode + Zero-WebGL Naive Mode**: Boots into **3D Factory Mode** by default (`make run` / `make run-3d-factory` / `python3 scripts/launch.py [3d-factory]`) with Wasteland Alice (`alice-wasteland-v1.vrm`), WASM `wLipSync`, and a live 3-screen camera rig (`TOP`, `WRIST`, `MAIN`), or launches directly into zero-WebGL **Naive Mode** (`make run-naive` / `python3 scripts/launch.py naive`). Operators can also switch bidirectionally in-place (**`🧰 朴素模式`** ↔ **`🏭 3D Factory Mode`**) over the shared `station-01` session without disconnecting SO-101 or dropping torque.
+- **3-Model VLA Fleet, Zero-Drop Hot-Switch & Direct Compare (Both Modes)**: Switch between **SmolVLA V2**, **π₀.₅ V2**, and **GR00T N1.7 V2** pre-connect or live during `IDLE` hold (`0 ms` torque drop, zero `robot.disconnect()`) and launch sequential 16 GB VRAM side-by-side trajectory + counterfactual language comparisons directly from **both** **3D Factory Mode** (Gate Block 4, Top Bar VLA chip, Quick Control Drawer, Settings Center, and `⚖️ Compare` Modal) and **Naive Mode** (`Cockpit` + `⚖️ Compare` tab).
 - **Hardened Precondition Guards & Per-Run Flight Recorder**: Enforces `precondition_stale_inventory`, `precondition_target_absent`, and `precondition_arm_out_of_rest` invariants before physical dispatch; archives complete correlated structured logs + VLM frames per run (`RunRecorder`, `temp/runs/YYYY-MM-DD/run-.../`) with toggleable rolling camera MP4 caps in Settings; includes draft-transaction Settings (`Cancel`/`Save`, per-voice audition, 6-slot active pipeline + GPU VRAM telemetry), SSE streaming chat with cancel, and Pure Showcase Mode (`H`).
 - **3 Physical Minimal Invariants**: Single-owner `SOFollower` thread (`0 ms` torque-drop task switching), `<1 ms` `SIGUSR1` hold-position E-Stop (`Goal_Position = Present_Position`), and exclusive `/dev/shm` V4L2 camera relay (`TOP` + `WRIST` only for VLM; `MAIN` human-only).
 
@@ -47,7 +48,17 @@ System 2 plans with 4 single-purpose atomic tools (`get_arm_pose_status`, `inspe
   <img src="assets/readme/diagrams/en/03-engineering-orchestration.svg" alt="Alice Sorting Factory v1.4.1 — Full 16-Node Harness Engineering Orchestration & Concurrency Safety Graph" width="960">
 </div>
 
-See [`docs/architecture.md`](docs/architecture.md) for the standalone ReAct state machine diagram (`02`) and full safety invariants (all three diagrams are also interactive inside the 2D Debug **`🗺 Architecture`** tab).
+See [`docs/architecture.md`](docs/architecture.md) for the standalone ReAct state machine diagram (`02`) and full safety invariants (all three diagrams are also interactive inside the Naive Mode **`🗺 Architecture`** tab).
+
+### Published V2 Three-Model VLA Fleet (Shared 24-Episode Dev Split, 192 Frames)
+
+All three models are registered in [`policies/MANIFEST.json`](policies/MANIFEST.json) with SHA-256 verification and evaluated offline on [`yanshi-robotics/so101-snack-sorting-v2-dev@v2.0.0`](https://huggingface.co/datasets/yanshi-robotics/so101-snack-sorting-v2-dev) (physical robot rollout status: `[PENDING PHYSICAL ROLLOUT]`):
+
+| Model | Public Release Repo & Tag | Precision / VRAM | H15 Arm5 MAE | t0 Overall MAE | DN Max | Language Pan Spread | Offline Gates |
+|---|---|---|---|---|---|---|---|
+| **SmolVLA V2** *(default)* | [`so101-smolvla-snack-sorting-v2`](https://huggingface.co/yanshi-robotics/so101-smolvla-snack-sorting-v2) (`v2.0.0-best-step-017500`) | `fp32_expert` / `~2.5 GB` | `4.067°` | `2.592°` | `0.980×` | `17.002°` | **ALL PASS** |
+| **π₀.₅ V2 Full-FT** | [`so101-pi05-snack-sorting-v2`](https://huggingface.co/yanshi-robotics/so101-pi05-snack-sorting-v2) (`v2.0.0-best-step-027000`) | `selective_bf16` / `~8.0 GB` | **`3.705°`** | **`2.309°`** | **`0.797×`** | `2.156°` | DN PASS · Lang FAIL |
+| **GR00T N1.7 V2** | [`so101-groot-snack-sorting-v2`](https://huggingface.co/yanshi-robotics/so101-groot-snack-sorting-v2) (`v2.0.0-best-step-012500`) | `bf16_sdpa` / `~8.5 GB` | `5.561°` | `4.379°` | `1.530×` (`j4`) | `11.926°` | Lang PASS · DN FAIL |
 
 ### Sorting Task (`dual-snack-sorting-sort-v1`)
 
@@ -61,7 +72,7 @@ See [`docs/architecture.md`](docs/architecture.md) for the standalone ReAct stat
 
 ## Quick Start
 
-**Prerequisites**: Linux (`V4L2`, Python `3.11+`, `uv` optional, Node.js `20+`), calibrated SO-101 follower arm with `TOP` + `WRIST` USB cameras (`640×480` MJPG; optional third-person `MAIN`), and an NVIDIA CUDA GPU (`SmolVLA` uses `~2.4 GB` VRAM).
+**Prerequisites**: Linux (`V4L2`, Python `3.11+`, `uv` optional, Node.js `20+`), calibrated SO-101 follower arm with `TOP` + `WRIST` USB cameras (`640×480` MJPG; optional third-person `MAIN`), and an NVIDIA CUDA GPU (`SmolVLA` `~2.5 GB` VRAM; `π₀.₅` `~8.0 GB`; `GR00T N1.7` `~8.5 GB` — all three run sequentially on a single `16 GB` GPU).
 
 ### 1. Install Isolated Environments
 
@@ -77,12 +88,15 @@ make download-models  # Optional: local CPU speech (Silero VAD + SenseVoice + Ko
 ### 2. Pull or Import VLA Weights
 
 ```bash
-make pull-policy      # Download default SmolVLA checkpoint from Hugging Face & verify SHA-256
-# Or import local weights:
-python3 scripts/pull_policy.py --from-local /path/to/your/smolvla-checkpoint
+make pull-policy                                                   # Default SmolVLA V2 (~2.5 GB VRAM)
+python3 scripts/pull_policy.py --policy-id pi05-sort-en3-96ep-v2   # π₀.₅ V2 Full-FT (~8.0 GB VRAM)
+python3 scripts/pull_policy.py --policy-id groot-sort-en3-96ep-v2  # GR00T N1.7 V2 (~8.5 GB VRAM)
+
+# Or import from a local checkpoint directory:
+python3 scripts/pull_policy.py --policy-id smolvla-sort-en3-96ep-v2 --from-local /path/to/checkpoint
 ```
 
-Place `HuggingFaceTB/SmolVLM2-500M-Video-Instruct` under `policies/base/smolvlm2-500m/` for 100% offline warm-loading.
+See [`policies/README.md`](policies/README.md) for offline base dependencies (`policies/base/smolvlm2-500m/`, cached `google/paligemma-3b-pt-224`, and `policies/base/cosmos-reason2-2b-processor/`).
 
 ### 3. Configure Hardware & Keys
 
@@ -94,14 +108,18 @@ ls -l /dev/v4l/by-path/      # Fill cameras.top / wrist / main
 
 Place your follower calibration JSON at `hardware/calibration/follower/so101-follower.json`. Configure API keys directly on the 3D Gate (**🔑 Keys** → gitignored `.api.key/`, `0600`) or via environment variables (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`). Full `config.yaml` reference and hardware walkthrough: [`docs/configuration.md`](docs/configuration.md).
 
-### 4. Launch
+### 4. Launch (`3d-factory` default vs `naive`)
 
 ```bash
-make start        # Build frontend and launch 3D Cyber Factory GUI on http://127.0.0.1:8178
-make run          # Launch immediately if frontend/dist is already built
-make run-debug    # Launch directly into zero-WebGL 2D Debug Console
-make dev          # Developer HMR mode (backend :8179 + Vite :8178)
+make start                  # Build frontend & launch 3D Factory Mode (default) on http://127.0.0.1:8178
+make run                    # Launch 3D Factory Mode immediately if frontend/dist is already built
+make run-3d-factory         # Explicit 3D Factory Mode (same as: python3 scripts/launch.py 3d-factory)
+make run-naive              # Launch zero-WebGL Naive Mode (same as: python3 scripts/launch.py naive)
+make dev                    # Developer HMR in 3D Factory Mode (backend :8179 + Vite :8178)
+make dev-naive              # Developer HMR in Naive Mode
 ```
+
+`scripts/launch.py` and `scripts/dev.py` accept either positional mode (`3d-factory` | `naive`) or `--mode <mode>` (omitting it defaults to `3d-factory`).
 
 ---
 
@@ -125,7 +143,7 @@ Voice/Dialogue and `TOP + WRIST` Vision (`vlm:`) are **decoupled** — choose an
 | `core-harness/` | Pure-Python System-2 package: SKU registry, EN/ZH prompt compiler, ASR/runtime guards, IPC codec |
 | `backend/` | FastAPI gateway: `conversation_hub`, `tool_executor`, decoupled VLM/speech providers, `CameraHub`, VLA supervisor |
 | `vla-runtime/` | Self-contained System-1/0 runtime: LeRobot `0.6.1` zero-clip actor, 3-waypoint retract, `SIGUSR1` E-Stop |
-| `frontend/` | React 19 + TypeScript + Vite app: 3D Cyber Gate/Workshop (R3F + VRM 1.0 + `wLipSync`) & lazy-loaded 2D Debug Console |
+| `frontend/` | React 19 + TypeScript + Vite app: 3D Factory Mode (R3F + VRM 1.0 + `wLipSync` + 3-model Compare modal) & zero-WebGL Naive Mode |
 | `config/` | [`config.example.yaml`](config/config.example.yaml) template (local `config.yaml` is gitignored) |
 | `hardware/` | Station contract ([`so101-sort-en3.json`](hardware/profiles/so101-sort-en3.json)), camera template, gitignored calibration slot |
 | `policies/` | Architecture-isolated weight slots (`base/`, `smolvla/`, `pi05/`, `groot/`) + [`MANIFEST.json`](policies/MANIFEST.json) |
@@ -152,7 +170,7 @@ make audit-oss  # Scan candidate files for secret leaks, host paths, USB serials
 | Area | Current Status (`v1.4.1`) | Boundary / Operator Requirement |
 |---|---|---|
 | **Offline Verification** | Automated CPU tests pass across all 4 layers + `tsc`/`vite build` + `audit-oss` (`0` violations) | Offline checks verify software, IPC, and retract kinematics; they do not substitute for physical calibration |
-| **VLA Policies** | `SmolVLA` V2 checkpoint configured (`yanshi-robotics/so101-smolvla-sort-en3-v2-96ep-20261130@best-step-017500`, offline gates passed; physical robot test pending) | `π₀.₅` and `GR00T N1.7` directories in `policies/MANIFEST.json` are reserved slots (weights not yet published) |
+| **VLA Policies** | All 3 V2 checkpoints published & SHA-256 verified (`SmolVLA V2` ALL PASS default, `π₀.₅ V2` DN PASS / Lang FAIL, `GR00T N1.7 V2` Lang PASS / DN FAIL) | Offline 192-frame benchmark & 16 GB sequential CUDA inference verified; physical SO-101 robot rollout tests remain `[PENDING PHYSICAL ROLLOUT]` |
 | **Physical Hardware** | Linux `x86_64` SO-101 + V4L2 cameras | Keep a physical power cutoff switch within reach; never disconnect `SOFollower` mid-air (disconnect releases torque) |
 
 ---

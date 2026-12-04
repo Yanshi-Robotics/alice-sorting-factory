@@ -1,5 +1,5 @@
 .PHONY: help setup setup-vla pull-policy download-models \
-	run start dev run-gui start-gui dev-gui run-debug start-debug dev-debug \
+	run start dev run-3d-factory start-3d-factory dev-3d-factory run-naive start-naive dev-naive \
 	dev-backend dev-frontend test build audit-oss
 
 BACKEND_DIR := backend
@@ -10,33 +10,33 @@ VLA_PY := $(VLA_DIR)/.venv/bin/python
 PORT ?= 8178
 BACKEND_PORT ?= 8179
 FRONTEND_PORT ?= 8178
-MODE ?= gui
+MODE ?= 3d-factory
 
 help:
-	@echo "alice-sorting-factory v1.4.1 — Cyber Sorting Factory (3D GUI & Zero-3D Debug)"
+	@echo "alice-sorting-factory v1.4.1 — Cyber Sorting Factory (3D Factory Mode & Naive Mode)"
 	@echo ""
-	@echo "  make setup            Create backend/.venv, install gateway + core-harness + frontend deps"
-	@echo "  make setup-vla        Create isolated vla-runtime/.venv (LeRobot 0.6.1 + PyTorch CUDA)"
-	@echo "  make pull-policy      Download or import & SHA-256 verify policies from policies/MANIFEST.json"
-	@echo "  make download-models  Download offline CPU speech models (VAD + ASR + Kokoro v1.1)"
+	@echo "  make setup              Create backend/.venv, install gateway + core-harness + frontend deps"
+	@echo "  make setup-vla          Create isolated vla-runtime/.venv (LeRobot 0.6.1 + PyTorch CUDA)"
+	@echo "  make pull-policy        Download or import & SHA-256 verify policies from policies/MANIFEST.json"
+	@echo "  make download-models    Download offline CPU speech models (VAD + ASR + Kokoro v1.1)"
 	@echo ""
-	@echo "  --- Launch Mode 1: 3D GUI (Cyber Gate + Sorting Workshop + Wasteland Alice + 3-Screen Bay) ---"
-	@echo "  make run-gui          Run unified 3D GUI on http://127.0.0.1:$(PORT)"
-	@echo "  make start-gui        Rebuild frontend and launch unified 3D GUI on http://127.0.0.1:$(PORT)"
-	@echo "  make dev-gui          Run backend (:$(BACKEND_PORT)) + Vite HMR (:$(FRONTEND_PORT)) in 3D GUI mode"
+	@echo "  --- Launch Mode 1: 3D Factory Mode (default: Cyber Gate + Sorting Workshop + Alice VRM) ---"
+	@echo "  make run-3d-factory     Run unified 3D Factory Mode on http://127.0.0.1:$(PORT)"
+	@echo "  make start-3d-factory   Rebuild frontend and launch unified 3D Factory Mode on http://127.0.0.1:$(PORT)"
+	@echo "  make dev-3d-factory     Run backend (:$(BACKEND_PORT)) + Vite HMR (:$(FRONTEND_PORT)) in 3D Factory Mode"
 	@echo ""
-	@echo "  --- Launch Mode 2: Debug Console (Zero-3D / Zero-WebGL Pure Harness UI) ---"
-	@echo "  make run-debug        Run unified zero-3D Debug Console on http://127.0.0.1:$(PORT)"
-	@echo "  make start-debug      Rebuild frontend and launch zero-3D Debug Console on http://127.0.0.1:$(PORT)"
-	@echo "  make dev-debug        Run backend (:$(BACKEND_PORT)) + Vite HMR (:$(FRONTEND_PORT)) in Debug mode"
+	@echo "  --- Launch Mode 2: Naive Mode (Zero-3D / Zero-WebGL Pure Harness Console) ---"
+	@echo "  make run-naive          Run unified zero-3D Naive Mode on http://127.0.0.1:$(PORT)"
+	@echo "  make start-naive        Rebuild frontend and launch unified zero-3D Naive Mode on http://127.0.0.1:$(PORT)"
+	@echo "  make dev-naive          Run backend (:$(BACKEND_PORT)) + Vite HMR (:$(FRONTEND_PORT)) in Naive Mode"
 	@echo ""
 	@echo "  --- Default / Verification ---"
-	@echo "  make run [MODE=gui|debug]    Launch unified app (default MODE=gui)"
-	@echo "  make start [MODE=gui|debug]  Build frontend and launch unified app"
-	@echo "  make dev [MODE=gui|debug]    Run backend + Vite HMR dev servers"
-	@echo "  make test                    Run core-harness, backend, vla-runtime, and frontend tests"
-	@echo "  make build                   Typecheck and build frontend production bundle (frontend/dist)"
-	@echo "  make audit-oss               Run open-source hygiene & leak check across tracked files"
+	@echo "  make run [MODE=3d-factory|naive]    Launch unified app (default MODE=3d-factory)"
+	@echo "  make start [MODE=3d-factory|naive]  Build frontend and launch unified app"
+	@echo "  make dev [MODE=3d-factory|naive]    Run backend + Vite HMR dev servers"
+	@echo "  make test                           Run core-harness, backend, vla-runtime, and frontend tests"
+	@echo "  make build                          Typecheck and build frontend production bundle (frontend/dist)"
+	@echo "  make audit-oss                      Run open-source hygiene & leak check across tracked files"
 
 setup:
 	@if [ ! -x "$(BACKEND_PY)" ]; then python3 -m venv "$(BACKEND_DIR)/.venv"; fi
@@ -68,23 +68,23 @@ start:
 dev:
 	python3 scripts/launch.py --mode $(MODE) --dev --port $(FRONTEND_PORT) --backend-port $(BACKEND_PORT)
 
-run-gui:
-	python3 scripts/launch.py --mode gui --port $(PORT)
+run-3d-factory:
+	python3 scripts/launch.py --mode 3d-factory --port $(PORT)
 
-start-gui:
-	python3 scripts/launch.py --mode gui --port $(PORT) --build
+start-3d-factory:
+	python3 scripts/launch.py --mode 3d-factory --port $(PORT) --build
 
-dev-gui:
-	python3 scripts/launch.py --mode gui --dev --port $(FRONTEND_PORT) --backend-port $(BACKEND_PORT)
+dev-3d-factory:
+	python3 scripts/launch.py --mode 3d-factory --dev --port $(FRONTEND_PORT) --backend-port $(BACKEND_PORT)
 
-run-debug:
-	python3 scripts/launch.py --mode debug --port $(PORT)
+run-naive:
+	python3 scripts/launch.py --mode naive --port $(PORT)
 
-start-debug:
-	python3 scripts/launch.py --mode debug --port $(PORT) --build
+start-naive:
+	python3 scripts/launch.py --mode naive --port $(PORT) --build
 
-dev-debug:
-	python3 scripts/launch.py --mode debug --dev --port $(FRONTEND_PORT) --backend-port $(BACKEND_PORT)
+dev-naive:
+	python3 scripts/launch.py --mode naive --dev --port $(FRONTEND_PORT) --backend-port $(BACKEND_PORT)
 
 dev-backend:
 	ALICE_UI_MODE=$(MODE) sh -c 'cd "$(BACKEND_DIR)" && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port $(BACKEND_PORT) --reload --timeout-graceful-shutdown 2'
