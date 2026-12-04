@@ -297,7 +297,7 @@ export interface AppRuntimeSettings {
     base_url: string
     chat_model: string
     vlm_model: string
-    num_gpu: number
+    num_gpu: number | 'auto'
     num_ctx: number
     disable_thinking: boolean
     keep_alive: string | number

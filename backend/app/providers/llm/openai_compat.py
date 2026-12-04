@@ -122,8 +122,40 @@ def _to_responses_tools(chat_tools: list[dict[str, Any]]) -> list[dict[str, Any]
     return out
 
 
+def _messages_to_ollama_native(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert OpenAI multimodal chat messages (`image_url`) into Ollama native `/api/chat` (`images: [...]`)."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            text_parts: list[str] = []
+            images: list[str] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = str(part.get("type") or "")
+                if ptype in ("text", "input_text"):
+                    t = str(part.get("text") or "").strip()
+                    if t:
+                        text_parts.append(t)
+                elif ptype in ("image_url", "input_image"):
+                    raw_url = part.get("image_url")
+                    url_str = str(raw_url.get("url") if isinstance(raw_url, dict) else (raw_url or ""))
+                    if url_str.startswith("data:") and ";base64," in url_str:
+                        images.append(url_str.split(";base64,", 1)[1])
+                    elif url_str:
+                        images.append(url_str)
+            cloned = {**m, "content": "\n".join(text_parts)}
+            if images:
+                cloned["images"] = images
+            out.append(cloned)
+        else:
+            out.append(dict(m))
+    return out
+
+
 def _messages_to_responses_input(messages: list[dict[str, Any]]) -> tuple[str | None, list[dict[str, Any]]]:
-    """Convert OpenAI Chat messages (including tool_calls & role='tool') to OpenAI Responses API input."""
+    """Convert OpenAI Chat messages (including multimodal `image_url`, `tool_calls`, `role='tool'`) to Responses API input."""
     instructions_parts: list[str] = []
     items: list[dict[str, Any]] = []
     for m in messages:
@@ -133,7 +165,27 @@ def _messages_to_responses_input(messages: list[dict[str, Any]]) -> tuple[str | 
             if txt:
                 instructions_parts.append(txt)
         elif role == "user":
-            items.append({"role": "user", "content": str(m.get("content") or "")})
+            raw_c = m.get("content")
+            if isinstance(raw_c, list):
+                converted_parts: list[dict[str, Any]] = []
+                for part in raw_c:
+                    if not isinstance(part, dict):
+                        continue
+                    ptype = str(part.get("type") or "")
+                    if ptype in ("text", "input_text"):
+                        converted_parts.append({"type": "input_text", "text": str(part.get("text") or "")})
+                    elif ptype in ("image_url", "input_image"):
+                        img_obj = part.get("image_url")
+                        if isinstance(img_obj, dict):
+                            img_item: dict[str, Any] = {"type": "input_image", "image_url": str(img_obj.get("url") or "")}
+                            if img_obj.get("detail"):
+                                img_item["detail"] = str(img_obj["detail"])
+                            converted_parts.append(img_item)
+                        elif isinstance(img_obj, str) and img_obj:
+                            converted_parts.append({"type": "input_image", "image_url": img_obj})
+                items.append({"role": "user", "content": converted_parts})
+            else:
+                items.append({"role": "user", "content": str(raw_c or "")})
         elif role == "assistant":
             txt = str(m.get("content") or "").strip()
             if txt:
@@ -266,22 +318,24 @@ class OpenAICompatLLMProvider:
 
         async with self._client_factory(timeout=60.0) as client:
             can_stream = callable(getattr(client, "stream", None))
-            eff_messages = (
+            eff_messages = _messages_to_ollama_native(
                 messages
                 if can_stream
                 else _with_system_prompt(messages, json_system_prompt)
             )
+            ol_options: dict[str, Any] = {
+                "num_ctx": settings.ollama.num_ctx,
+                "temperature": settings.ollama.temperature,
+            }
+            if eff_num_gpu >= 0:
+                ol_options["num_gpu"] = eff_num_gpu
             payload: dict[str, Any] = {
                 "model": eff_model,
                 "messages": eff_messages,
                 "stream": bool(can_stream),
                 "think": not settings.ollama.disable_thinking,
                 "keep_alive": settings.ollama.keep_alive,
-                "options": {
-                    "num_gpu": eff_num_gpu,
-                    "num_ctx": settings.ollama.num_ctx,
-                    "temperature": settings.ollama.temperature,
-                },
+                "options": ol_options,
             }
             if can_stream and tools:
                 payload["tools"] = tools
@@ -847,6 +901,12 @@ class OllamaNativeLLMPlugin:
         if history:
             messages.extend(history[-MAX_HISTORY_MESSAGES:])
         messages.append({"role": "user", "content": user_text})
+        ol_options: dict[str, Any] = {
+            "num_ctx": settings.ollama.num_ctx,
+            "temperature": settings.ollama.temperature,
+        }
+        if eff_num_gpu >= 0:
+            ol_options["num_gpu"] = eff_num_gpu
         return {
             "model": settings.ollama.chat_model,
             "messages": messages,
@@ -854,11 +914,7 @@ class OllamaNativeLLMPlugin:
             "think": not settings.ollama.disable_thinking,
             "format": ALICE_DIALOGUE_SCHEMA,
             "keep_alive": settings.ollama.keep_alive,
-            "options": {
-                "num_gpu": eff_num_gpu,
-                "num_ctx": settings.ollama.num_ctx,
-                "temperature": settings.ollama.temperature,
-            },
+            "options": ol_options,
         }
 
     async def complete(

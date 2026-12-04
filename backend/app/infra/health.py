@@ -142,12 +142,20 @@ def evaluate_vram_coexistence(
     status = "safe"
 
     eff_num_gpu, num_gpu_clamped = effective_ollama_num_gpu(settings)
+    raw_num_gpu = settings.ollama.num_gpu
+    ollama_wants_gpu = (
+        eff_num_gpu != 0
+        if raw_num_gpu == "auto"
+        else (isinstance(raw_num_gpu, int) and raw_num_gpu != 0)
+    )
 
     voice_vram_gb = 0.0
-    if settings.voice_tier == "local_offline" and settings.ollama.num_gpu > 0:
+    if settings.voice_tier == "local_offline" and eff_num_gpu != 0:
         voice_vram_gb = 3.2  # qwen3:4b Q4_K_M on GPU
-    if settings.vlm.backend == "ollama" and settings.ollama.num_gpu > 0:
-        voice_vram_gb = max(voice_vram_gb, 6.0)
+    if settings.vlm.backend == "ollama" and eff_num_gpu != 0:
+        vlm_name = (settings.ollama.vlm_model or "").lower()
+        est_vlm = 4.2 if "4b" in vlm_name else (2.4 if "2b" in vlm_name else 6.0)
+        voice_vram_gb = max(voice_vram_gb, est_vlm)
 
     nominal_vla_vram_gb = {"smolvla": 2.5, "pi05": 8.0, "groot": 8.5}[
         settings.robot.policy_family
@@ -156,7 +164,7 @@ def evaluate_vram_coexistence(
 
     if (
         settings.robot.policy_family in ("pi05", "groot")
-        and settings.ollama.num_gpu > 0
+        and ollama_wants_gpu
         and (settings.voice_tier == "local_offline" or settings.vlm.backend == "ollama")
     ):
         status = "conflict"
@@ -204,8 +212,8 @@ def build_active_pipeline_summary(
 ) -> dict[str, Any]:
     """Build backend-authoritative summary of EVERY active API, model, compute location, and billing state."""
     eff_num_gpu, _ = effective_ollama_num_gpu(settings)
-    ollama_loc = "local_gpu" if eff_num_gpu > 0 else "local_cpu"
-    ollama_loc_label = "本机 GPU" if eff_num_gpu > 0 else "本机 CPU"
+    ollama_loc = "local_gpu" if eff_num_gpu != 0 else "local_cpu"
+    ollama_loc_label = "本机 GPU" if eff_num_gpu != 0 else "本机 CPU"
     is_text_mode = settings.interaction_mode == "text"
 
     kokoro_name = KOKORO_ID_TO_NAME.get(

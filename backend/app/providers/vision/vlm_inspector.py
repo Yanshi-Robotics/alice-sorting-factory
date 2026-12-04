@@ -627,6 +627,12 @@ class VlmInventoryService:
         json_schema: dict[str, Any],
     ) -> tuple[VlmStationRawOutput, dict[str, Any]]:
         eff_num_gpu, clamped = effective_ollama_num_gpu(settings)
+        ol_options: dict[str, Any] = {
+            "num_ctx": settings.ollama.num_ctx,
+            "temperature": 0.0,
+        }
+        if eff_num_gpu >= 0:
+            ol_options["num_gpu"] = eff_num_gpu
         payload = {
             "model": settings.ollama.vlm_model,
             "messages": [
@@ -641,7 +647,7 @@ class VlmInventoryService:
             "think": not settings.ollama.disable_thinking,
             "format": json_schema,
             "keep_alive": settings.ollama.keep_alive,
-            "options": {"num_gpu": eff_num_gpu, "num_ctx": settings.ollama.num_ctx, "temperature": 0.0},
+            "options": ol_options,
         }
         url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
         try:

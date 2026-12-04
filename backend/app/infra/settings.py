@@ -294,12 +294,52 @@ class OllamaNativeConfig(BaseModel):
 
     base_url: str = Field(default="http://127.0.0.1:11434")
     chat_model: str = Field(default="qwen3:4b")
-    vlm_model: str = Field(default="qwen3-vl:8b")
-    num_gpu: int = Field(default=0, ge=0, le=999)
+    vlm_model: str = Field(default="qwen3-vl:4b")
+    num_gpu: int | Literal["auto"] = Field(default="auto")
     num_ctx: int = Field(default=4096, ge=512, le=32768)
     disable_thinking: bool = Field(default=True)
-    keep_alive: str | int = Field(default="5m")
+    keep_alive: str | int = Field(default="30m")
     temperature: float = Field(default=0.65, ge=0.0, le=2.0)
+
+    @field_validator("num_gpu", mode="before")
+    @classmethod
+    def _validate_num_gpu(cls, value: Any) -> int | Literal["auto"]:
+        if isinstance(value, str):
+            clean = value.strip().lower()
+            if clean == "auto":
+                return "auto"
+            value = int(clean)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("num_gpu must be 'auto' or an integer in [-1, 999]")
+        if not (-1 <= value <= 999):
+            raise ValueError("num_gpu must be between -1 and 999")
+        return value
+
+
+System2Profile = Literal["local_first_hybrid", "local_offline", "cloud_api_edge", "remote_lan_vlm"]
+
+
+class System2Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile: System2Profile = Field(default="local_first_hybrid")
+    local_runtime: Literal["ollama", "openai_compat_local"] = Field(default="ollama")
+    fast_provider: Literal["ollama", "openai", "deepseek", "gemini"] = Field(default="ollama")
+    fast_model: str = Field(default="qwen3-vl:4b")
+    fast_reasoning_effort: Literal["none", "low", "medium", "high"] = Field(default="none")
+    cloud_fast_provider: Literal["openai", "deepseek", "gemini"] = Field(default="openai")
+    cloud_fast_model: str = Field(default="gpt-5.4-mini")
+    cloud_fast_reasoning_effort: Literal["none", "low", "medium", "high"] = Field(default="none")
+    slow_provider: Literal["openai", "deepseek", "gemini", "ollama"] = Field(default="openai")
+    slow_model: str = Field(default="gpt-6.2-astra")
+    slow_reasoning_effort: Literal["none", "low", "medium", "high", "xhigh"] = Field(default="low")
+    lan_vlm_base_url: str = Field(default="")
+    lan_vlm_model: str = Field(default="qwen3-vl:4b")
+    multimodal_react_direct_vision: bool = Field(default=True)
+    sentinel_hz: float = Field(default=5.0, ge=1.0, le=15.0)
+    vlm_supervise_active_hz: float = Field(default=1.0, ge=0.2, le=2.0)
+    vlm_supervise_watch_hz: float = Field(default=0.5, ge=0.0, le=2.0)
+    human_intrusion_action: Literal["pause_hold", "estop", "warn_only"] = Field(default="pause_hold")
 
 
 class VlmConfig(BaseModel):
@@ -408,6 +448,7 @@ class AppRuntimeSettings(BaseModel):
     socks5_proxy_url: str = Field(default="socks5://127.0.0.1:1081")
     ollama: OllamaNativeConfig = Field(default_factory=OllamaNativeConfig)
     vlm: VlmConfig = Field(default_factory=VlmConfig)
+    system2: System2Config = Field(default_factory=System2Config)
     cameras: CameraMappingConfig = Field(default_factory=CameraMappingConfig)
     robot: RobotConfig = Field(default_factory=RobotConfig)
     vram_guardrail: VramGuardrailConfig = Field(default_factory=VramGuardrailConfig)
@@ -468,9 +509,11 @@ def active_voice_provider_and_model(settings: AppRuntimeSettings) -> tuple[str, 
 
 
 def effective_ollama_num_gpu(settings: AppRuntimeSettings) -> tuple[int, bool]:
-    requested = int(settings.ollama.num_gpu)
+    raw = settings.ollama.num_gpu
+    requested = -1 if raw == "auto" else int(raw)
+    wants_gpu = requested != 0
     if (
-        requested > 0
+        wants_gpu
         and settings.vram_guardrail.enforce_ollama_cpu_with_pi05
         and settings.robot.policy_family in ("pi05", "groot")
     ):
@@ -595,11 +638,41 @@ def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
     )
 
 
-_ALLOWED_TOP_SECTIONS = {"startup", "ai", "vlm", "voice", "robot", "cameras", "network", "recording"}
+_ALLOWED_TOP_SECTIONS = {"startup", "ai", "vlm", "system2", "ollama", "voice", "robot", "cameras", "network", "recording"}
 _ALLOWED_SECTION_KEYS: dict[str, set[str]] = {
     "startup": {"auto_enter_on_pass"},
     "ai": {"provider", "model", "reasoning_effort", "vlm_timeout_s", "ollama_base_url"},
     "vlm": {"provider", "model", "reasoning_effort", "max_image_dim", "detail", "timeout_s"},
+    "system2": {
+        "profile",
+        "local_runtime",
+        "fast_provider",
+        "fast_model",
+        "fast_reasoning_effort",
+        "cloud_fast_provider",
+        "cloud_fast_model",
+        "cloud_fast_reasoning_effort",
+        "slow_provider",
+        "slow_model",
+        "slow_reasoning_effort",
+        "lan_vlm_base_url",
+        "lan_vlm_model",
+        "multimodal_react_direct_vision",
+        "sentinel_hz",
+        "vlm_supervise_active_hz",
+        "vlm_supervise_watch_hz",
+        "human_intrusion_action",
+    },
+    "ollama": {
+        "base_url",
+        "chat_model",
+        "vlm_model",
+        "num_gpu",
+        "num_ctx",
+        "disable_thinking",
+        "keep_alive",
+        "temperature",
+    },
     "voice": {
         "interaction_mode",
         "voice_tier",
@@ -864,6 +937,16 @@ def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> Ap
     for rec_num in ("video_fps", "video_max_runs", "video_max_total_gb"):
         if rec_num in rec_sec and rec_sec[rec_num] is not None:
             merged["recording"][rec_num] = rec_sec[rec_num]
+
+    ol_sec = parsed.get("ollama") or {}
+    for ol_k in ("base_url", "chat_model", "vlm_model", "num_gpu", "num_ctx", "disable_thinking", "keep_alive", "temperature"):
+        if ol_k in ol_sec and ol_sec[ol_k] is not None:
+            merged["ollama"][ol_k] = ol_sec[ol_k]
+
+    s2_sec = parsed.get("system2") or {}
+    for s2_k in _ALLOWED_SECTION_KEYS["system2"]:
+        if s2_k in s2_sec and s2_sec[s2_k] is not None:
+            merged["system2"][s2_k] = s2_sec[s2_k]
 
     try:
         return AppRuntimeSettings.model_validate(merged)

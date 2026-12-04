@@ -33,7 +33,7 @@ def resolve_vlm_orchestrator_for_settings(settings: Any) -> tuple[str, str, str]
         return ("gemini", str(settings.vlm.gemini_model or "gemini-3.8-flash"), "default")
     if backend == "deepseek":
         return ("deepseek", str(settings.vlm.deepseek_model or "deepseek-v4-pro"), "default")
-    return ("ollama", str(settings.ollama.vlm_model or "qwen3-vl:8b"), "off")
+    return ("ollama", str(settings.ollama.vlm_model or "qwen3-vl:4b"), "off")
 
 
 @dataclass

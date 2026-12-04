@@ -32,6 +32,8 @@ from app.infra.settings import DEFAULT_MODELS_DIR, DEFAULT_SETTINGS_PATH, Settin
 from app.providers.llm.openai_compat import OpenAICompatLLMProvider
 from app.providers.speech.local_sherpa import LocalSpeechEngine
 from app.providers.speech.openai_realtime import DEFAULT_REALTIME_MAX_SESSION_S, default_upstream_connector
+from app.providers.system2_router import System2ProviderRouter
+from app.providers.vision.adaptive_supervisor import AdaptiveVisualRateController
 from app.providers.vision.camera_hub import CameraHub
 from app.providers.vision.visual_sentinel import VisualAndKinematicSentinel
 from app.providers.vision.vlm_inspector import VlmInventoryService
@@ -202,6 +204,11 @@ def create_app(
     robot_worker.set_vlm_service(vlm_service)
     speech_engine = LocalSpeechEngine(models_dir=resolved_models_dir)
     llm_provider = OpenAICompatLLMProvider(client_factory=http_client_factory)
+    system2_router = System2ProviderRouter()
+    adaptive_supervisor = AdaptiveVisualRateController(
+        active_hz=init_settings.system2.vlm_supervise_active_hz,
+        watch_hz=init_settings.system2.vlm_supervise_watch_hz,
+    )
 
     tool_executor = ToolExecutor(
         event_bus=event_bus,
@@ -263,6 +270,8 @@ def create_app(
     app.state.robot_worker = robot_worker
     app.state.speech_engine = speech_engine
     app.state.llm_provider = llm_provider
+    app.state.system2_router = system2_router
+    app.state.adaptive_supervisor = adaptive_supervisor
     app.state.tool_executor = tool_executor
     app.state.conversation_hub = conversation_hub
     app.state.station_bridge = station_bridge

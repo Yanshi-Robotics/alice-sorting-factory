@@ -1178,10 +1178,23 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
     vlm_svc = getattr(request.app.state, "vlm_service", None)
     conv_hub = getattr(request.app.state, "conversation_hub", None)
     ws_engine = getattr(request.app.state, "world_state", None)
+    s2_router = getattr(request.app.state, "system2_router", None)
+    adaptive_sup = getattr(request.app.state, "adaptive_supervisor", None)
     ws_snap = ws_engine.snapshot_dict() if ws_engine is not None else {}
     sup_rates = mgr.get_runtime_rates() if hasattr(mgr, "get_runtime_rates") else {}
     vlm_stats = vlm_svc.get_runtime_stats() if vlm_svc is not None and hasattr(vlm_svc, "get_runtime_stats") else {}
     hub_stats = conv_hub.get_runtime_stats() if conv_hub is not None and hasattr(conv_hub, "get_runtime_stats") else {}
+    s2_router_info: dict[str, Any] = {}
+    if s2_router is not None:
+        vla_loaded = bool(mgr.is_hardware_connected() and mgr.worker_state in ("IDLE", "VLA_RUN", "GO_REST", "ESTOP_HOLD"))
+        s2_router_info = {
+            "profile": settings.system2.profile,
+            "fast_supervisor": s2_router.resolve_route("fast_supervisor", settings, vla_already_loaded=vla_loaded).to_dict(),
+            "fast_react": s2_router.resolve_route("fast_react", settings, vla_already_loaded=vla_loaded).to_dict(),
+            "slow_escalation": s2_router.resolve_route("slow_escalation", settings, vla_already_loaded=vla_loaded).to_dict(),
+            "breakers": s2_router.telemetry_summary(),
+        }
+    adaptive_per_model = adaptive_sup.per_model_stats() if adaptive_sup is not None else {}
     runtime_rates = {
         "voice_frontend": {
             "audio_sample_rate_hz": 24000,
@@ -1195,10 +1208,14 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
             "mode": "async_cpu_0vram",
         },
         "system2_vlm": {
-            "configured_hz_range": [0.5, 1.0],
+            "configured_hz_range": [
+                settings.system2.vlm_supervise_watch_hz,
+                settings.system2.vlm_supervise_active_hz,
+            ],
             "measured_instant_hz": vlm_stats.get("instant_hz", 0.0),
             "last_latency_ms": vlm_stats.get("last_latency_ms"),
             "inspection_count": vlm_stats.get("inspection_count", 0),
+            "per_model_rates": adaptive_per_model,
             "mode": "adaptive_event_async",
         },
         "system2_react": {
@@ -1237,6 +1254,7 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
         "voice_frontend_tools": voice_tools_detail,
         "active_run_id": rec.current_run_id if rec is not None else None,
         "runtime_rates": runtime_rates,
+        "system2_router": s2_router_info,
         "world_snapshot": {
             "robot_backend": snap.robot_backend,
             "worker_state": snap.worker_state,
