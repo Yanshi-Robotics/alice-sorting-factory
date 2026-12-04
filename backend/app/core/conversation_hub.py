@@ -52,6 +52,21 @@ def _active_provider_for_settings(settings: AppRuntimeSettings) -> tuple[str, st
 
 
 def _summarize_tool_result(tool_name: str, res: dict[str, Any]) -> str:
+    if tool_name == "get_world_state":
+        wv = res.get("world_version", 0)
+        zone = res.get("workspace_zone", "ZONE_REST")
+        hand = "有手闯入" if res.get("hand_present") else "无手"
+        col = "碰撞锁止!" if res.get("collision_hard_locked") else "正常"
+        return f"世界状态 v{wv} · 区域 {zone} · {hand} · {col}"
+    if tool_name == "pause_arm_hold":
+        stall = res.get("pre_hold_gripper_stall_deg", 0.0)
+        zone = res.get("workspace_zone", "ZONE_TRANSIT")
+        return f"已原地锁位持矩（区域 {zone} · 夹爪停前阻滞差 {stall}°）"
+    if tool_name == "wait_for_workspace_event":
+        if res.get("timed_out"):
+            return f"等待工作台事件超时（v{res.get('world_version', 0)}）"
+        ev = res.get("event") or {}
+        return f"收到工作台事件 {ev.get('event_type', 'event')}（v{res.get('world_version', 0)}）"
     if tool_name == "get_arm_pose_status":
         in_r = bool(res.get("in_rest_envelope", True))
         delta = res.get("max_rest_delta_deg", 0.0)
@@ -59,10 +74,12 @@ def _summarize_tool_result(tool_name: str, res: dict[str, Any]) -> str:
     if tool_name == "return_arm_to_rest":
         if res.get("ok"):
             phases = " → ".join(res.get("phases_executed") or ["rest"])
+            rm = res.get("release_mode_executed")
             err = res.get("max_rest_error_deg")
             gerr = res.get("gripper_rest_error_deg")
             g_note = f"，夹爪偏差 {gerr}°" if isinstance(gerr, (int, float)) and gerr > 3.0 else ""
-            return f"已回到 Rest（{phases}{f'，臂误差 {err}°' if err is not None else ''}{g_note}）。"
+            rm_note = f" [{rm}]" if rm and rm != "auto" else ""
+            return f"已回到 Rest{rm_note}（{phases}{f'，臂误差 {err}°' if err is not None else ''}{g_note}）。"
         return str(res.get("message") or res.get("error") or res.get("reason") or "回 Rest 未完成。")
     if tool_name == "inspect_sorting_station":
         if res.get("ok"):
@@ -116,6 +133,12 @@ def _build_tool_step_enrichment(
             "run_id": meta.get("run_id"),
             "model": meta.get("model"),
             "provider": meta.get("provider"),
+            "tier": meta.get("tier") or "inspect",
+            "measured_rolling_hz": meta.get("measured_rolling_hz"),
+            "instant_hz": meta.get("instant_hz"),
+            "latency_ms": meta.get("latency_ms"),
+            "world_version": res.get("world_version", meta.get("world_version")),
+            "arm_moving": bool(res.get("arm_moving", False)),
             "camera_views": views,
             "excluded_views": excluded,
             "frame_urls": frame_urls,
@@ -171,6 +194,14 @@ def _build_tool_step_enrichment(
             "max_rest_delta_deg": res.get("max_rest_delta_deg"),
             "rest_watcher": rw,
             "required_action": res.get("required_action"),
+            "supervision_tick_count": res.get("supervision_tick_count", 0),
+            "supervision_action": res.get("supervision_action"),
+            "anomaly_class": res.get("anomaly_class"),
+            "human_help_required": bool(res.get("human_help_required", False)),
+            "gripper_estimate": res.get("gripper_estimate"),
+            "recommended_release_mode": res.get("recommended_release_mode"),
+            "workspace_zone_after": res.get("workspace_zone_after"),
+            "world_version_after": res.get("world_version_after"),
         }
         if str(res.get("reason") or "").startswith("precondition_"):
             detail = f"前置门禁拦截 [{res.get('reason')}]：{res.get('message') or ''}"
@@ -273,6 +304,10 @@ class UnifiedConversationHub:
         harness: FactoryHarnessRuntime,
         debug_tracer: Any | None = None,
         run_recorder: Any | None = None,
+        world_state: Any | None = None,
+        adaptive_supervisor: Any | None = None,
+        camera_hub: Any | None = None,
+        event_bus: Any | None = None,
         max_sessions: int = 32,
     ) -> None:
         self._settings_store = settings_store
@@ -282,6 +317,10 @@ class UnifiedConversationHub:
         self._harness = harness
         self._debug_tracer = debug_tracer
         self._run_recorder = run_recorder
+        self._world_state = world_state
+        self._adaptive_supervisor = adaptive_supervisor
+        self._camera_hub = camera_hub
+        self._event_bus = event_bus
         self._max_sessions = max_sessions
         self._sessions: OrderedDict[str, list[TimelineEvent]] = OrderedDict()
         self._session_locks: dict[str, asyncio.Lock] = {}
@@ -291,6 +330,62 @@ class UnifiedConversationHub:
         self._last_react_round_ms: float | None = None
         self._last_react_turn_ms: float | None = None
         self._tool_executor.set_event_recorder(self.record_event)
+
+    def _emit_react_loop_state(
+        self,
+        *,
+        stage: str,
+        active: bool,
+        session_id: str,
+        turn_id: str | None = None,
+        round_idx: int = 0,
+        provider: str = "",
+        model: str = "",
+        note: str = "",
+    ) -> None:
+        """Broadcast compact real-time System 2/1/0 ReAct loop state for the left-panel Mini HUD."""
+        if self._event_bus is None:
+            return
+        pub = getattr(self._event_bus, "publish_nowait", None)
+        if not callable(pub):
+            return
+        ws_snap = self._world_state.snapshot_dict() if self._world_state is not None else {}
+        sentinel = ws_snap.get("sentinel") if isinstance(ws_snap.get("sentinel"), dict) else {}
+        sup_rates = (
+            self._robot_worker.get_runtime_rates()
+            if hasattr(self._robot_worker, "get_runtime_rates")
+            else {}
+        )
+        vlm_hz = 0.0
+        if self._adaptive_supervisor is not None:
+            pm = self._adaptive_supervisor.per_model_stats()
+            if pm:
+                vlm_hz = max(float(v.get("effective_hz") or 0.0) for v in pm.values())
+        pub(
+            {
+                "type": "react_loop_state",
+                "active": active,
+                "stage": stage,  # observe | think | act | supervise | idle
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "round_idx": round_idx,
+                "provider": provider,
+                "model": model,
+                "note": note,
+                "world_version": int(ws_snap.get("world_version") or 0),
+                "workspace_zone": ws_snap.get("workspace_zone", "ZONE_REST"),
+                "hand_present": bool(ws_snap.get("hand_present", False)),
+                "collision_hard_locked": bool(ws_snap.get("collision_hard_locked", False)),
+                "estop_latched": bool(getattr(self._robot_worker, "estop_latched", False)),
+                "worker_state": getattr(self._robot_worker, "worker_state", "unknown"),
+                "rates": {
+                    "s2_vlm_hz": round(vlm_hz, 2),
+                    "s2_sentinel_hz": round(float(sentinel.get("sentinel_hz") or 0.0), 1),
+                    "s1_vla_hz": round(float(sup_rates.get("vla_last_avg_hz") or 0.0), 1),
+                    "s0_estop_ms": float(sup_rates.get("estop_signal_ms") or 1.0),
+                },
+            }
+        )
 
     def get_runtime_stats(self) -> dict[str, Any]:
         return {
@@ -887,6 +982,16 @@ class UnifiedConversationHub:
                             interrupted_reason = "estop_latched" if self._robot_worker.estop_latched else "cancelled"
                             break
                         round_idx += 1
+                        self._emit_react_loop_state(
+                            stage="think",
+                            active=True,
+                            session_id=sid,
+                            turn_id=tid,
+                            round_idx=round_idx,
+                            provider=provider,
+                            model=configured_model,
+                            note=f"Round {round_idx} ReAct 推理规划",
+                        )
                         if round_idx >= 2:
                             refreshed = self._harness.compile_prompt(self._settings_store, self._robot_worker, target="chat_sse")
                             messages[0] = {"role": "system", "content": refreshed.instructions}
@@ -1044,6 +1149,20 @@ class UnifiedConversationHub:
                             if on_tool_call is not None:
                                 await on_tool_call({"call_id": tc_id, "name": tname, "arguments": parsed_args, "silent": False})
 
+                            self._emit_react_loop_state(
+                                stage=(
+                                    "observe"
+                                    if tname in ("inspect_sorting_station", "get_world_state", "get_arm_pose_status", "wait_for_workspace_event")
+                                    else ("supervise" if tname == "execute_vla_pick_and_place" else "act")
+                                ),
+                                active=True,
+                                session_id=sid,
+                                turn_id=tid,
+                                round_idx=round_idx,
+                                provider=provider,
+                                model=configured_model,
+                                note=f"Tool · {tname}",
+                            )
                             t_t0 = time.monotonic()
                             tc_ctx = ToolExecutionContext(
                                 session_id=sid,
@@ -1060,6 +1179,56 @@ class UnifiedConversationHub:
                             last_tool_result = res
                             tc_ev = {"call_id": tc_id, "name": tname, "arguments": parsed_args, "result": res, "duration_ms": tool_ms, "round": round_idx, "silent": False}
                             tool_events.append(tc_ev)
+
+                            # Emit EVERY in-motion 0.5-1.0 Hz VLM supervision tick into the chat thinking chain + trace ledger!
+                            if tname == "execute_vla_pick_and_place" and isinstance(res.get("supervision_ticks"), list):
+                                for idx_tk, tk in enumerate(res["supervision_ticks"], start=1):
+                                    if not isinstance(tk, dict):
+                                        continue
+                                    tk_va = {
+                                        "tick_id": tk.get("tick_id"),
+                                        "observation_kind": "supervision_tick",
+                                        "provider": tk.get("provider"),
+                                        "model": tk.get("model"),
+                                        "tier": tk.get("tier") or "supervise",
+                                        "configured_hz": tk.get("configured_hz"),
+                                        "measured_rolling_hz": tk.get("measured_rolling_hz"),
+                                        "instant_hz": tk.get("instant_hz"),
+                                        "latency_ms": tk.get("latency_ms"),
+                                        "world_version": tk.get("world_version"),
+                                        "anomaly_class": tk.get("anomaly_class"),
+                                        "gripper_loaded": tk.get("gripper_loaded"),
+                                        "gripped_sku": tk.get("gripped_sku"),
+                                        "recommended_stop": tk.get("recommended_stop"),
+                                        "frame_urls": tk.get("frame_urls") or {},
+                                        "camera_views": ["TOP", "WRIST"],
+                                        "notes": str(tk.get("summary") or ""),
+                                    }
+                                    tk_hz = tk.get("measured_rolling_hz") or tk.get("instant_hz") or 0.0
+                                    await _step(
+                                        "vlm_observe",
+                                        f"视觉监督 #{idx_tk} · {tk.get('model') or 'vlm'} ({tk_hz} Hz)",
+                                        f"[{tk.get('status')}/{tk.get('anomaly_class')}] {tk.get('summary') or '过程监督正常'}",
+                                        status="warning" if tk.get("status") == "anomaly" else "ok",
+                                        latency_ms=float(tk.get("latency_ms") or 0.0),
+                                        visual_analysis=tk_va,
+                                        telemetry={"world_version": tk.get("world_version"), "recommended_stop": tk.get("recommended_stop")},
+                                    )
+                                    if self._debug_tracer is not None:
+                                        self._debug_tracer.record(
+                                            kind="vlm_supervise",
+                                            title=f"Supervise #{idx_tk} · {tk.get('model') or 'vlm'} ({tk_hz} Hz)",
+                                            direction=f"SkillSupervisor → {str(tk.get('provider') or 'vlm').upper()}",
+                                            status="warning" if tk.get("status") == "anomaly" else "ok",
+                                            summary=str(tk.get("summary") or "")[:180],
+                                            latency_ms=float(tk.get("latency_ms") or 0.0),
+                                            provider=str(tk.get("provider") or ""),
+                                            model=str(tk.get("model") or ""),
+                                            reasoning=str(tk.get("summary") or ""),
+                                            session_id=sid,
+                                            turn_id=tid,
+                                            payload=tk,
+                                        )
 
                             summary = _summarize_tool_result(tname, res)
                             rich_detail, visual_analysis, telemetry = _build_tool_step_enrichment(tname, parsed_args if isinstance(parsed_args, dict) else {}, res)
@@ -1263,6 +1432,14 @@ class UnifiedConversationHub:
                 self._busy_sessions.discard(sid)
                 if self._active_cancels.get(sid) is cev:
                     self._active_cancels.pop(sid, None)
+                self._emit_react_loop_state(
+                    stage="idle",
+                    active=False,
+                    session_id=sid,
+                    turn_id=tid,
+                    round_idx=int(locals().get("round_idx") or 0),
+                    note="ReAct 回合结束，进入待命",
+                )
 
     async def run_turn(
         self,

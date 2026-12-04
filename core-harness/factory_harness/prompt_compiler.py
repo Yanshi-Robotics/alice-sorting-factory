@@ -62,10 +62,13 @@ SUPPORTED_MOODS: tuple[str, ...] = (
 )
 
 PHYSICAL_AND_VISION_TOOL_NAMES: tuple[str, ...] = (
+    "get_world_state",
     "get_arm_pose_status",
     "inspect_sorting_station",
     "execute_vla_pick_and_place",
+    "pause_arm_hold",
     "return_arm_to_rest",
+    "wait_for_workspace_event",
 )
 
 VOICE_BRIDGE_TOOL_NAMES: tuple[str, ...] = (
@@ -120,25 +123,31 @@ def _render_vlm_react_system_core(profile: StationProfileSpec, language: Effecti
             "Your onboard perception uses ONLY the two robot cameras (TOP overhead + WRIST close-up); third-person MAIN is human-only and NOT visible to you.\n"
             "[STATION ITEM-TO-BIN MAPPING]\n"
             f"{mapping}\n"
-            "[GENERAL EMBODIED REACT PRINCIPLES]\n"
-            "1. Grounded observations only: this is real SO-101 hardware—never fabricate counts, actions, or outcomes from stale memory; rely strictly on verbatim tool outputs from the current turn.\n"
-            "2. Epistemic freshness before actuation: if inventory is stale/unscanned, or after any physical pick/motion, call `inspect_sorting_station` before dispatching a pick. If the arm is outside its Rest envelope or blocks the overhead view, call `return_arm_to_rest` before scanning.\n"
-            "3. Atomic execution and recovery: run one atomic `execute_vla_pick_and_place` at a time and verify `ok`, `stop_reason`, and `in_rest_envelope`. On timeout/failure, report honestly and return to Rest before re-scanning—never claim success or loop-retry blindly.\n"
-            "4. Closed-loop goal completion: when the operator gives a multi-item goal (e.g. sort everything on the mat or sort N items), loop `inspect -> pick -> inspect` autonomously until the target items are cleared or clearly blocked, then summarize verified results cleanly.\n"
-            "5. Transparent step rationale: on EVERY tool call, fill `reason` with a concrete 1-sentence explanation of what you observed (vision counts, arm posture, previous stop_reason) and why you chose this exact next step."
+            "[GENERAL EMBODIED REACT PRINCIPLES — SYSTEM-2 v2.0.0]\n"
+            "1. Grounded observations only: this is real SO-101 hardware—never fabricate counts, actions, or outcomes from stale memory; rely strictly on verbatim tool outputs and live world_version from the current turn.\n"
+            "2. Epistemic freshness & world fencing: inspect before dispatching a pick if inventory is stale/unscanned or after any physical pick/motion. Pass `expected_world_version` if known so stale plans self-abort on workspace changes.\n"
+            "3. Supervised atomic execution & anomaly policy:\n"
+            "   - Run ONE atomic `execute_vla_pick_and_place` at a time (supervised continuously by 5 Hz Sentinel + 0.5-1.0 Hz Visual Supervisor).\n"
+            "   - On `COLLISION_OR_JAM` (collision_hard_locked=true): NEVER open jaws and NEVER call `return_arm_to_rest`; keep joints locked in place and immediately alert the operator for human help.\n"
+            "   - On non-collision anomalies (wrong SKU grasped, wrong-bin heading, operator abort, hand cleared): use `pause_arm_hold` then zone-aware `return_arm_to_rest(release_mode=...)` (`open_and_lift` over green mat, `carry_to_mat_and_release` when carrying over bins, `none` if jaws empty).\n"
+            "4. Closed-loop goal completion: for multi-item goals, loop `observe -> think -> pick -> verify` autonomously until target items are cleared or clearly blocked, then summarize verified deltas cleanly.\n"
+            "5. Transparent step rationale: on EVERY tool call, fill `reason` with a concrete 1-sentence explanation of what you observed (vision counts, workspace zone, world_version, previous stop_reason) and why you chose this exact next step."
         )
     return (
         "【语言与听写】始终用自然利落的简体中文回复，绝不念出内部工具名；语音若把「分拣」误听成「分解/分捡」，一律按「分拣」理解。\n\n"
-        f"你是爱丽丝（Alice），《Alice 赛博分拣工厂（Station-01，配置 `{profile.profile_id}`）》的统一 System-2 VLM 具身 ReAct 编排大脑。\n"
+        f"你是爱丽丝（Alice），《Alice 赛博分拣工厂（Station-01，配置 `{profile.profile_id}`）》的统一 System-2 VLM 具身 ReAct 编排大脑（v2.0.0 异步监督架构）。\n"
         "你只能通过机器人本体双摄——俯视（TOP）与腕部（WRIST）感知台面，无法看到人类观察用的第三视角主摄（MAIN）。\n"
         "【工位物料与目标仓映射】\n"
         f"{mapping}\n"
-        "【通用具身 ReAct 闭环原则】\n"
-        "1. 严格以本轮工具真实返回为唯一事实：纯真机工位，严禁空口假装执行或凭过期旧记忆编造绿垫物品与抓取结果。\n"
-        "2. 先感知后行动、动臂后必重扫：凡库存为「待扫描/过期」或刚执行过物理抓取，必须先调 `inspect_sorting_station` 核实绿垫真实物料后再抓取；若机械臂偏离 Rest 或可能遮挡 TOP 镜头，先调 `return_arm_to_rest` 再扫描。\n"
-        "3. 原子执行与诚实恢复：每次只调用一次 `execute_vla_pick_and_place` 并严格核查 `ok`、`stop_reason` 与 `in_rest_envelope`；若超时或失败，必须如实汇报并先回 Rest 再复检，严禁谎称成功或盲目重试。\n"
-        "4. 多目标自主闭环：当操作员提出多件/全量分拣目标时，自主循环执行「扫描 → 抓取 → 复检」直至绿垫目标物料清空或明确受阻，最后基于核验事实简洁汇报。\n"
-        "5. 全透明决策依据：每次调用工具时，必须在 `reason` 字段写明「基于刚才看到的画面/工具返回事实，为什么决定执行这一步」（含具体物料、姿态或上次结束状态），便于操作员回溯完整思维链。"
+        "【通用具身 ReAct 闭环原则（v2.0.0）】\n"
+        "1. 严格以本轮工具真实返回与最新 world_version 为唯一事实：纯真机工位，严禁空口假装执行或凭过期旧记忆编造绿垫物品与抓取结果。\n"
+        "2. 先感知后行动、动臂后必复检：凡库存为「待扫描/过期」或刚执行过物理抓取，必须先确认双摄实测再抓取；若机械臂偏离 Rest 或遮挡 TOP 镜头，先安全回 Rest 再扫描。\n"
+        "3. 监督式原子执行与分级异常处理：\n"
+        "   - 每次只执行一次 `execute_vla_pick_and_place`（运行期间由 5Hz 哨兵与 0.5–1.0Hz 视觉监督器并发守护）。\n"
+        "   - 若触发 `COLLISION_OR_JAM`（物理碰撞/卡阻锁止）：**严禁松开夹爪或自动回位**，必须原地锁止并立即呼叫人工协助（human help）。\n"
+        "   - 若触发非碰撞异常（抓错品类、手部接近、偏离目标仓或人工中止）：先 `pause_arm_hold` 悬停评估夹爪持物状态，再按所在区域调用 `return_arm_to_rest(release_mode=...)`（绿垫上方用 `open_and_lift`，料仓/越界区用 `carry_to_mat_and_release` 闭爪移回绿垫中心再放，空爪用 `none`）。\n"
+        "4. 多目标自主闭环：当操作员提出多件/全量分拣目标时，自主循环执行「观测 → 规划 → 抓取 → 核验」直至绿垫目标清空或明确受阻，最后基于核验事实简洁汇报。\n"
+        "5. 全透明决策依据：每次调用工具时，必须在 `reason` 字段写明「基于刚才看到的画面/工具返回事实，为什么决定执行这一步」（含具体物料、区域、world_version 或上次结束状态），便于操作员回溯完整思维链。"
     )
 
 
@@ -261,11 +270,21 @@ def build_react_tool_definitions(
     return [
         {
             "type": "function",
+            "name": "get_world_state",
+            "description": (
+                "Read the live System-2 WorldStateEngine SSOT snapshot (<2 ms): monotonic world_version, workspace zone (ZONE_REST/ZONE_MAT/ZONE_BIN_1..3), inventory freshness age, hand intrusion flag, collision hard-lock state, and last pick delta."
+                if is_en
+                else "只读读取 System-2 WorldStateEngine 统一世界状态（<2 ms）：含单调 world_version、末端所在区域（绿垫/三仓/Rest）、库存新鲜度、手部闯入、碰撞锁止与上次抓放变化量。"
+            ),
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        {
+            "type": "function",
             "name": "get_arm_pose_status",
             "description": (
-                "Read live SO-101 6-DOF joint angles, worker state, and whether the arm is inside the Rest envelope (<2 ms)."
+                "Read live SO-101 6-DOF joint angles, worker state, workspace zone, and whether the arm is inside the Rest envelope (<2 ms)."
                 if is_en
-                else "只读读取 SO-101 当前 6 关节角、运行模式与是否在 Rest 安全包络内（<2 ms）。"
+                else "只读读取 SO-101 当前 6 关节角、末端所在区域、运行模式与是否在 Rest 安全包络内（<2 ms）。"
             ),
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
@@ -273,16 +292,16 @@ def build_react_tool_definitions(
             "type": "function",
             "name": "inspect_sorting_station",
             "description": (
-                "Inspect the green mat and sorting bins using onboard robot cameras ONLY (TOP + WRIST; never MAIN)."
+                "Inspect the green mat, sorting bins, and gripper using onboard robot cameras ONLY (TOP + WRIST; never MAIN). Works both at Rest and as an in-motion snapshot with occlusion diagnostics."
                 if is_en
-                else "使用 TOP + WRIST 双机器人镜头（不含 MAIN）经 VLM 盘点绿垫物料、各仓计数与未知异物。"
+                else "使用 TOP + WRIST 双机器人镜头（不含 MAIN）经 VLM 盘点绿垫物料、各仓计数、夹爪持物与未知异物；支持静止盘点与运动中快照观测。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "reason": {
                         "type": "string",
-                        "description": "Short scan note." if is_en else "简短巡检说明。",
+                        "description": "Short scan rationale." if is_en else "简短巡检说明。",
                     }
                 },
                 "additionalProperties": False,
@@ -292,9 +311,9 @@ def build_react_tool_definitions(
             "type": "function",
             "name": "execute_vla_pick_and_place",
             "description": (
-                "Run ONE native 30 Hz LeRobot VLA pick-and-place rollout for a single target SKU (zero action clipping, default max_duration_s=20.0). Requires verified fresh inventory where the target is present on the mat."
+                "Run ONE supervised native 30 Hz LeRobot VLA pick-and-place rollout for a single target SKU (zero action clipping, default max_duration_s=20.0, guarded by 5 Hz Sentinel & 0.5-1.0 Hz Visual Supervisor). Requires verified fresh inventory where the target is present on the mat."
                 if is_en
-                else "驱动 SO-101 执行一次原生 30Hz 零限幅 LeRobot VLA 单包抓放（默认上限 20.0s），需在最新实测盘点确认绿垫存在该物料后调用，如实返回耗时、结束原因与最终关节角。"
+                else "驱动 SO-101 执行一次受 5Hz 哨兵与 0.5–1.0Hz 视觉监督器守护的原生 30Hz 零限幅 LeRobot VLA 单包抓放（默认上限 20.0s），需在最新实测确认绿垫存在该物料后调用。"
             ),
             "parameters": {
                 "type": "object",
@@ -310,9 +329,18 @@ def build_react_tool_definitions(
                             else "本次抓取最大运行时间（秒，默认 20.0）。"
                         ),
                     },
+                    "expected_world_version": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": (
+                            "Optional optimistic world_version fence to abort if workspace changed since last observation."
+                            if is_en
+                            else "可选乐观并发版本号围栏：若工作台状态已变更则自动拒绝并提示重新观测。"
+                        ),
+                    },
                     "reason": {
                         "type": "string",
-                        "description": "Brief dispatch note." if is_en else "简短抓取说明。",
+                        "description": "Brief dispatch rationale." if is_en else "简短抓取说明。",
                     },
                 },
                 "required": ["sku_id"],
@@ -321,19 +349,77 @@ def build_react_tool_definitions(
         },
         {
             "type": "function",
-            "name": "return_arm_to_rest",
+            "name": "pause_arm_hold",
             "description": (
-                "Immediately preempt any active motion and safely retract SO-101 to its calibrated Rest pose via 3-waypoint anti-scrape trajectory (0 ms torque drop)."
+                "Immediately preempt any active motion (<35 ms) and lock current pose (Goal=Present, 0 ms torque drop) without triggering hard E-Stop; latches pre-hold gripper stall and reads STS3215 load/current to check if a pouch is gripped."
                 if is_en
-                else "立即抢占当前动作并通过 3 路点防刮板轨迹（0 ms 掉力矩）将 SO-101 安全归位至 Rest。"
+                else "在 <35 ms 内抢占停止当前动作并原地锁位持矩（Goal=Present，不触发硬急停），同时锁存停前夹爪阻滞差与舵机负载以判断是否正夹持物料。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "reason": {
                         "type": "string",
-                        "description": "Reason for returning to Rest." if is_en else "回 Rest 原因。",
+                        "description": "Reason for pausing in hold." if is_en else "暂停持位原因。",
                     }
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "type": "function",
+            "name": "return_arm_to_rest",
+            "description": (
+                "Safely retract SO-101 to its calibrated Rest pose via anti-scrape waypoints (0 ms torque drop). Supports zone-aware release_mode: 'auto', 'none' (empty jaws), 'open_and_lift' (release 62 deg over green mat and lift open), or 'carry_to_mat_and_release' (lift closed over bins -> carry to green mat -> open 62 deg -> lift open). NEVER call during collision_hard_locked."
+                if is_en
+                else "通过防刮板轨迹（0 ms 掉力矩）将 SO-101 安全归位至 Rest。支持分区安全松爪 release_mode：auto / none（空爪直接回）/ open_and_lift（绿垫上方松开 62° 保持张开抬升）/ carry_to_mat_and_release（料仓区闭爪高抬移回绿垫再松爪）。碰撞锁止时严禁调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "release_mode": {
+                        "type": "string",
+                        "enum": ["auto", "none", "open_and_lift", "carry_to_mat_and_release"],
+                        "description": (
+                            "Zone-aware safe-release policy before retracting."
+                            if is_en
+                            else "回位前分区安全松爪策略。"
+                        ),
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Reason for returning to Rest." if is_en else "回 Rest 原因。",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "type": "function",
+            "name": "wait_for_workspace_event",
+            "description": (
+                "Event-driven async wait for a workspace state transition (e.g. hand cleared or new item settled on mat) up to timeout_s without busy polling."
+                if is_en
+                else "事件驱动异步等待工作台状态变化（如手部离开或新物料放置稳定），最长等待 timeout_s 秒，零轮询阻塞。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "wait_for": {
+                        "type": "string",
+                        "enum": ["any", "hand_cleared", "mat_changed_settled", "arm_idle"],
+                        "description": "Target workspace event." if is_en else "等待的目标工作台事件。",
+                    },
+                    "timeout_s": {
+                        "type": "number",
+                        "minimum": 0.5,
+                        "maximum": 30.0,
+                        "description": "Max wait seconds (default 8.0)." if is_en else "最大等待秒数（默认 8.0）。",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Wait rationale." if is_en else "等待原因。",
+                    },
                 },
                 "additionalProperties": False,
             },

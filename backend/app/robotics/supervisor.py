@@ -1582,11 +1582,12 @@ class VlaSupervisorManager:
                             in_rest=bool(msg.get("in_rest_envelope", in_r)),
                         )
                     if self._world_state is not None:
+                        cmd_deg = msg.get("last_cmd_joints_deg") or msg.get("commanded_deg")
                         self._world_state.update_kinematics(
                             j_deg,
                             in_rest=bool(msg.get("in_rest_envelope", in_r)),
                             worker_state=self.worker_state,
-                            commanded_deg=msg.get("commanded_deg") if isinstance(msg.get("commanded_deg"), dict) else None,
+                            commanded_deg=cmd_deg if isinstance(cmd_deg, dict) else None,
                             joint_loads_pct=msg.get("joint_loads_pct") if isinstance(msg.get("joint_loads_pct"), dict) else None,
                             joint_currents_ma=msg.get("joint_currents_ma") if isinstance(msg.get("joint_currents_ma"), dict) else None,
                         )
@@ -1633,6 +1634,13 @@ class VlaSupervisorManager:
                         }
                     await self.broadcast({"type": "retract_completed", **msg, "arm_pose": dict(self.arm_pose)})
                 elif mtype == "task_result":
+                    self._last_hold_evidence = {
+                        "pre_hold_cmd_gripper_deg": msg.get("pre_hold_cmd_gripper_deg"),
+                        "pre_hold_present_gripper_deg": msg.get("pre_hold_present_gripper_deg"),
+                        "pre_hold_gripper_stall_deg": float(msg.get("pre_hold_gripper_stall_deg") or 0.0),
+                        "hold_joint_loads": msg.get("hold_joint_loads") if isinstance(msg.get("hold_joint_loads"), dict) else {},
+                        "last_cmd_joints_deg": msg.get("last_cmd_joints_deg") if isinstance(msg.get("last_cmd_joints_deg"), dict) else {},
+                    }
                     tid = str(msg.get("task_id") or "")
                     fut = self._task_futures.pop(tid, None)
                     if fut and not fut.done():
@@ -1978,8 +1986,41 @@ class VlaSupervisorManager:
                 sent_ipc = True
         return {"ok": True, "cancelled_items": cancelled, "ipc_cancel_sent": sent_ipc, "reason": reason}
 
-    async def trigger_return_to_rest(self, reason: str = "operator_return_to_rest") -> dict[str, Any]:
-        """System 0 single-handle zero-drop 3-waypoint Return-to-Rest (preempts VLA_RUN in <35 ms)."""
+    async def pause_arm_hold(self, reason: str = "system2_pause_hold") -> dict[str, Any]:
+        """<35 ms soft hold-position stop without hard E-Stop; returns pose, zone & pre-hold gripper evidence."""
+        aborted = await self.abort_active_vla_task(reason=reason)
+        if not self.estop_latched and self.worker_state in ("running_sort", "returning_rest"):
+            await asyncio.sleep(0.04)
+        pose = self.get_arm_pose_status()
+        hold_ev = dict(getattr(self, "_last_hold_evidence", None) or {})
+        ws_snap = self._world_state.snapshot_dict() if self._world_state is not None else {}
+        return {
+            "ok": True,
+            "reason": reason,
+            "worker_state": self.worker_state,
+            "estop_latched": self.estop_latched,
+            "in_rest_envelope": pose.get("in_rest_envelope", True),
+            "max_rest_delta_deg": pose.get("max_rest_delta_deg", 0.0),
+            "joints_deg": pose.get("joints_deg") or {},
+            "workspace_zone": ws_snap.get("workspace_zone", "ZONE_REST"),
+            "tip_r_mm": ws_snap.get("tip_r_mm"),
+            "tip_z_mm": ws_snap.get("tip_z_mm"),
+            "collision_hard_locked": bool(ws_snap.get("collision_hard_locked", False)),
+            "pre_hold_cmd_gripper_deg": hold_ev.get("pre_hold_cmd_gripper_deg"),
+            "pre_hold_present_gripper_deg": hold_ev.get("pre_hold_present_gripper_deg"),
+            "pre_hold_gripper_stall_deg": float(hold_ev.get("pre_hold_gripper_stall_deg") or 0.0),
+            "hold_joint_loads": hold_ev.get("hold_joint_loads") or {},
+            "cancelled_items": aborted.get("cancelled_items", 0),
+            "ipc_cancel_sent": aborted.get("ipc_cancel_sent", False),
+        }
+
+    async def trigger_return_to_rest(
+        self,
+        reason: str = "operator_return_to_rest",
+        *,
+        release_mode: str = "auto",
+    ) -> dict[str, Any]:
+        """System 0 single-handle zero-drop Return-to-Rest with zone-aware release_mode (preempts VLA_RUN in <35 ms)."""
         if self.estop_latched:
             return {
                 "ok": False,
@@ -1988,7 +2029,21 @@ class VlaSupervisorManager:
                 "reason": "estop_latched",
                 "message": "急停已锁死，请先解除急停再执行回 Rest。",
             }
+        if self._world_state is not None and bool(self._world_state.snapshot_dict().get("collision_hard_locked")):
+            return {
+                "ok": False,
+                "collision_hard_locked": True,
+                "human_help_required": True,
+                "reached_rest": False,
+                "reason": "collision_hard_locked",
+                "message": "当前处于物理碰撞/卡阻锁止状态，禁止自动松爪或回 Rest！请人工检查排除卡阻并复位后再操作。",
+            }
 
+        eff_release_mode = (
+            release_mode
+            if release_mode in ("auto", "none", "open_and_lift", "carry_to_mat_and_release")
+            else "auto"
+        )
         cancelled = await self._cancel_pending(f"system0_return_to_rest:{reason}")
         if not self._proc or self._proc.returncode is not None:
             return {
@@ -2008,8 +2063,13 @@ class VlaSupervisorManager:
         if self.worker_state in ("ready_holding", "running_sort"):
             await self._set_worker_state("returning_rest", None)
         try:
-            await self._send_ipc("return_to_rest", request_id=req_id, reason=reason)
-            res = await asyncio.wait_for(fut, timeout=20.0)
+            await self._send_ipc(
+                "return_to_rest",
+                request_id=req_id,
+                reason=reason,
+                release_mode=eff_release_mode,
+            )
+            res = await asyncio.wait_for(fut, timeout=25.0)
         except Exception as exc:
             self._retract_futures.pop(req_id, None)
             if self._active_op_id == req_id:

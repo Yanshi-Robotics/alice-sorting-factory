@@ -19,6 +19,7 @@ class RobotDriverProtocol(Protocol):
     def get_observation(self) -> dict[str, Any]: ...
     def send_action(self, joints_deg: Mapping[str, float]) -> None: ...
     def hold_current_position(self) -> dict[str, float]: ...
+    def read_joint_loads_and_currents(self) -> dict[str, dict[str, float]]: ...
     def disconnect(self) -> None: ...
 
 
@@ -195,6 +196,44 @@ class SO101HardwareDriver:
             self._check_owner_thread()
             return self._hold_unlocked()
 
+    def read_joint_loads_and_currents(self) -> dict[str, dict[str, float]]:
+        """On-demand STS3215 Present_Load (reg 60) & Present_Current (reg 69) read in HOLD/IDLE only (~1 ms)."""
+        with self._io_lock:
+            self._check_owner_thread()
+            robot = self._robot
+            if robot is None:
+                return {}
+            bus = getattr(robot, "bus", None)
+            if bus is None or not getattr(bus, "is_connected", False):
+                return {}
+            sync_read = getattr(bus, "sync_read", None)
+            if not callable(sync_read):
+                return {}
+            loads: dict[str, Any] = {}
+            currents: dict[str, Any] = {}
+            try:
+                loads = dict(sync_read("Present_Load", normalize=False) or {})
+            except Exception:
+                loads = {}
+            try:
+                currents = dict(sync_read("Present_Current", normalize=False) or {})
+            except Exception:
+                currents = {}
+            out: dict[str, dict[str, float]] = {}
+            for key in set(loads.keys()) | set(currents.keys()):
+                jname = key if str(key).endswith(".pos") else f"{key}.pos"
+                entry: dict[str, float] = {}
+                if key in loads:
+                    raw_l = int(loads[key])
+                    # Feetech STS3215 sign-magnitude (bit 10 is direction, lower 10 bits magnitude 0..1000)
+                    mag_l = (raw_l & 0x3FF) if raw_l > 1023 else abs(raw_l)
+                    entry["load"] = round(float(mag_l), 2)
+                if key in currents:
+                    entry["current"] = round(float(abs(int(currents[key]))), 2)
+                if entry:
+                    out[jname] = entry
+            return out
+
     @staticmethod
     def _cleanup_robot_handles(robot: Any) -> None:
         bus = getattr(robot, "bus", None)
@@ -261,6 +300,7 @@ class SimulatedSortDriver:
         self._joints: dict[str, float] = dict(self._initial_joints)
         self._last_sent_goal: dict[str, float] = dict(self._initial_joints)
         self._joint_min_stops: dict[str, float] = {}
+        self._sim_joint_loads: dict[str, dict[str, float]] = {}
         self._top_cam = top_cam
         self._wrist_cam = wrist_cam
         self._fps = int(fps)
@@ -282,6 +322,28 @@ class SimulatedSortDriver:
         """Optional physical contact stop (e.g., pouch stopping gripper or snagged shoulder) for tests."""
         with self._io_lock:
             self._joint_min_stops = {k: float(v) for k, v in stops.items()}
+
+    def set_simulated_joint_loads(self, loads: Mapping[str, Mapping[str, float]]) -> None:
+        """Optional simulated STS3215 Present_Load/Present_Current values for offline grip/jam tests."""
+        with self._io_lock:
+            self._sim_joint_loads = {
+                str(k): {str(mk): float(mv) for mk, mv in v.items()} for k, v in loads.items()
+            }
+
+    def read_joint_loads_and_currents(self) -> dict[str, dict[str, float]]:
+        with self._io_lock:
+            self._check_owner_thread()
+            if self._sim_joint_loads:
+                return {k: dict(v) for k, v in self._sim_joint_loads.items()}
+            # Default: derive realistic synthetic gripper load if physically stalled against a min_stop
+            out: dict[str, dict[str, float]] = {}
+            for k in JOINT_NAMES:
+                stall = max(0.0, self._joints[k] - self._last_sent_goal[k])
+                if k == "gripper.pos" and k in self._joint_min_stops and stall >= 4.0:
+                    out[k] = {"load": round(min(600.0, 140.0 + stall * 10.0), 1), "current": round(min(450.0, 80.0 + stall * 6.0), 1)}
+                else:
+                    out[k] = {"load": 12.0, "current": 8.0}
+            return out
 
     @property
     def last_sent_goal_deg(self) -> dict[str, float]:

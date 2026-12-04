@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 import numpy as np
 
@@ -24,10 +24,22 @@ from .frame_relay import SharedFrameRelay
 from .rest_pose import DEFAULT_REST_POSE_DEG, JOINT_NAMES
 from .so101_driver import RobotDriverProtocol
 
+ReleaseMode = Literal["auto", "none", "open_and_lift", "carry_to_mat_and_release"]
+
+DEFAULT_MAT_SAFE_DROP_POSE_DEG: dict[str, float] = {
+    "shoulder_pan.pos": 0.0,
+    "shoulder_lift.pos": -16.0,
+    "elbow_flex.pos": 36.0,
+    "wrist_flex.pos": 64.0,
+    "wrist_roll.pos": 14.3,
+    "gripper.pos": 62.0,
+}
+
 
 @dataclass(frozen=True)
 class System0RetractConfig:
     rest_pose_deg: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_REST_POSE_DEG))
+    mat_safe_drop_pose_deg: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_MAT_SAFE_DROP_POSE_DEG))
     clearance_lift_deg: float = -35.0
     clearance_elbow_deg: float = 25.0
     tucked_wrist_flex_deg: float = 25.0
@@ -35,16 +47,17 @@ class System0RetractConfig:
     control_hz: float = 30.0
     max_step_deg_per_tick: float = 1.2  # 36 deg/s at 30 Hz
     release_before_lift: bool = True
-    release_gripper_open_deg: float = 38.0
-    release_gripper_closed_threshold_deg: float = 25.0
-    release_hold_ticks: int = 8
+    release_gripper_open_deg: float = 62.0
+    release_gripper_closed_threshold_deg: float = 35.0
+    release_hold_ticks: int = 12
     near_rest_arm_tol_deg: float = 5.0
     goal_tol_deg: float = 1.5
     shoulder_settle_tol_deg: float = 4.0
     shoulder_abort_tol_deg: float = 6.0
     elbow_settle_tol_deg: float = 6.0
     settle_max_ticks: int = 30
-    max_total_ticks: int = 520
+    max_total_ticks: int = 720
+    hand_wait_timeout_s: float = 8.0
     real_time_sleep: bool = True
 
     @classmethod
@@ -60,10 +73,13 @@ class System0RetractConfig:
         raw = json.loads(path.read_text(encoding="utf-8"))
         rp_raw = raw.get("measured_rest_pose_deg") or DEFAULT_REST_POSE_DEG
         rp = {k: float(rp_raw.get(k, DEFAULT_REST_POSE_DEG[k])) for k in JOINT_NAMES}
+        ms_raw = raw.get("mat_safe_drop_pose_deg") or DEFAULT_MAT_SAFE_DROP_POSE_DEG
+        ms = {k: float(ms_raw.get(k, DEFAULT_MAT_SAFE_DROP_POSE_DEG[k])) for k in JOINT_NAMES}
         r = raw.get("retract") or raw.get("system0_retract") or {}
         tucked = float(r.get("tucked_wrist_flex_deg", r.get("pre_rest_wrist_flex_deg", 25.0)))
         return cls(
             rest_pose_deg=rp,
+            mat_safe_drop_pose_deg=ms,
             clearance_lift_deg=float(r.get("clearance_lift_deg", -35.0)),
             clearance_elbow_deg=float(r.get("clearance_elbow_deg", 25.0)),
             tucked_wrist_flex_deg=tucked,
@@ -71,9 +87,9 @@ class System0RetractConfig:
             control_hz=float(control_hz),
             max_step_deg_per_tick=float(r.get("max_step_deg_per_tick", 1.2)),
             release_before_lift=bool(r.get("release_before_lift", True)),
-            release_gripper_open_deg=float(r.get("release_gripper_open_deg", 38.0)),
-            release_gripper_closed_threshold_deg=float(r.get("release_gripper_closed_threshold_deg", 25.0)),
-            release_hold_ticks=int(r.get("release_hold_ticks", 8)),
+            release_gripper_open_deg=float(r.get("release_gripper_open_deg", 62.0)),
+            release_gripper_closed_threshold_deg=float(r.get("release_gripper_closed_threshold_deg", 35.0)),
+            release_hold_ticks=int(r.get("release_hold_ticks", 12)),
             near_rest_arm_tol_deg=float(r.get("near_rest_arm_tol_deg", 5.0)),
             goal_tol_deg=float(r.get("goal_tol_deg", 1.5)),
             real_time_sleep=real_time_sleep,
@@ -91,6 +107,7 @@ class System0RetractResult:
     final_joints_deg: dict[str, float] = field(default_factory=dict)
     max_rest_error_deg: float = 0.0
     gripper_rest_error_deg: float = 0.0
+    release_mode_executed: str = "auto"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -103,6 +120,7 @@ class System0RetractResult:
             "final_joints_deg": dict(self.final_joints_deg),
             "max_rest_error_deg": self.max_rest_error_deg,
             "gripper_rest_error_deg": self.gripper_rest_error_deg,
+            "release_mode_executed": self.release_mode_executed,
         }
 
 
@@ -140,12 +158,22 @@ class System0RetractController:
         relay: SharedFrameRelay | None = None,
         on_tick: Callable[[str, dict[str, float], int], None] | None = None,
         clock_fn: Callable[[], float] = time.monotonic,
+        release_mode: ReleaseMode = "auto",
+        is_hand_present_fn: Callable[[], bool] | None = None,
+        hand_wait_timeout_s: float | None = None,
     ) -> System0RetractResult:
         cfg = self.cfg
         dt = 1.0 / max(cfg.control_hz, 1.0)
         t0 = clock_fn()
         rest = dict(cfg.rest_pose_deg)
+        mat_drop = dict(cfg.mat_safe_drop_pose_deg)
         tucked_wrist = min(rest["wrist_flex.pos"], cfg.tucked_wrist_flex_deg)
+        eff_release_mode: ReleaseMode = (
+            release_mode
+            if release_mode in ("auto", "none", "open_and_lift", "carry_to_mat_and_release")
+            else "auto"
+        )
+        eff_hand_timeout = float(cfg.hand_wait_timeout_s if hand_wait_timeout_s is None else hand_wait_timeout_s)
 
         obs0 = driver.get_observation()
         self._publish_relay(relay, obs0)
@@ -263,21 +291,120 @@ class System0RetractController:
                 final_joints_deg={k: round(float(q_end[k]), 3) for k in JOINT_NAMES},
                 max_rest_error_deg=round(_arm_max_diff(q_end, rest, include_gripper=False), 3),
                 gripper_rest_error_deg=round(abs(float(q_end["gripper.pos"]) - float(rest["gripper.pos"])), 3),
+                release_mode_executed=eff_release_mode,
             )
+
+        def _wait_hand_clear() -> tuple[bool, bool]:
+            """Wait safely at clearance height until workspace hand clears (or timeout -> human help)."""
+            nonlocal ticks
+            if is_hand_present_fn is None or not is_hand_present_fn():
+                return True, True
+            if not phases or phases[-1] != "s1_wait_hand_clear":
+                phases.append("s1_wait_hand_clear")
+            w_t0 = clock_fn()
+            wait_ticks = 0
+            max_wait_ticks = max(1, int(round(eff_hand_timeout * max(cfg.control_hz, 1.0))))
+            while ticks < cfg.max_total_ticks:
+                if _check_preempt():
+                    return False, False
+                if not is_hand_present_fn():
+                    return True, True
+                elapsed_wait = clock_fn() - w_t0
+                if elapsed_wait >= eff_hand_timeout or (not cfg.real_time_sleep and wait_ticks >= max_wait_ticks):
+                    return True, False
+                driver.send_action(q_cmd)
+                ticks += 1
+                wait_ticks += 1
+                if on_tick is not None:
+                    on_tick("s1_wait_hand_clear", dict(q_cmd), ticks)
+                _sleep_rem((w_t0 + wait_ticks * dt) - clock_fn())
+            return True, False
 
         away = _arm_max_diff(q_cmd, rest, include_gripper=False) > cfg.near_rest_arm_tol_deg
         is_forward = q_cmd["shoulder_lift.pos"] > cfg.folded_shoulder_lift_threshold_deg
+        jaws_held_open_for_lift = False
 
-        # Waypoint 0: Gentle in-place release only if extended forward with closed gripper
-        if away and cfg.release_before_lift and is_forward and q_cmd["gripper.pos"] < cfg.release_gripper_closed_threshold_deg:
-            if not _drive("s1_release", {**q_cmd, "gripper.pos": cfg.release_gripper_open_deg}, hold_ticks=cfg.release_hold_ticks):
+        # Waypoint 0: Zone-aware Safe Release (v2.0.0 — zero re-grab during s2_lift!)
+        if away and eff_release_mode == "carry_to_mat_and_release":
+            # 1. Lift closed above bin walls (z ≈ +207 mm >= +180 mm) with pan frozen
+            held_grip = float(q_cmd["gripper.pos"])
+            carry_lift = {
+                "shoulder_pan.pos": q_cmd["shoulder_pan.pos"],
+                "shoulder_lift.pos": cfg.clearance_lift_deg,
+                "elbow_flex.pos": cfg.clearance_elbow_deg,
+                "wrist_flex.pos": tucked_wrist,
+                "wrist_roll.pos": rest["wrist_roll.pos"],
+                "gripper.pos": held_grip,
+            }
+            if not _drive("s1_carry_lift", carry_lift):
                 return _done(False, preempt_reason or "preempted", _read_present())
-            if not _drive("s1_release", {**q_cmd, "gripper.pos": rest["gripper.pos"]}):
+            ok_run, _ = _wait_settle("s1_carry_lift", carry_lift, lambda p: p["wrist_flex.pos"] <= tucked_wrist + 10.0, 15)
+            if not ok_run:
                 return _done(False, preempt_reason or "preempted", _read_present())
+
+            # 2. Pan safely to green mat center while staying high (z ≈ +207 mm) & keeping jaws closed
+            mat_pan = mat_drop["shoulder_pan.pos"]
+            if abs(q_cmd["shoulder_pan.pos"] - mat_pan) > cfg.goal_tol_deg:
+                if not _drive("s1_carry_pan_mat", {**q_cmd, "shoulder_pan.pos": mat_pan}):
+                    return _done(False, preempt_reason or "preempted", _read_present())
+
+            # 3. Hand-clearance gate before descending onto the green mat
+            ok_run, hand_clear = _wait_hand_clear()
+            if not ok_run:
+                return _done(False, preempt_reason or "preempted", _read_present())
+            if not hand_clear:
+                driver.hold_current_position()
+                return _done(False, "hand_wait_timeout_human_help", _read_present())
+
+            # 4. Lower gently to mat safe-drop height (z ≈ +34.5 mm) keeping jaws closed
+            lower_pose = {**mat_drop, "gripper.pos": held_grip}
+            if not _drive("s1_lower_to_mat", lower_pose):
+                return _done(False, preempt_reason or "preempted", _read_present())
+
+            # 5. Open jaws wide (62 deg) and hold 400 ms (12 ticks) — DO NOT close before s2_lift!
+            open_target = max(float(q_cmd["gripper.pos"]), float(cfg.release_gripper_open_deg))
+            if not _drive("s1_release", {**q_cmd, "gripper.pos": open_target}, hold_ticks=cfg.release_hold_ticks):
+                return _done(False, preempt_reason or "preempted", _read_present())
+            jaws_held_open_for_lift = True
+            is_forward = True
+
+        elif away and eff_release_mode == "open_and_lift":
+            # Over green mat: wait if hand present, lower gently if very high, then open wide 62 deg & keep open during lift
+            ok_run, hand_clear = _wait_hand_clear()
+            if not ok_run:
+                return _done(False, preempt_reason or "preempted", _read_present())
+            if not hand_clear:
+                driver.hold_current_position()
+                return _done(False, "hand_wait_timeout_human_help", _read_present())
+            if is_forward and q_cmd["shoulder_lift.pos"] < -28.0:
+                lower_pose = {
+                    **mat_drop,
+                    "shoulder_pan.pos": q_cmd["shoulder_pan.pos"],
+                    "gripper.pos": q_cmd["gripper.pos"],
+                }
+                if not _drive("s1_lower_to_mat", lower_pose):
+                    return _done(False, preempt_reason or "preempted", _read_present())
+            open_target = max(float(q_cmd["gripper.pos"]), float(cfg.release_gripper_open_deg))
+            if not _drive("s1_release", {**q_cmd, "gripper.pos": open_target}, hold_ticks=cfg.release_hold_ticks):
+                return _done(False, preempt_reason or "preempted", _read_present())
+            jaws_held_open_for_lift = True
+
+        elif away and eff_release_mode == "auto" and cfg.release_before_lift and is_forward and q_cmd["gripper.pos"] < cfg.release_gripper_closed_threshold_deg:
+            # Auto safe release: open wide (62 deg) and hold 400 ms, KEEPING jaws open during s2_lift (fixes v1.4 re-grab!)
+            open_target = max(float(q_cmd["gripper.pos"]), float(cfg.release_gripper_open_deg))
+            if not _drive("s1_release", {**q_cmd, "gripper.pos": open_target}, hold_ticks=cfg.release_hold_ticks):
+                return _done(False, preempt_reason or "preempted", _read_present())
+            jaws_held_open_for_lift = True
 
         if away:
             pan_frozen = q_cmd["shoulder_pan.pos"]
+            lift_gripper = (
+                float(q_cmd["gripper.pos"])
+                if (jaws_held_open_for_lift or eff_release_mode == "none")
+                else float(rest["gripper.pos"])
+            )
             # Waypoint 1: Pan-locked clearance lift + wrist tuck (z=+207 mm forward; z>=+98 mm folded)
+            # When jaws just released a pouch, KEEP jaws wide open during lift & pan — close ONLY at wp2_hover!
             if is_forward:
                 wp1 = {
                     "shoulder_pan.pos": pan_frozen,
@@ -285,7 +412,7 @@ class System0RetractController:
                     "elbow_flex.pos": cfg.clearance_elbow_deg,
                     "wrist_flex.pos": tucked_wrist,
                     "wrist_roll.pos": rest["wrist_roll.pos"],
-                    "gripper.pos": rest["gripper.pos"],
+                    "gripper.pos": lift_gripper,
                 }
             else:
                 wp1 = {
@@ -294,7 +421,7 @@ class System0RetractController:
                     "elbow_flex.pos": min(q_cmd["elbow_flex.pos"], rest["elbow_flex.pos"]),
                     "wrist_flex.pos": min(q_cmd["wrist_flex.pos"], tucked_wrist),
                     "wrist_roll.pos": rest["wrist_roll.pos"],
-                    "gripper.pos": rest["gripper.pos"],
+                    "gripper.pos": lift_gripper,
                 }
             if not _drive("s2_lift", wp1):
                 return _done(False, preempt_reason or "preempted", _read_present())
@@ -308,8 +435,9 @@ class System0RetractController:
                     return _done(False, preempt_reason or "preempted", _read_present())
 
             # Waypoint 2: Fold to hover over REST with wrist_flex tucked UP (+98 mm above board)
+            # Only now (clear of the mat and pouches) do we close gripper back to rest["gripper.pos"].
             wp2_hover = {**rest, "wrist_flex.pos": tucked_wrist}
-            if _arm_max_diff(q_cmd, wp2_hover, include_gripper=False) > cfg.goal_tol_deg:
+            if _arm_max_diff(q_cmd, wp2_hover, include_gripper=True) > cfg.goal_tol_deg:
                 if not _drive("s3_park_rest", wp2_hover):
                     return _done(False, preempt_reason or "preempted", _read_present())
 

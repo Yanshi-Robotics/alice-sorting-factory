@@ -105,9 +105,9 @@
     "tucked_wrist_flex_deg": 25.0,
     "folded_shoulder_lift_threshold_deg": -50.0,
     "release_before_lift": true,
-    "release_gripper_open_deg": 38.0,
-    "release_gripper_closed_threshold_deg": 25.0,
-    "release_hold_ticks": 8
+    "release_gripper_open_deg": 62.0,
+    "release_gripper_closed_threshold_deg": 35.0,
+    "release_hold_ticks": 12
   },
   "workspace_zones": {
     "rest_max_r_mm": 170.0,

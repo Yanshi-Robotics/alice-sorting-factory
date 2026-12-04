@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-TraceKind = Literal["llm_turn", "tool_exec", "vlm_inspect", "vla_ipc", "ws_event"]
+TraceKind = Literal["llm_turn", "tool_exec", "vlm_inspect", "vlm_supervise", "vla_ipc", "ws_event", "world_event"]
 
 _MAX_PERSIST_BYTES = 2 * 1024 * 1024  # 2 MiB bounded rolling cap
 
@@ -340,7 +340,7 @@ class DebugTraceLedger:
                 tid = str(e.get("turn_id") or "").strip()
                 payload = e.get("payload") if isinstance(e.get("payload"), dict) else {}
 
-                if kind in ("vla_ipc", "ws_event") and not tid:
+                if kind in ("vla_ipc", "ws_event", "world_event") and not tid:
                     hardware_events.append(e)
                     continue
 
@@ -383,17 +383,30 @@ class DebugTraceLedger:
                         turn["llm_meta"] = payload["llm_meta"]
                     if isinstance(payload.get("tool_events"), list) and payload["tool_events"]:
                         turn["tool_calls"] = payload["tool_events"]
-                elif kind == "vlm_inspect":
+                elif kind in ("vlm_inspect", "vlm_supervise"):
                     meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
                     inv = payload.get("inventory") if isinstance(payload.get("inventory"), dict) else {}
+                    tier_val = str(
+                        payload.get("tier")
+                        or meta.get("tier")
+                        or ("supervise" if kind == "vlm_supervise" else "inspect")
+                    )
                     turn["vlm_inspections"].append(
                         {
                             "id": e.get("id"),
+                            "kind": kind,
+                            "tier": tier_val,
                             "timestamp_iso": ts_iso,
-                            "inspection_id": payload.get("inspection_id") or meta.get("inspection_id"),
+                            "inspection_id": payload.get("inspection_id") or payload.get("tick_id") or meta.get("inspection_id"),
                             "provider": e.get("provider") or meta.get("provider"),
                             "model": e.get("model") or meta.get("model"),
                             "latency_ms": e.get("latency_ms"),
+                            "configured_hz": payload.get("configured_hz") or meta.get("configured_hz"),
+                            "measured_rolling_hz": payload.get("measured_rolling_hz") or meta.get("measured_rolling_hz"),
+                            "instant_hz": payload.get("instant_hz") or meta.get("instant_hz"),
+                            "world_version": payload.get("world_version") or meta.get("world_version"),
+                            "anomaly_class": payload.get("anomaly_class"),
+                            "gripper_loaded": payload.get("gripper_loaded"),
                             "camera_views": payload.get("camera_views") or meta.get("camera_views") or [],
                             "frame_urls": payload.get("frame_urls") or meta.get("frame_urls") or {},
                             "inventory": inv,
@@ -506,6 +519,117 @@ class DebugTraceLedger:
                     or (f"工具执行：{fallback_tools}" if fallback_tools else f"会话 {b['session_id']}")
                 )[:80]
 
+            # Aggregate distinct per-(provider, model, tier) VLM observation Hz & chronological rate segments
+            # so switching VLMs mid-session shows each model's exact measured Hz and latency separately.
+            all_vlm_obs: list[dict[str, Any]] = []
+            for t in turns_list:
+                for vi in t.get("vlm_inspections") or []:
+                    all_vlm_obs.append(vi)
+            all_vlm_obs.sort(key=lambda x: str(x.get("timestamp_iso") or ""))
+
+            by_model_key: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+            vlm_rate_segments: list[dict[str, Any]] = []
+            cur_seg: dict[str, Any] | None = None
+
+            for vi in all_vlm_obs:
+                prov = str(vi.get("provider") or "unknown").strip()
+                mod = str(vi.get("model") or "unknown").strip()
+                tier = str(vi.get("tier") or "inspect").strip()
+                key = (prov, mod, tier)
+                by_model_key.setdefault(key, []).append(vi)
+
+                lat = float(vi["latency_ms"]) if isinstance(vi.get("latency_ms"), (int, float)) else None
+                ts_iso = str(vi.get("timestamp_iso") or "")
+                ts_ep = self._parse_ts_epoch(ts_iso)
+                if cur_seg is None or (cur_seg["provider"], cur_seg["model"], cur_seg["tier"]) != key:
+                    if cur_seg is not None:
+                        vlm_rate_segments.append(cur_seg)
+                    cur_seg = {
+                        "segment_index": len(vlm_rate_segments) + 1,
+                        "provider": prov,
+                        "model": mod,
+                        "tier": tier,
+                        "started_at_iso": ts_iso,
+                        "ended_at_iso": ts_iso,
+                        "_first_ts": ts_ep,
+                        "_last_ts": ts_ep,
+                        "_lats": [lat] if lat is not None else [],
+                        "_rolling_hz": [float(vi["measured_rolling_hz"])] if isinstance(vi.get("measured_rolling_hz"), (int, float)) and float(vi["measured_rolling_hz"]) > 0 else [],
+                        "observation_count": 1,
+                    }
+                else:
+                    cur_seg["ended_at_iso"] = ts_iso
+                    cur_seg["_last_ts"] = ts_ep
+                    cur_seg["observation_count"] += 1
+                    if lat is not None:
+                        cur_seg["_lats"].append(lat)
+                    if isinstance(vi.get("measured_rolling_hz"), (int, float)) and float(vi["measured_rolling_hz"]) > 0:
+                        cur_seg["_rolling_hz"].append(float(vi["measured_rolling_hz"]))
+            if cur_seg is not None:
+                vlm_rate_segments.append(cur_seg)
+
+            clean_segments: list[dict[str, Any]] = []
+            for seg in vlm_rate_segments:
+                lats = seg["_lats"]
+                avg_lat = round(sum(lats) / len(lats), 1) if lats else None
+                span = max(0.0, seg["_last_ts"] - seg["_first_ts"])
+                if seg["observation_count"] >= 2 and span > 0.05:
+                    meas_hz = round((seg["observation_count"] - 1) / span, 3)
+                elif seg["_rolling_hz"]:
+                    meas_hz = round(sum(seg["_rolling_hz"]) / len(seg["_rolling_hz"]), 3)
+                elif avg_lat and avg_lat > 0:
+                    meas_hz = round(1000.0 / avg_lat, 3)
+                else:
+                    meas_hz = 0.0
+                clean_segments.append(
+                    {
+                        "segment_index": seg["segment_index"],
+                        "provider": seg["provider"],
+                        "model": seg["model"],
+                        "tier": seg["tier"],
+                        "started_at_iso": seg["started_at_iso"],
+                        "ended_at_iso": seg["ended_at_iso"],
+                        "observation_count": seg["observation_count"],
+                        "measured_hz": meas_hz,
+                        "avg_latency_ms": avg_lat,
+                    }
+                )
+
+            vlm_model_breakdown: list[dict[str, Any]] = []
+            for (prov, mod, tier), items in by_model_key.items():
+                lats = sorted(float(x["latency_ms"]) for x in items if isinstance(x.get("latency_ms"), (int, float)))
+                n = len(items)
+                p50 = round(lats[len(lats) // 2], 1) if lats else None
+                p95 = round(lats[min(len(lats) - 1, int(round((len(lats) - 1) * 0.95)))], 1) if lats else None
+                inst_hz_p50 = round(1000.0 / p50, 3) if p50 and p50 > 0 else 0.0
+                eps = [self._parse_ts_epoch(str(x.get("timestamp_iso") or "")) for x in items]
+                span = max(eps) - min(eps) if len(eps) >= 2 else 0.0
+                rolling_vals = [
+                    float(x["measured_rolling_hz"])
+                    for x in items
+                    if isinstance(x.get("measured_rolling_hz"), (int, float)) and float(x["measured_rolling_hz"]) > 0
+                ]
+                if n >= 2 and span > 0.05:
+                    eff_hz = round((n - 1) / span, 3)
+                elif rolling_vals:
+                    eff_hz = round(sum(rolling_vals) / len(rolling_vals), 3)
+                else:
+                    eff_hz = inst_hz_p50
+                vlm_model_breakdown.append(
+                    {
+                        "provider": prov,
+                        "model": mod,
+                        "tier": tier,
+                        "count": n,
+                        "effective_hz": eff_hz,
+                        "instant_hz_p50": inst_hz_p50,
+                        "latency_p50_ms": p50,
+                        "latency_p95_ms": p95,
+                        "first_timestamp_iso": items[0].get("timestamp_iso"),
+                        "last_timestamp_iso": items[-1].get("timestamp_iso"),
+                    }
+                )
+
             results.append(
                 {
                     "session_key": b["session_key"],
@@ -520,6 +644,8 @@ class DebugTraceLedger:
                     "turn_count": len(turns_list),
                     "tool_call_count": total_tools,
                     "vlm_count": total_vlm,
+                    "vlm_model_breakdown": vlm_model_breakdown,
+                    "vlm_rate_segments": clean_segments,
                     "hardware_event_count": len(hardware_events),
                     "total_events": len(b_entries),
                     "has_reasoning": has_cot,

@@ -1119,3 +1119,93 @@ def test_passive_rest_watcher_handles_30hz_encoder_jitter_and_retract_ignores_sn
     assert res.gripper_rest_error_deg >= 8.5
 
 
+def test_system0_v2_zero_regrab_wide_release_and_carry_to_mat_f723() -> None:
+    """Phase P3.1: Verify zero re-grab (62 deg held through s2_lift), release_mode=none, and f723 wrong-bin carry-to-mat."""
+    cfg = System0RetractConfig.from_profile_json(PROFILE_PATH, real_time_sleep=False)
+    assert cfg.release_gripper_open_deg == 62.0
+    assert cfg.release_hold_ticks == 12
+    ctrl = System0RetractController(cfg)
+    _, rest_z = compute_so101_tip_mm(cfg.rest_pose_deg)
+
+    # 1. Over green mat with gripped pouch: open_and_lift MUST open to 62 deg and KEEP jaws >=60 deg throughout s2_lift!
+    mat_pose = {
+        "shoulder_pan.pos": 2.0,
+        "shoulder_lift.pos": 14.0,
+        "elbow_flex.pos": 26.0,
+        "wrist_flex.pos": 56.0,
+        "wrist_roll.pos": 10.0,
+        "gripper.pos": 24.0,
+    }
+    drv1 = SimulatedSortDriver(initial_joints_deg=mat_pose)
+    drv1.connect()
+    ticks1: list[tuple[str, dict[str, float]]] = []
+    res1 = ctrl.execute(drv1, release_mode="open_and_lift", on_tick=lambda ph, q, _t: ticks1.append((ph, dict(q))))
+    assert res1.reached_rest is True
+    assert res1.release_mode_executed == "open_and_lift"
+    assert "s1_release" in res1.phases_executed
+    lift_grips = [q["gripper.pos"] for ph, q in ticks1 if ph == "s2_lift"]
+    assert lift_grips and min(lift_grips) >= 60.0, f"Re-grab regression during s2_lift: min grip={min(lift_grips)}"
+
+    # 2. release_mode="none": NEVER run s1_release, keep gripper steady through s2_lift
+    drv2 = SimulatedSortDriver(initial_joints_deg=mat_pose)
+    drv2.connect()
+    res2 = ctrl.execute(drv2, release_mode="none")
+    assert res2.reached_rest is True
+    assert res2.release_mode_executed == "none"
+    assert "s1_release" not in res2.phases_executed
+
+    # 3. Exact 2026-12-04 f723 wrong-bin pose (pan=-8.31, r=403.8mm, z=+98.6mm): carry_to_mat_and_release
+    f723_pose = {
+        "shoulder_pan.pos": -8.31,
+        "shoulder_lift.pos": 27.62,
+        "elbow_flex.pos": -31.8,
+        "wrist_flex.pos": 37.89,
+        "wrist_roll.pos": -2.8,
+        "gripper.pos": 25.0,
+    }
+    drv3 = SimulatedSortDriver(initial_joints_deg=f723_pose)
+    drv3.connect()
+    ticks3: list[tuple[str, dict[str, float]]] = []
+    res3 = ctrl.execute(drv3, release_mode="carry_to_mat_and_release", on_tick=lambda ph, q, _t: ticks3.append((ph, dict(q))))
+    assert res3.reached_rest is True, f"f723 carry_to_mat failed: {res3}"
+    assert res3.release_mode_executed == "carry_to_mat_and_release"
+    assert ["s1_carry_lift", "s1_carry_pan_mat", "s1_lower_to_mat", "s1_release", "s2_lift"] == [
+        p for p in res3.phases_executed if p in ("s1_carry_lift", "s1_carry_pan_mat", "s1_lower_to_mat", "s1_release", "s2_lift")
+    ]
+    # Jaws MUST stay closed (<=26 deg) during carry lift, carry pan, and lowering!
+    for ph, q in ticks3:
+        _, z_mm = compute_so101_tip_mm(q)
+        assert z_mm >= rest_z - 2.0, f"f723 carry scraped at {ph}: z={z_mm:.1f}mm"
+        if ph in ("s1_carry_lift", "s1_carry_pan_mat", "s1_lower_to_mat"):
+            assert q["gripper.pos"] <= 26.5, f"Dropped pouch early during {ph}: grip={q['gripper.pos']}"
+        if ph == "s1_carry_pan_mat":
+            assert z_mm >= 180.0, f"Panned over bin wall too low: z={z_mm:.1f}mm < 180mm"
+        if ph == "s2_lift":
+            assert q["gripper.pos"] >= 60.0, f"Re-grabbed pouch during post-drop lift: grip={q['gripper.pos']}"
+
+    # 4. Hand stays under arm during carry_to_mat_and_release -> waits safely high and returns human-help timeout
+    drv4 = SimulatedSortDriver(initial_joints_deg=f723_pose)
+    drv4.connect()
+    res4 = ctrl.execute(
+        drv4,
+        release_mode="carry_to_mat_and_release",
+        is_hand_present_fn=lambda: True,
+        hand_wait_timeout_s=0.2,
+    )
+    assert res4.reached_rest is False
+    assert res4.reason == "hand_wait_timeout_human_help"
+    assert "s1_wait_hand_clear" in res4.phases_executed
+    assert "s1_release" not in res4.phases_executed
+
+    # 5. SimulatedSortDriver read_joint_loads_and_currents reports gripper stall load when pouch blocks jaws
+    drv5 = SimulatedSortDriver(initial_joints_deg={**DEFAULT_REST_POSE_DEG, "gripper.pos": 28.0})
+    drv5.connect()
+    drv5.set_joint_min_stops({"gripper.pos": 28.0})
+    drv5.send_action({**DEFAULT_REST_POSE_DEG, "gripper.pos": 4.0})
+    loads = drv5.read_joint_loads_and_currents()
+    assert loads["gripper.pos"]["load"] >= 200.0
+    assert loads["gripper.pos"]["current"] >= 100.0
+    drv5.disconnect()
+
+
+

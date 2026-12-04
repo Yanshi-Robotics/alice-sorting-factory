@@ -152,6 +152,11 @@ class WarmVlaWorker:
         self._hold_ack_event = threading.Event()
 
         self._latest_joints_deg: dict[str, float] = dict(self._rest_pose)
+        self._last_cmd_joints_deg: dict[str, float] = dict(self._rest_pose)
+        self._pre_hold_cmd_gripper_deg: float | None = None
+        self._pre_hold_present_gripper_deg: float | None = None
+        self._pre_hold_gripper_stall_deg: float = 0.0
+        self._hold_joint_loads: dict[str, dict[str, float]] = {}
         self._latest_in_rest: bool = True
         self._latest_rest_delta_deg: float = 0.0
 
@@ -174,6 +179,7 @@ class WarmVlaWorker:
         self._retract_pending: bool = False
         self._retract_req_ids: list[str] = []
         self._retract_reason: str = "operator_return_to_rest"
+        self._retract_release_mode: str = "auto"
         self._retract_requested_at: float = 0.0
 
         self._active_phase: str = "starting"  # starting | idle | vla_run | go_rest | estop_hold | stopped
@@ -281,6 +287,35 @@ class WarmVlaWorker:
         with self._cmd_lock:
             return dict(self._latest_joints_deg), bool(self._latest_in_rest), float(self._latest_rest_delta_deg)
 
+    def _latch_hold_evidence_and_hold(self) -> dict[str, float]:
+        """Latch pre-hold gripper stall gap BEFORE Goal=Present wipes it out, then read STS3215 loads in HOLD."""
+        with self._cmd_lock:
+            cmd_g = float(self._last_cmd_joints_deg.get("gripper.pos", self._rest_pose["gripper.pos"]))
+            pres_g = float(self._latest_joints_deg.get("gripper.pos", self._rest_pose["gripper.pos"]))
+            stall = round(max(0.0, pres_g - cmd_g), 2)
+            self._pre_hold_cmd_gripper_deg = round(cmd_g, 2)
+            self._pre_hold_present_gripper_deg = round(pres_g, 2)
+            self._pre_hold_gripper_stall_deg = stall
+        held = self._driver.hold_current_position()
+        loads: dict[str, dict[str, float]] = {}
+        read_fn = getattr(self._driver, "read_joint_loads_and_currents", None)
+        if callable(read_fn):
+            with contextlib.suppress(Exception):
+                loads = dict(read_fn() or {})
+        with self._cmd_lock:
+            self._hold_joint_loads = loads
+        return held
+
+    def _snapshot_hold_evidence(self) -> dict[str, Any]:
+        with self._cmd_lock:
+            return {
+                "pre_hold_cmd_gripper_deg": self._pre_hold_cmd_gripper_deg,
+                "pre_hold_present_gripper_deg": self._pre_hold_present_gripper_deg,
+                "pre_hold_gripper_stall_deg": self._pre_hold_gripper_stall_deg,
+                "hold_joint_loads": {k: dict(v) for k, v in self._hold_joint_loads.items()},
+                "last_cmd_joints_deg": dict(self._last_cmd_joints_deg),
+            }
+
     def _publish_obs_frames(self, obs: dict[str, Any]) -> None:
         if self._relay is None:
             return
@@ -294,12 +329,19 @@ class WarmVlaWorker:
         *,
         primary_req_id: str,
         reason: str,
+        release_mode: str = "auto",
         preempt_latency_ms: float | None = None,
     ) -> System0RetractResult:
         with self._cmd_lock:
             self._active_phase = "go_rest"
             self._cancel_requested = False
-        _emit("retract_started", request_id=primary_req_id, reason=reason, preempt_latency_ms=preempt_latency_ms)
+        _emit(
+            "retract_started",
+            request_id=primary_req_id,
+            reason=reason,
+            release_mode=release_mode,
+            preempt_latency_ms=preempt_latency_ms,
+        )
         t0 = time.monotonic()
 
         def _preempt_check() -> str | None:
@@ -345,9 +387,10 @@ class WarmVlaWorker:
                 preempt_check_fn=_preempt_check,
                 relay=self._relay,
                 on_tick=_on_tick,
+                release_mode=release_mode,  # type: ignore[arg-type]
             )
         except Exception as exc:
-            self._driver.hold_current_position()
+            self._latch_hold_evidence_and_hold()
             exc_err = f"{type(exc).__name__}: {exc}"
             res = System0RetractResult(
                 reached_rest=False,
@@ -458,7 +501,7 @@ class WarmVlaWorker:
                 elapsed = loop_t0 - t0
 
                 if self._is_estop_fast():
-                    self._driver.hold_current_position()
+                    self._latch_hold_evidence_and_hold()
                     with self._cmd_lock:
                         self._actor_hold_needed = False
                         self._emit_idle_estop_ack = False
@@ -485,7 +528,7 @@ class WarmVlaWorker:
                     ok, cancelled, stop_reason, error = False, True, "preempted_by_new_task", "Preempted by new VLA task"
                     break
                 if cancel_req:
-                    self._driver.hold_current_position()
+                    self._latch_hold_evidence_and_hold()
                     ok, cancelled, stop_reason, error = False, True, "cancelled", "Cancelled by operator"
                     break
 
@@ -497,7 +540,7 @@ class WarmVlaWorker:
                 if self._sim_mode:
                     sim_full_dur = max(0.35, self._sim_duration_s)
                     if elapsed >= eff_max_dur:
-                        self._driver.hold_current_position()
+                        self._latch_hold_evidence_and_hold()
                         ok = not stop_on_rest
                         stop_reason = "timeout"
                         break
@@ -516,6 +559,8 @@ class WarmVlaWorker:
                         cmd["elbow_flex.pos"] = self._rest_pose["elbow_flex.pos"] - 80.0 * (1.0 - r)
                         cmd["gripper.pos"] = 1.0
                     self._driver.send_action(cmd)
+                    with self._cmd_lock:
+                        self._last_cmd_joints_deg = {k: round(float(cmd[k]), 2) for k in JOINT_NAMES}
                     cur_in_rest, cur_delta = self._update_cached_joints(cmd)
                     steps += 1
                     pace_steps += 1
@@ -550,7 +595,7 @@ class WarmVlaWorker:
 
                     # Re-check E-Stop before dispatching post-inference command
                     if self._is_estop_fast():
-                        self._driver.hold_current_position()
+                        self._latch_hold_evidence_and_hold()
                         with self._cmd_lock:
                             self._actor_hold_needed = False
                             self._emit_idle_estop_ack = False
@@ -562,22 +607,26 @@ class WarmVlaWorker:
                     # Native LeRobot zero-clip passthrough
                     cmd = {JOINT_NAMES[i]: float(action_np[i]) for i in range(len(JOINT_NAMES))}
                     self._driver.send_action(cmd)
+                    with self._cmd_lock:
+                        self._last_cmd_joints_deg = {k: round(float(cmd[k]), 2) for k in JOINT_NAMES}
                     steps += 1
                     pace_steps += 1
 
                     # Check natural completion or timeout
                     if watcher.update(elapsed, joints):
-                        self._driver.hold_current_position()
+                        self._latch_hold_evidence_and_hold()
                         ok, stop_reason = True, "early_stop_rest"
                         break
                     if elapsed >= eff_max_dur:
-                        self._driver.hold_current_position()
+                        self._latch_hold_evidence_and_hold()
                         ok = not stop_on_rest
                         stop_reason = "timeout"
                         break
 
                 if steps % 3 == 0:
                     avg_hz = round(steps / max(1e-3, time.monotonic() - t0), 1)
+                    with self._cmd_lock:
+                        cmd_snap = dict(self._last_cmd_joints_deg)
                     _emit(
                         "telemetry",
                         task_id=task_id,
@@ -586,6 +635,7 @@ class WarmVlaWorker:
                         phase="vla_run",
                         retract_phase=None,
                         joints_deg=joints,
+                        last_cmd_joints_deg=cmd_snap,
                         in_rest_envelope=cur_in_rest,
                         max_rest_delta_deg=cur_delta,
                         elapsed_s=round(elapsed, 2),
@@ -604,7 +654,7 @@ class WarmVlaWorker:
                     pace_anchor = time.monotonic()
                     pace_steps = 0
         except Exception as exc:
-            self._driver.hold_current_position()
+            self._latch_hold_evidence_and_hold()
             ok, cancelled, stop_reason, error = False, False, "runtime_exception", f"{type(exc).__name__}: {exc}"
         finally:
             with self._cmd_lock:
@@ -613,6 +663,7 @@ class WarmVlaWorker:
 
         elapsed_total = max(1e-3, time.monotonic() - t0)
         final_joints, final_in_rest, final_delta = self._snapshot_cached_pose()
+        hold_ev = self._snapshot_hold_evidence()
         _emit(
             "task_result",
             task_id=task_id,
@@ -630,6 +681,7 @@ class WarmVlaWorker:
             avg_hz=round(steps / elapsed_total, 1),
             rest_watcher=watcher.diagnostics(),
             cross_thread_violations=self._cross_thread_violations(),
+            **hold_ev,
         )
 
     def _control_actor_loop(self) -> None:
@@ -661,6 +713,7 @@ class WarmVlaWorker:
                 do_retract = False
                 ret_id = ""
                 ret_reason = "operator_return_to_rest"
+                ret_release_mode = "auto"
                 ret_preempt_ms: float | None = None
                 task_spec: dict[str, Any] | None = None
                 shutting_down = False
@@ -677,6 +730,7 @@ class WarmVlaWorker:
                             do_retract = True
                             ret_id = self._retract_req_ids[0] if self._retract_req_ids else f"ret-{int(now * 1000)}"
                             ret_reason = self._retract_reason
+                            ret_release_mode = self._retract_release_mode
                             if self._retract_requested_at > 0:
                                 ret_preempt_ms = round((now - self._retract_requested_at) * 1000.0, 2)
                         elif self._pending_task is not None:
@@ -688,7 +742,7 @@ class WarmVlaWorker:
                     break
                 if do_hold:
                     with contextlib.suppress(Exception):
-                        self._driver.hold_current_position()
+                        self._latch_hold_evidence_and_hold()
                     if emit_ack:
                         _emit("estop_ack", hold_position_confirmed=True)
                     self._hold_ack_event.set()
@@ -696,6 +750,7 @@ class WarmVlaWorker:
                     self._execute_actor_retract(
                         primary_req_id=ret_id,
                         reason=ret_reason,
+                        release_mode=ret_release_mode,
                         preempt_latency_ms=ret_preempt_ms,
                     )
                     continue
@@ -1014,6 +1069,7 @@ class WarmVlaWorker:
             self._handle_switch_policy(msg)
         elif mtype == "get_pose":
             cur_j, cur_in_rest, cur_delta = self._snapshot_cached_pose()
+            hold_ev = self._snapshot_hold_evidence()
             _emit(
                 "pose_status",
                 request_id=str(msg.get("request_id") or ""),
@@ -1022,6 +1078,7 @@ class WarmVlaWorker:
                 in_rest_envelope=cur_in_rest,
                 max_rest_delta_deg=cur_delta,
                 estop_latched=self._is_estop_fast(),
+                **hold_ev,
             )
         elif mtype == "estop":
             cancelled_task: dict[str, Any] | None = None
@@ -1075,6 +1132,9 @@ class WarmVlaWorker:
         elif mtype == "return_to_rest":
             req_id = str(msg.get("request_id") or f"retract-{int(time.time() * 1000)}")
             reason = str(msg.get("reason") or "operator_return_to_rest")
+            req_release_mode = str(msg.get("release_mode") or "auto").strip().lower()
+            if req_release_mode not in ("auto", "none", "open_and_lift", "carry_to_mat_and_release"):
+                req_release_mode = "auto"
             if self._switching_policy:
                 _emit(
                     "retract_result",
@@ -1104,6 +1164,7 @@ class WarmVlaWorker:
                 if not self._retract_pending and self._active_phase != "go_rest":
                     self._retract_pending = True
                     self._retract_reason = reason
+                    self._retract_release_mode = req_release_mode
                     self._retract_requested_at = time.monotonic()
                 if self._pending_task is not None:
                     cancelled_pending = self._pending_task

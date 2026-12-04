@@ -24,6 +24,7 @@ from app.core.debug_tracer import DebugTraceLedger
 from app.core.event_bus import EventBus
 from app.core.harness_runtime import FactoryHarnessRuntime, ProactiveHostEngine
 from app.core.run_recorder import RunRecorder
+from app.core.skill_supervisor import SkillSupervisor
 from app.core.station_agent_bridge import StationAgentBridge
 from app.core.tool_executor import ToolExecutor
 from app.core.world_state import WorldStateEngine
@@ -209,6 +210,13 @@ def create_app(
         active_hz=init_settings.system2.vlm_supervise_active_hz,
         watch_hz=init_settings.system2.vlm_supervise_watch_hz,
     )
+    skill_supervisor = SkillSupervisor(
+        robot_worker=robot_worker,
+        world_state=world_state,
+        settings_store=settings_store,
+        adaptive_supervisor=adaptive_supervisor,
+        event_bus=event_bus,
+    )
 
     tool_executor = ToolExecutor(
         event_bus=event_bus,
@@ -224,6 +232,10 @@ def create_app(
         harness=harness,
         debug_tracer=debug_tracer,
         run_recorder=run_recorder,
+        world_state=world_state,
+        adaptive_supervisor=adaptive_supervisor,
+        camera_hub=camera_hub,
+        event_bus=event_bus,
     )
     station_bridge = StationAgentBridge(
         settings_store=settings_store,
@@ -242,6 +254,9 @@ def create_app(
             "settings_store": settings_store,
             "station_bridge": station_bridge,
             "station_profile": station_profile,
+            "world_state": world_state,
+            "skill_supervisor": skill_supervisor,
+            "adaptive_supervisor": adaptive_supervisor,
         },
     )
     robot_worker.set_conversation_hub(conversation_hub)
@@ -272,6 +287,7 @@ def create_app(
     app.state.llm_provider = llm_provider
     app.state.system2_router = system2_router
     app.state.adaptive_supervisor = adaptive_supervisor
+    app.state.skill_supervisor = skill_supervisor
     app.state.tool_executor = tool_executor
     app.state.conversation_hub = conversation_hub
     app.state.station_bridge = station_bridge

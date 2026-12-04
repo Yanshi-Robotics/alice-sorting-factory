@@ -121,11 +121,25 @@ class ReasonOptionalArgs(BaseModel):
     reason: str | None = None
 
 
+class ReturnToRestArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    release_mode: str = Field(default="auto")
+    reason: str | None = None
+
+
+class WaitForWorkspaceEventArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    wait_for: str = Field(default="any")
+    timeout_s: float = Field(default=8.0, ge=0.5, le=30.0)
+    reason: str | None = None
+
+
 class ExecuteVlaPickArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sku_id: SkuSlotId
     max_duration_s: float | None = Field(default=None, ge=0.15, le=60.0)
     slice_timeout_s: float | None = Field(default=None, ge=0.15, le=60.0)  # legacy alias
+    expected_world_version: int | None = Field(default=None, ge=0)
     reason: str | None = None
     force_blind: bool = False
 
@@ -147,29 +161,62 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
     supervisor = deps["robot_worker"]
     vlm_service = deps["vlm_service"]
     station_bridge = deps.get("station_bridge")
+    world_state = deps.get("world_state")
+    skill_supervisor = deps.get("skill_supervisor")
+    adaptive_supervisor = deps.get("adaptive_supervisor")
     profile: StationProfileSpec = deps.get("station_profile") or DEFAULT_STATION_PROFILE
+
+    async def handle_get_world_state(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+        pose = supervisor.get_arm_pose_status() if hasattr(supervisor, "get_arm_pose_status") else {}
+        if world_state is not None:
+            ws = world_state.snapshot_dict()
+            return {
+                "ok": True,
+                **ws,
+                "worker_state": getattr(supervisor, "worker_state", ws.get("worker_state", "unknown")),
+                "estop_latched": bool(getattr(supervisor, "estop_latched", False)),
+                "arm_in_rest_envelope": bool(pose.get("in_rest_envelope", ws.get("in_rest_envelope", True))),
+                "max_rest_delta_deg": pose.get("max_rest_delta_deg", 0.0),
+                "_expression": ("curious", "scan_console"),
+            }
+        return {
+            "ok": True,
+            "world_version": 0,
+            "worker_state": getattr(supervisor, "worker_state", "unknown"),
+            "estop_latched": bool(getattr(supervisor, "estop_latched", False)),
+            "arm_in_rest_envelope": bool(pose.get("in_rest_envelope", True)),
+            "max_rest_delta_deg": pose.get("max_rest_delta_deg", 0.0),
+            "inventory": supervisor.inventory.to_dict() if hasattr(supervisor, "inventory") else {},
+            "_expression": ("curious", "scan_console"),
+        }
 
     async def handle_get_arm_pose(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
         pose = supervisor.get_arm_pose_status()
-        return {**pose, "_expression": ("curious", "scan_console")}
+        ws = world_state.snapshot_dict() if world_state is not None else {}
+        return {
+            **pose,
+            "world_version": ws.get("world_version", 0),
+            "workspace_zone": ws.get("workspace_zone", "ZONE_REST"),
+            "collision_hard_locked": bool(ws.get("collision_hard_locked", False)),
+            "_expression": ("curious", "scan_console"),
+        }
 
     async def handle_inspect_station(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
-        if getattr(supervisor, "worker_state", "") in ("running_sort", "returning_rest"):
-            return {
-                "ok": False,
-                "reason": "arm_in_motion",
-                "worker_state": supervisor.worker_state,
-                "message": "机械臂正在运动中，画面会被机械臂遮挡或模糊；请等待当前动作结束并回 Rest 后再扫描盘点。",
-                "_expression": ("alert_warning", "scan_console"),
-            }
+        # v2.0.0: Lift blind ban during motion — allow in-motion snapshot with explicit occlusion warning
+        arm_moving = getattr(supervisor, "worker_state", "") in ("running_sort", "returning_rest")
         pose = supervisor.get_arm_pose_status()
         occlusion_warning = (
-            None
-            if pose["in_rest_envelope"]
-            else f"拍照时机械臂偏离 Rest 安全包络 ({pose['max_rest_delta_deg']}°)，可能遮挡俯视画面；建议先调用 return_arm_to_rest。"
+            "拍照时机械臂正在运动中（in-motion snapshot），俯视画面可能局部遮挡或运动模糊，仅适合过程监督，精准计数请待机械臂回 Rest 后复检。"
+            if arm_moving
+            else (
+                None
+                if pose["in_rest_envelope"]
+                else f"拍照时机械臂偏离 Rest 安全包络 ({pose['max_rest_delta_deg']}°)，可能遮挡俯视画面；建议先调用 return_arm_to_rest。"
+            )
         )
         try:
-            await supervisor.set_avatar_mood("scanning")
+            if not arm_moving:
+                await supervisor.set_avatar_mood("scanning")
             inv, meta = await vlm_service.inspect(
                 mode="inspect",
                 session_id=ctx.session_id,
@@ -177,23 +224,47 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
                 task_id=ctx.task_id,
                 call_id=ctx.call_id,
             )
-            await supervisor.set_inventory(inv)
-            await supervisor.set_avatar_mood("idle")
+            if not arm_moving:
+                await supervisor.set_inventory(inv)
+                await supervisor.set_avatar_mood("idle")
+            if world_state is not None:
+                world_state.update_inventory(inv, model_label=str(meta.get("model") or "vlm"))
+            rolling_hz = 0.0
+            instant_hz = 0.0
+            if adaptive_supervisor is not None:
+                rolling_hz, instant_hz = adaptive_supervisor.record_tick(
+                    provider=str(meta.get("provider") or "vlm"),
+                    model=str(meta.get("model") or "unknown"),
+                    tier="inspect",
+                    latency_ms=float(meta.get("latency_ms") or 0.0),
+                )
+            ws_ver = int(world_state.world_version) if world_state is not None else 0
+            enriched_meta = {
+                **meta,
+                "measured_rolling_hz": rolling_hz,
+                "instant_hz": instant_hz,
+                "world_version": ws_ver,
+                "arm_moving": arm_moving,
+            }
             out: dict[str, Any] = {
                 "ok": True,
                 "inventory": inv.to_dict(),
+                "world_version": ws_ver,
+                "arm_moving": arm_moving,
                 "arm_in_rest_envelope": pose["in_rest_envelope"],
                 "max_rest_delta_deg": pose["max_rest_delta_deg"],
-                "meta": meta,
+                "meta": enriched_meta,
                 "_expression": ("scanning", "scan_console"),
             }
             if occlusion_warning:
                 out["occlusion_warning"] = occlusion_warning
             return out
         except Exception as exc:
-            await supervisor.set_avatar_mood("warning")
+            if not arm_moving:
+                await supervisor.set_avatar_mood("warning")
             return {
                 "ok": False,
+                "arm_moving": arm_moving,
                 "arm_in_rest_envelope": pose["in_rest_envelope"],
                 "error": str(exc),
                 "_expression": ("apologetic", "bow"),
@@ -218,6 +289,37 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
                 "message": f"未知物料 SKU '{sku_id}'，当前工位支持：{', '.join(profile.sku_ids)}。",
                 "_expression": ("alert_warning", "scan_console"),
             }
+
+        # General Physical Precondition 0: Collision hard-lock blocks all autonomous actuation
+        if world_state is not None and bool(world_state.snapshot_dict().get("collision_hard_locked")):
+            return {
+                "ok": False,
+                "sku_id": sku_id,
+                "reason": "precondition_collision_hard_locked",
+                "human_help_required": True,
+                "message": "当前处于物理碰撞/卡阻原地锁止状态，禁止继续抓取或移动，请立即人工介入排查并复位。",
+                "_expression": ("alert_warning", "scan_console"),
+            }
+
+        # Optimistic Concurrency Fence: abort if workspace changed since planner observed world_version
+        expected_wv = args.get("expected_world_version")
+        if not is_direct_human_ui and expected_wv is not None and world_state is not None:
+            ok_ver, cur_ver = world_state.check_world_version_fence(int(expected_wv))
+            if not ok_ver:
+                return {
+                    "ok": False,
+                    "sku_id": sku_id,
+                    "reason": "precondition_world_version_changed",
+                    "required_action": "inspect_sorting_station",
+                    "expected_world_version": int(expected_wv),
+                    "current_world_version": cur_ver,
+                    "world_snapshot": world_state.snapshot_dict(),
+                    "message": (
+                        f"工作台世界状态已变更（计划基于 v{expected_wv}，当前已推进至 v{cur_ver}），"
+                        "已拦截过期规划，请先重新观测确认当前工作台状态再决定下一步。"
+                    ),
+                    "_expression": ("curious", "scan_console"),
+                }
 
         pose = supervisor.get_arm_pose_status() if hasattr(supervisor, "get_arm_pose_status") else {}
 
@@ -274,21 +376,72 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
                     "_expression": ("curious", "scan_console"),
                 }
 
-        res = await supervisor.execute_single_vla_pick(
-            sku_id,
-            max_duration_s=float(max_dur) if max_dur is not None else None,
-            reason=reason,
-        )
+        if skill_supervisor is not None and not is_direct_human_ui:
+            sku_meta = profile.sku_map[sku_id]
+            res = await skill_supervisor.execute_supervised_pick(
+                sku_id=sku_id,
+                target_bin=sku_meta.target_bin,
+                max_duration_s=float(max_dur) if max_dur is not None else None,
+                reason=reason,
+            )
+        else:
+            res = await supervisor.execute_single_vla_pick(
+                sku_id,
+                max_duration_s=float(max_dur) if max_dur is not None else None,
+                reason=reason,
+            )
         if res.get("ok"):
             return {**res, "_expression": ("focused_dispatch", "dispatch_command")}
         return {**res, "_expression": ("alert_warning", "scan_console")}
 
+    async def handle_pause_arm_hold(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+        reason = str(args.get("reason") or f"{ctx.source}_pause_hold")
+        if hasattr(supervisor, "pause_arm_hold"):
+            res = await supervisor.pause_arm_hold(reason=reason)
+        else:
+            res = await supervisor.abort_active_vla_task(reason=reason)
+        return {**res, "_expression": ("alert_warning", "scan_console")}
+
     async def handle_return_to_rest(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
         reason = str(args.get("reason") or f"{ctx.source}_return_to_rest")
-        res = await supervisor.trigger_return_to_rest(reason=reason)
+        release_mode = str(args.get("release_mode") or "auto").strip().lower()
+        try:
+            res = await supervisor.trigger_return_to_rest(reason=reason, release_mode=release_mode)
+        except TypeError:
+            res = await supervisor.trigger_return_to_rest(reason=reason)
         if res.get("ok"):
             return {**res, "_expression": ("focused_dispatch", "nod")}
         return {**res, "_expression": ("alert_warning", "scan_console")}
+
+    async def handle_wait_for_workspace_event(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+        wait_for = str(args.get("wait_for") or "any").strip().lower()
+        timeout_s = float(args.get("timeout_s") or 8.0)
+        if world_state is None:
+            return {
+                "ok": False,
+                "reason": "world_state_unavailable",
+                "message": "WorldStateEngine 未初始化。",
+                "_expression": ("curious", "scan_console"),
+            }
+        kind_map = {
+            "hand_cleared": ("HAND_CLEARED",),
+            "mat_changed_settled": ("MAT_CHANGED_SETTLED",),
+            "arm_idle": ("SKILL_FINISHED", "ARM_RETURNED_REST"),
+        }
+        ev = await world_state.wait_for_event(
+            event_types=kind_map.get(wait_for),
+            timeout_s=timeout_s,
+        )
+        ws = world_state.snapshot_dict()
+        return {
+            "ok": True,
+            "timed_out": ev is None,
+            "event": ev.to_dict() if ev is not None else None,
+            "world_version": ws.get("world_version", 0),
+            "hand_present": ws.get("hand_present", False),
+            "workspace_zone": ws.get("workspace_zone", "ZONE_REST"),
+            "_expression": ("curious", "scan_console"),
+        }
 
     async def handle_dispatch_station_task(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
         bridge = station_bridge or deps.get("station_bridge")
@@ -364,6 +517,18 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
     # --- Scope 1: System-2 VLM ReAct Brain ONLY ---
     executor.register(
         ToolSpec(
+            name="get_world_state",
+            description=react_defs["get_world_state"]["description"],
+            parameters=react_defs["get_world_state"]["parameters"],
+            handler=handle_get_world_state,
+            args_model=EmptyArgs,
+            scopes=("react",),
+            mutating=False,
+            requires_estop_clear=False,
+        )
+    )
+    executor.register(
+        ToolSpec(
             name="get_arm_pose_status",
             description=react_defs["get_arm_pose_status"]["description"],
             parameters=react_defs["get_arm_pose_status"]["parameters"],
@@ -400,14 +565,38 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
     )
     executor.register(
         ToolSpec(
+            name="pause_arm_hold",
+            description=react_defs["pause_arm_hold"]["description"],
+            parameters=react_defs["pause_arm_hold"]["parameters"],
+            handler=handle_pause_arm_hold,
+            args_model=ReasonOptionalArgs,
+            scopes=("react",),
+            mutating=True,
+            requires_estop_clear=False,
+        )
+    )
+    executor.register(
+        ToolSpec(
             name="return_arm_to_rest",
             description=react_defs["return_arm_to_rest"]["description"],
             parameters=react_defs["return_arm_to_rest"]["parameters"],
             handler=handle_return_to_rest,
-            args_model=ReasonOptionalArgs,
+            args_model=ReturnToRestArgs,
+            scopes=("react",),
+            mutating=True,
+            requires_estop_clear=True,
+        )
+    )
+    executor.register(
+        ToolSpec(
+            name="wait_for_workspace_event",
+            description=react_defs["wait_for_workspace_event"]["description"],
+            parameters=react_defs["wait_for_workspace_event"]["parameters"],
+            handler=handle_wait_for_workspace_event,
+            args_model=WaitForWorkspaceEventArgs,
             scopes=("react",),
             mutating=False,
-            requires_estop_clear=True,
+            requires_estop_clear=False,
         )
     )
 

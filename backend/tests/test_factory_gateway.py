@@ -454,10 +454,13 @@ def test_harness_inspect_cot_trace_and_secret_redaction(
         assert "exit_conditions" not in insp["safety_contracts"]["react_engine"]
         tool_names = [t["name"] for t in insp["tools"]]
         assert tool_names == [
+            "get_world_state",
             "get_arm_pose_status",
             "inspect_sorting_station",
             "execute_vla_pick_and_place",
+            "pause_arm_hold",
             "return_arm_to_rest",
+            "wait_for_workspace_event",
             "set_avatar_expression",
         ]
         voice_tool_names = [t["name"] for t in insp["voice_frontend_tools"]]
@@ -2687,14 +2690,15 @@ def test_inventory_staleness_motion_guard_voice_tool_trace_and_harness_inspect(
         traces = tc.get("/api/harness/traces?kind=tool_exec&limit=20").json()["entries"]
         assert any((t.get("payload") or {}).get("call_id") == "call_trace_check_1" for t in traces)
 
-        # 4. Inspect blocked while arm is actively moving (`running_sort`)
+        # 4. v2.0.0: In-motion inspect_sorting_station is unlocked (no longer returns arm_in_motion ban);
+        #    tags arm_moving=True even if live camera/VLM is unconfigured in unit test.
         app.state.robot_worker.worker_state = "running_sort"
         mv_r = tc.post(
             "/api/tools/execute",
             json={"session_id": "station-01", "name": "inspect_sorting_station", "arguments": {}},
         ).json()
-        assert mv_r["ok"] is False
-        assert mv_r["result"]["reason"] == "arm_in_motion"
+        assert mv_r["result"].get("reason") != "arm_in_motion"
+        assert mv_r["result"].get("arm_moving") is True
         app.state.robot_worker.worker_state = "ready_holding"
 
         # 5. Timeout out-of-rest blind retry guard blocks execute_vla_pick_and_place until Rest/Inspect
