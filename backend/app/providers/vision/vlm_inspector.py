@@ -11,8 +11,11 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import time
 import uuid
+
+_LOGGER = logging.getLogger(__name__)
 from datetime import datetime, timezone
 from typing import Any
 
@@ -131,7 +134,7 @@ def parse_vlm_station_json(
     }
     extra_keys = set(data.keys()) - allowed_keys
     if extra_keys:
-        raise VlmInspectError(f"VLM JSON contains unexpected fields: {sorted(extra_keys)}")
+        _LOGGER.warning("VLM JSON returned unexpected extra fields (stripped): %s", sorted(extra_keys))
 
     try:
         parsed = VlmStationRawOutput.model_validate(
@@ -178,6 +181,31 @@ class VlmInventoryService:
         self._debug_tracer = debug_tracer
         self._run_recorder = run_recorder
         self._profile = station_profile or DEFAULT_STATION_PROFILE
+        self._last_latency_ms: float | None = None
+        self._last_model: str = ""
+        self._last_provider: str = ""
+        self._last_observed_mono: float | None = None
+        self._inspection_count: int = 0
+
+    def get_runtime_stats(self) -> dict[str, Any]:
+        age_s = (
+            round(max(0.0, time.monotonic() - self._last_observed_mono), 2)
+            if self._last_observed_mono is not None
+            else None
+        )
+        instant_hz = (
+            round(1000.0 / self._last_latency_ms, 3)
+            if self._last_latency_ms and self._last_latency_ms > 0
+            else 0.0
+        )
+        return {
+            "provider": self._last_provider,
+            "model": self._last_model,
+            "last_latency_ms": self._last_latency_ms,
+            "instant_hz": instant_hz,
+            "last_observed_age_s": age_s,
+            "inspection_count": self._inspection_count,
+        }
 
     def set_run_recorder(self, recorder: Any | None) -> None:
         self._run_recorder = recorder
@@ -310,6 +338,12 @@ class VlmInventoryService:
         meta["camera_views"] = camera_views
         meta["excluded_views"] = list(EXCLUDED_HUMAN_ONLY_CAMERA_ROLES)
         meta["prompt_fingerprint"] = prompt_fp
+
+        self._last_latency_ms = float(meta["latency_ms"])
+        self._last_model = str(meta.get("model") or "")
+        self._last_provider = str(meta.get("provider") or backend)
+        self._last_observed_mono = time.monotonic()
+        self._inspection_count += 1
 
         extra_mat = {k: v for k, v in parsed.raw_counts.items() if k not in ("guoren", "nangua", "mahua")}
         extra_bin = {k: v for k, v in parsed.raw_bin_counts.items() if k not in ("left", "middle", "right")}
@@ -496,8 +530,9 @@ class VlmInventoryService:
         except Exception as exc:
             raise VlmInspectError(str(exc), status_code=503) from exc
 
-        payload = {
-            "model": settings.vlm.deepseek_model,
+        ds_model = str(settings.vlm.deepseek_model or "deepseek-flash").strip()
+        payload: dict[str, Any] = {
+            "model": ds_model,
             "temperature": 0.0,
             "response_format": {"type": "json_object"},
             "messages": [
@@ -508,8 +543,10 @@ class VlmInventoryService:
                 },
             ],
         }
+        if "flash" in ds_model.lower():
+            payload["thinking"] = {"type": "disabled"}
         last_err: Exception | None = None
-        for proxy in resolve_proxy_candidates(settings.proxy_mode, settings.socks5_proxy_url):
+        for proxy in resolve_proxy_candidates(settings.proxy_mode, settings.socks5_proxy_url, provider="deepseek"):
             try:
                 async with self._client_factory(proxy=proxy, timeout=settings.vlm.timeout_s) as client:
                     resp = await client.post(
@@ -517,6 +554,7 @@ class VlmInventoryService:
                         headers={"Authorization": f"Bearer {api_key}"},
                         json=payload,
                     )
+                record_working_proxy("deepseek", proxy)
                 if resp.status_code != 200:
                     raise VlmInspectError(f"DeepSeek Vision HTTP {resp.status_code}: {resp.text[:250]}")
                 body = resp.json()
@@ -524,7 +562,7 @@ class VlmInventoryService:
                 raw_txt = str(msg_obj["content"] or "")
                 return parse_vlm_station_json(raw_txt, profile=self._profile), {
                     "provider": "deepseek_vision",
-                    "model": settings.vlm.deepseek_model,
+                    "model": ds_model,
                     "proxy": proxy or "direct",
                     "reasoning_content": str(msg_obj.get("reasoning_content") or ""),
                     "raw_response_text": raw_txt,
@@ -556,7 +594,7 @@ class VlmInventoryService:
             ],
         }
         last_err: Exception | None = None
-        for proxy in resolve_proxy_candidates(settings.proxy_mode, settings.socks5_proxy_url):
+        for proxy in resolve_proxy_candidates(settings.proxy_mode, settings.socks5_proxy_url, provider="gemini"):
             try:
                 async with self._client_factory(proxy=proxy, timeout=settings.vlm.timeout_s) as client:
                     resp = await client.post(
@@ -564,6 +602,7 @@ class VlmInventoryService:
                         headers={"Authorization": f"Bearer {api_key}"},
                         json=payload,
                     )
+                record_working_proxy("gemini", proxy)
                 if resp.status_code != 200:
                     raise VlmInspectError(f"Gemini Vision HTTP {resp.status_code}: {resp.text[:250]}")
                 body = resp.json()

@@ -212,6 +212,7 @@ class OpenAICompatLLMProvider:
         reasoning_effort: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] = "auto",
+        parallel_tool_calls: bool | None = None,
         json_schema: dict[str, Any] | None = None,
         json_system_prompt: str | None = None,
         temperature: float = 0.75,
@@ -239,6 +240,7 @@ class OpenAICompatLLMProvider:
             reasoning_effort=reasoning_effort,
             tools=tools,
             tool_choice=tool_choice,
+            parallel_tool_calls=parallel_tool_calls,
             json_schema=json_schema,
             json_system_prompt=json_system_prompt,
             temperature=temperature,
@@ -433,6 +435,7 @@ class OpenAICompatLLMProvider:
         reasoning_effort: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] = "auto",
+        parallel_tool_calls: bool | None = None,
         json_schema: dict[str, Any] | None = None,
         json_system_prompt: str | None = None,
         temperature: float = 0.75,
@@ -495,6 +498,8 @@ class OpenAICompatLLMProvider:
                             if tools:
                                 resp_payload["tools"] = _to_responses_tools(tools)
                                 resp_payload["tool_choice"] = tool_choice
+                                if parallel_tool_calls is not None:
+                                    resp_payload["parallel_tool_calls"] = bool(parallel_tool_calls)
 
                             async with client.stream(
                                 "POST", "https://api.openai.com/v1/responses", headers=headers, json=resp_payload
@@ -619,18 +624,26 @@ class OpenAICompatLLMProvider:
                             "messages": messages,
                         }
                         if provider == "openai" and _is_openai_reasoning_model(model):
-                            effort = getattr(settings, "openai_reasoning_effort", "low")
+                            effort = normalize_openai_reasoning_effort(
+                                model,
+                                reasoning_effort or getattr(settings, "openai_reasoning_effort", "low") or "low",
+                            )
                             if effort:
                                 payload["reasoning_effort"] = effort
                         else:
                             payload["temperature"] = float(temperature)
+                        if provider == "deepseek" and "flash" in model.lower() and (reasoning_effort or "").lower() == "none":
+                            payload["thinking"] = {"type": "disabled"}
                         if tools:
                             payload["tools"] = tools
                             payload["tool_choice"] = tool_choice
+                            if parallel_tool_calls is not None and provider in ("openai", "deepseek"):
+                                payload["parallel_tool_calls"] = bool(parallel_tool_calls)
                         async with client.stream(
                             "POST", endpoint, headers=headers, json=payload
                         ) as resp:
                             connected = True
+                            record_working_proxy(provider, proxy)
                             if resp.status_code != 200:
                                 body_txt = (await resp.aread()).decode("utf-8", errors="replace")[:240]
                                 raise RuntimeError(
@@ -728,9 +741,12 @@ class OpenAICompatLLMProvider:
                         post_payload["response_format"] = {"type": "json_object"}
                     elif tools:
                         post_payload["tools"] = tools
+                        if parallel_tool_calls is not None and provider in ("openai", "deepseek"):
+                            post_payload["parallel_tool_calls"] = bool(parallel_tool_calls)
 
                     resp = await client.post(endpoint, headers=headers, json=post_payload)
                     connected = True
+                    record_working_proxy(provider, proxy)
                     if resp.status_code != 200:
                         raise RuntimeError(
                             f"{provider} chat/completions returned HTTP {resp.status_code}: {resp.text[:240]}"

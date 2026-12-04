@@ -1,4 +1,4 @@
-"""Config-driven runtime settings (`config/config.yaml` SSOT), policy scanner, and voice catalogs for alice-sorting-factory v1.4.1."""
+"""Config-driven runtime settings (`config/config.yaml` SSOT), policy scanner, and voice catalogs for alice-sorting-factory v2.0.0."""
 from __future__ import annotations
 
 import json
@@ -307,7 +307,7 @@ class VlmConfig(BaseModel):
 
     backend: VlmBackendKind = Field(default="openai")
     openai_model: str = Field(default="gpt-6.2-astra")
-    deepseek_model: str = Field(default="deepseek-v4-pro")
+    deepseek_model: str = Field(default="deepseek-flash")
     gemini_model: str = Field(default="gemini-3.8-flash")
     reasoning_effort: Literal["none", "low", "medium", "high", "xhigh"] = Field(default="low")
     detail: Literal["low", "auto", "high"] = Field(default="high")

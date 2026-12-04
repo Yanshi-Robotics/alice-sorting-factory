@@ -70,6 +70,27 @@ export interface HarnessInspectPayload {
     human_only: string[]
     note: string
   }
+  runtime_rates?: {
+    voice_frontend?: { audio_sample_rate_hz: number; vision_hz: number; mode: string }
+    system2_sentinel?: { configured_hz: number; measured_hz: number; joint_telemetry_hz: number; mode: string }
+    system2_vlm?: {
+      configured_hz_range: number[]
+      measured_instant_hz: number
+      last_latency_ms: number | null
+      inspection_count: number
+      mode: string
+    }
+    system2_react?: {
+      max_rounds: number
+      parallel_tool_calls: boolean
+      active_sessions: number
+      last_round_latency_ms: number | null
+      mode: string
+    }
+    system1_vla?: { configured_hz: number; chunk_replan_hz: number; last_avg_hz: number; mode: string }
+    system0_safety?: { estop_signal_ms: number; preempt_budget_ms: number; retract_hz: number; mode: string }
+    observability?: { camera_shm_hz: number; camera_ws_hz: number; recorder_video_hz: number }
+  }
   key_security_policy: {
     shared_with_phase2: boolean
     storage: string
@@ -648,7 +669,20 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
       : '实时编译加载中…'
   const maxDurS = inspect?.safety_contracts.max_duration_s ?? 20
   const stopOnRestOn = inspect?.safety_contracts.stop_on_rest ?? true
-  const maxRounds = inspect?.safety_contracts.react_engine?.max_rounds ?? 8
+  const maxRounds = inspect?.safety_contracts.react_engine?.max_rounds ?? 12
+  const rtRates = inspect?.runtime_rates
+  const s2VlmLastMs = rtRates?.system2_vlm?.last_latency_ms
+  const s2VlmInstantHz = rtRates?.system2_vlm?.measured_instant_hz ?? 0
+  const s2SentinelHz = rtRates?.system2_sentinel?.measured_hz || rtRates?.system2_sentinel?.configured_hz || 5.0
+  const s2JointHz = rtRates?.system2_sentinel?.joint_telemetry_hz ?? 0
+  const s1VlaLastHz = rtRates?.system1_vla?.last_avg_hz ?? 0
+  const s1VlaCfgHz = rtRates?.system1_vla?.configured_hz ?? 30
+  const s1ChunkHz = rtRates?.system1_vla?.chunk_replan_hz ?? 1.0
+  const s2LiveRateTag = s2VlmLastMs
+    ? `${s2VlmInstantHz.toFixed(2)} Hz · ${Math.round(s2VlmLastMs)}ms`
+    : isEn
+      ? '0.5–1.0 Hz adaptive'
+      : '0.5–1.0 Hz 自适应'
   const snapLine1 = inspect
     ? `${inspect.world_snapshot.robot_backend} · ${inspect.world_snapshot.worker_state}`
     : isEn
@@ -685,24 +719,26 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
     <div className="eng-subpage eng-flow-page">
       <div className="eng-flow-container">
         <header className="eng-flow-hero">
-          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v1.4.1 · 3D FACTORY MODE + NAIVE MODE + MINIMALIST HARNESS</div>
+          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v2.0.0 · 3D FACTORY MODE + NAIVE MODE + EMBODIED SYSTEM-2 REACT</div>
           <h2>
             {isEn
-              ? 'Embodied 3-Layer Architecture, ReAct Tool Loop & Complete Harness Orchestration Map'
-              : '零食分拣工厂 · 三层具身架构、ReAct 工具闭环与完整 Harness 工程编排总图'}
+              ? 'Real-Time Hz & Sync/Async Topology, 3-Layer Embodied Architecture & ReAct Harness Map'
+              : '零食分拣工厂 v2.0 · 实时 Hz / 同步异步结构总图、三层具身架构与真 ReAct 工程编排'}
           </h2>
           <p className="eng-flow-hero-desc">
             {isEn ? (
               <>
-                Aligned with the Season 1 EP17/EP26 course diagrams and running live on v1.4.1:{' '}
-                <strong>① Three-Layer Embodied Stack</strong> (System 2 Brain → 3 Canonical VLA Prompts → System 1 30 Hz VLA → System 0 Spine + 3-Package Full-Stack) →{' '}
-                <strong>② ReAct Tool Loop &amp; 3 Concrete Snack Sorting Calls</strong> (with real snack thumbnails) →{' '}
+                Aligned with Season 1 EP17 / EP25 / EP26 course diagrams and running live on v2.0.0:{' '}
+                <strong>⓪ Real-Time Hz, Call-Flow &amp; Sync/Async Topology</strong> →{' '}
+                <strong>① Three-Layer Embodied Stack</strong> →{' '}
+                <strong>② Genuine ReAct Tool Loop</strong> →{' '}
                 <strong>③ Complete ①→⑥ Harness Orchestration Map</strong>. Click any card to inspect live prompts, schemas, and safety contracts.
               </>
             ) : (
               <>
-                与课程 EP17 / EP26 架构图谱保持同源并实时接入 v1.4.1 真机状态：<strong>① 三层具身架构总览</strong>（System 2 大脑 → 3 条规范英文指令契约 → System 1 30 Hz 小脑 → System 0 安全脊髓 + 三包全栈边界） →{' '}
-                <strong>② 极简 ReAct 工具闭环 &amp; 3 个具象零食 VLA 分拣调用</strong>（附实物图与仓位映射） →{' '}
+                与课程 EP17 / EP25 / EP26 架构图谱保持同源并实时接入 v2.0.0 真机指标：<strong>⓪ 实时频率（Hz）· 调用流程 · 同步/异步边界总图</strong> →{' '}
+                <strong>① 三层具身架构总览</strong> →{' '}
+                <strong>② 真具身 ReAct 工具闭环与 3 个具象零食分拣调用</strong> →{' '}
                 <strong>③ 完整 ①→⑥ Harness 工程编排总图</strong>。点击任意模块均可弹窗查看实时 Prompt、工具 Schema 与源码契约。
               </>
             )}
@@ -734,6 +770,268 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
         </header>
 
         {loadError && <div className="eng-modal-feedback err">{loadError}</div>}
+
+        {/* ── DIAGRAM 0: Real-Time Hz, Call-Flow & Sync vs Async Structural Topology (Topmost) ── */}
+        <section id="hz-sync-async-graph" className="eng-card eng-flow-graph-card">
+          <div className="eng-card-hd">
+            <span>
+              {isEn
+                ? '⓪ System 2 / 1 / 0 Real-Time Frequency (Hz), Call-Flow & Sync vs Async Boundary'
+                : '⓪ System 2 / 1 / 0 实时频率（Hz）· 调用流程 · 同步/异步边界结构总图'}
+            </span>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+              <span className="eng-pill neutral">
+                {isEn ? '━━ Sync Blocking' : '━━ 实线：同步阻塞'}
+              </span>
+              <span className="eng-pill ok">
+                {isEn ? '╌╌ Async Event' : '╌╌ 虚线：异步事件'}
+              </span>
+              <span className="eng-pill warn">
+                {isEn ? '══ Hard RT (<1ms/<35ms)' : '══ 红双线：硬实时 <1ms/<35ms'}
+              </span>
+            </div>
+          </div>
+
+          <div className="eng-flow-svg-wrap">
+            <svg
+              viewBox="0 0 1040 356"
+              className="eng-flow-svg hd-svg"
+              role="img"
+              aria-label={
+                isEn
+                  ? 'System 2 1 0 Real-Time Hz Call Flow and Sync vs Async Topology'
+                  : 'System 2 / 1 / 0 实时频率 Hz、调用流程与同步异步边界结构总图'
+              }
+            >
+              <defs>
+                <marker id="hzArrSync" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" style={{ fill: 'var(--hd-amber-stroke)' }} />
+                </marker>
+                <marker id="hzArrAsync" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" style={{ fill: 'var(--hd-teal-stroke)' }} />
+                </marker>
+                <marker id="hzArrRt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626" />
+                </marker>
+              </defs>
+
+              <rect x="2" y="2" width="1036" height="352" rx="14" style={{ fill: 'var(--hd-canvas-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1.6" />
+
+              {/* 4 Swimlanes */}
+              <rect x="14" y="14" width="1012" height="66" rx="10" style={{ fill: 'var(--hd-indigo-bg)', stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="1.3" />
+              <text x="26" y="42" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-indigo-title)' }}>
+                {isEn ? 'Thin Front' : '薄语音前厅'}
+              </text>
+              <text x="26" y="61" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>16/24 kHz · 0 Hz</text>
+
+              <rect x="14" y="90" width="1012" height="106" rx="10" style={{ fill: 'var(--hd-teal-bg)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="1.5" />
+              <text x="26" y="132" fontSize="13" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>System 2</text>
+              <text x="26" y="151" fontSize="11.5" fontWeight="700" style={{ fill: 'var(--hd-text-body)' }}>
+                {isEn ? 'True ReAct' : '真具身 ReAct'}
+              </text>
+              <text x="26" y="168" fontSize="11" style={{ fill: 'var(--hd-text-body)' }}>0.5–1.0 Hz + 5 Hz</text>
+
+              <rect x="14" y="206" width="1012" height="64" rx="10" style={{ fill: 'var(--hd-green-bg)', stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.4" />
+              <text x="26" y="233" fontSize="13" fontWeight="800" style={{ fill: 'var(--hd-green-title)' }}>System 1</text>
+              <text x="26" y="252" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>{s1VlaCfgHz} Hz VLA</text>
+
+              <rect x="14" y="280" width="1012" height="64" rx="10" style={{ fill: 'var(--hd-amber-soft)', stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.5" />
+              <text x="26" y="307" fontSize="13" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>System 0</text>
+              <text x="26" y="326" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>&lt;1ms / &lt;35ms</text>
+
+              {/* Hard RT E-Stop Bypass Corridor (Left red double-rail) */}
+              <path d="M 192 47 L 154 47 L 154 312 L 188 312" fill="none" stroke="#dc2626" strokeWidth="4.4" strokeLinejoin="round" />
+              <path d="M 192 47 L 154 47 L 154 312 L 188 312" fill="none" stroke="#ffffff" strokeWidth="1.6" strokeLinejoin="round" />
+              <path d="M 192 47 L 154 47 L 154 312 L 188 312" fill="none" stroke="none" markerEnd="url(#hzArrRt)" />
+              <rect x="129" y="182" width="50" height="20" rx="5" fill="#fef2f2" stroke="#dc2626" strokeWidth="1.3" />
+              <text x="154" y="196" textAnchor="middle" fontSize="11.5" fontWeight="800" fill="#dc2626">&lt;1ms</text>
+
+              {/* Lane 0 Nodes */}
+              <g {...clickableProps('api_entry', isEn ? 'Thin Voice Front-End (INC-1130)' : '语音薄前厅 (INC-1130)', false)}>
+                <rect x="192" y="22" width="246" height="50" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="1.4" />
+                <text x="204" y="42" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'Voice Thin-Frontend (INC-1130)' : '语音薄前厅（严守 INC-1130）'}
+                </text>
+                <text x="204" y="61" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? '16/24 kHz Audio · 0 Hz Vision · 3 Bridge Tools' : '16/24 kHz 音频 · 0 Hz 视觉 · 禁物理工具'}
+                </text>
+              </g>
+
+              <g {...clickableProps('llm_client', isEn ? 'Hybrid Local/Cloud Router' : '本地/云端混合路由器', false)}>
+                <rect x="488" y="22" width="256" height="50" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-indigo-stroke)' }} strokeWidth="1.4" />
+                <text x="500" y="42" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'System2ProviderRouter + VramGov' : '混合路由器 + VRAM 仲裁器'}
+                </text>
+                <text x="500" y="61" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {activeModelShort} · parallel=False
+                </text>
+              </g>
+
+              <g {...clickableProps('run_recorder', isEn ? 'Observability & RunRecorder' : '双模 UI & Session 录档', false)}>
+                <rect x="792" y="22" width="222" height="50" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-slate-stroke)' }} strokeWidth="1.4" />
+                <text x="804" y="42" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? '3D / Naive UI & RunRecorder' : '3D / 朴素双模 & 飞参录档'}
+                </text>
+                <text x="804" y="61" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  WS {rtRates?.observability?.camera_ws_hz ?? 12}Hz · Rec {rtRates?.observability?.recorder_video_hz ?? 10}Hz
+                </text>
+              </g>
+
+              {/* Lane 1 Nodes (System 2) */}
+              <g {...clickableProps('vlm_inspect', isEn ? 'Tier 2A/2B Continuous WorldState' : 'Tier 2A/2B 连续世界状态引擎', isNodeLive('vlm_inspect'))}>
+                <rect x="192" y="99" width="246" height="88" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="1.6" />
+                <text x="204" y="119" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
+                  {isEn ? '2A/2B · WorldStateEngine (SSOT)' : '2A/2B · 连续感知与世界状态机'}
+                </text>
+                <text x="204" y="138" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn
+                    ? `2A Sentinel: ${s2SentinelHz} Hz CPU (0 VRAM) · J:${s2JointHz} Hz`
+                    : `2A 哨兵: ${s2SentinelHz} Hz CPU (0显存) · 关节 ${s2JointHz} Hz`}
+                </text>
+                <text x="204" y="157" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? `2B VLM: ${s2LiveRateTag}` : `2B VLM: ${s2LiveRateTag}（静止 0Hz）`}
+                </text>
+                <text x="204" y="176" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'Mat diff · Hand <200ms · Zone FK · vN' : '绿垫差分 · 手闯入<200ms · 分区 FK'}
+                </text>
+              </g>
+
+              <g {...clickableProps('react_loop', isEn ? 'System 2C Embodied ReAct Brain' : 'System 2C 真具身 ReAct 大脑', isStreaming)}>
+                <rect x="488" y="99" width="256" height="88" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="1.8" />
+                <text x="500" y="119" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
+                  {isEn ? `2C · Embodied ReAct (≤${maxRounds}R, 1-Hop)` : `2C · 真具身 ReAct 大脑（≤${maxRounds} 轮）`}
+                </text>
+                <text x="500" y="138" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'Genuine Tool-Calling · NEVER Glue Code' : '多轮自主规划与异常复盘 · 严禁胶水脚本'}
+                </text>
+                <text x="500" y="157" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn
+                    ? `Last round: ${rtRates?.system2_react?.last_round_latency_ms ? `${Math.round(rtRates.system2_react.last_round_latency_ms)} ms` : 'idle'} · Fast → Slow`
+                    : `上次思考: ${rtRates?.system2_react?.last_round_latency_ms ? `${Math.round(rtRates.system2_react.last_round_latency_ms)} ms` : '空闲'} · 快慢分层`}
+                </text>
+                <text x="500" y="176" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'world_version fencing · Event-Interruptible' : '版本护栏防陈旧误发 · 异步事件唤醒'}
+                </text>
+              </g>
+
+              <g {...clickableProps('safety_fastpath', isEn ? 'SkillSupervisor (10 Hz Async)' : 'SkillSupervisor 运动监督器', isNodeLive('safety_fastpath'))}>
+                <rect x="792" y="99" width="222" height="88" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-blue-stroke)' }} strokeWidth="1.6" />
+                <text x="804" y="119" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'SkillSupervisor (10 Hz Async)' : 'SkillSupervisor（10 Hz 异步）'}
+                </text>
+                <text x="804" y="138" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'Collision → Hard Lock + Human Help' : '撞击卡阻 → 原地锁死求助人工'}
+                </text>
+                <text x="804" y="157" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'Non-Collision → 3-Signal Grip Check' : '非撞击异常 → <35ms 停 + 三信号判持物'}
+                </text>
+                <text x="804" y="176" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'Mat release / Carry-to-mat release' : '绿垫松爪 / 错仓带回绿垫再放物'}
+                </text>
+              </g>
+
+              {/* Lane 2 Nodes (System 1) */}
+              <g {...clickableProps('camera_hub', isEn ? 'CameraHub /dev/shm 15 Hz' : 'CameraHub /dev/shm 15 Hz', false)}>
+                <rect x="192" y="213" width="246" height="50" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.4" />
+                <text x="204" y="233" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  CameraHub · /dev/shm
+                </text>
+                <text x="204" y="252" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? '15 Hz Lock-Free TOP+WRIST (MAIN Excluded)' : '15 Hz 零拷贝 TOP+WRIST（MAIN 隔离）'}
+                </text>
+              </g>
+
+              <g {...clickableProps('vla_worker', isEn ? 'System 1 VLA Worker 30 Hz' : 'System 1 VLA 小脑 30 Hz', isNodeLive('vla_worker'))}>
+                <rect x="488" y="213" width="256" height="50" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.6" />
+                <text x="500" y="233" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-green-title)' }}>
+                  {isEn ? `System 1 · VLA (${s1VlaCfgHz} Hz / ${s1ChunkHz} Hz Chunk)` : `System 1 · VLA（${s1VlaCfgHz} Hz / ${s1ChunkHz} Hz 块）`}
+                </text>
+                <text x="500" y="252" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn
+                    ? `Measured: ${s1VlaLastHz > 0 ? `${s1VlaLastHz} Hz` : 'idle'} · Zero-Clip Passthrough`
+                    : `上次实测: ${s1VlaLastHz > 0 ? `${s1VlaLastHz} Hz` : '待机'} · 原生零限幅透传`}
+                </text>
+              </g>
+
+              <g {...clickableProps('supervisor_ipc', isEn ? 'Worker IPC & Pre-Hold Latch' : 'Worker IPC 管道与预持位锁存', false)}>
+                <rect x="792" y="213" width="222" height="50" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-green-stroke)' }} strokeWidth="1.4" />
+                <text x="804" y="233" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'Worker IPC + PreHold Latch' : 'Worker IPC + 夹爪滞后锁存'}
+                </text>
+                <text x="804" y="252" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? '10 Hz moving / 0.5 Hz idle Telemetry' : '10 Hz 运动 / 0.5 Hz 空闲遥测落盘'}
+                </text>
+              </g>
+
+              {/* Lane 3 Nodes (System 0) */}
+              <g {...clickableProps('system0_retract', isEn ? 'System 0 ISO 10218 Spine' : 'System 0 硬实时安全脊髓', isNodeLive('system0_retract'))}>
+                <rect x="192" y="287" width="380" height="50" rx="8" fill="#ffffff" stroke="#dc2626" strokeWidth="1.6" />
+                <text x="204" y="307" fontSize="12.5" fontWeight="800" fill="#b91c1c">
+                  {isEn ? 'System 0 · ISO 10218 Safety Spine & Safe Release' : 'System 0 · ISO 10218 硬实时安全脊髓与分区放物'}
+                </text>
+                <text x="204" y="326" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? 'E-Stop/Collision Lock (never opens) · Zone Release 62° → 3-WP Rest' : '急停/撞击锁死不松爪 · 绿垫/回垫 62° 放物防复夹 → 3 路点回 Rest'}
+                </text>
+              </g>
+
+              <g {...clickableProps('vla_worker', isEn ? 'SO-101 Physical Bus / 3D Twin' : 'SO-101 物理串口 / 3D 数字孪生', false)}>
+                <rect x="614" y="287" width="400" height="50" rx="8" fill="#ffffff" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="1.5" />
+                <text x="626" y="307" fontSize="12.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
+                  {isEn ? 'SO-101 Single-Owner Serial Actor / 3D Factory Twin' : 'SO-101 单线程独占串口 Actor / 3D 工厂数字孪生'}
+                </text>
+                <text x="626" y="326" fontSize="11.5" style={{ fill: 'var(--hd-text-body)' }}>
+                  {isEn ? '30 Hz Native LeRobot 0.6.1 · SmolVLA / Pi0.5 / GR00T N1.7' : '30 Hz 原生 LeRobot 0.6.1 · SmolVLA / π₀.₅ / GR00T N1.7 三模型'}
+                </text>
+              </g>
+
+              {/* Edges: Async (dashed teal), Sync (solid amber), Hard-RT (double red) */}
+              <path d="M 438 47 L 485 47" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <text x="462" y="40" textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
+                {isEn ? 'Async' : '异步'}
+              </text>
+
+              <path d="M 616 72 L 616 96" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <path d="M 315 213 L 315 190" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <text x="346" y="203" textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>5/1 Hz</text>
+
+              <path d="M 438 238 L 485 238" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <text x="462" y="231" textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>15Hz</text>
+
+              <path d="M 438 143 L 485 143" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <text x="462" y="135" textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>vN+帧</text>
+
+              <path d="M 744 130 L 789 130" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <text x="767" y="123" textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
+                {isEn ? 'Call' : '派发'}
+              </text>
+
+              <path d="M 792 156 L 747 156" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <text x="768" y="171" textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
+                {isEn ? 'Wake' : '唤醒'}
+              </text>
+
+              <path d="M 903 99 L 903 75" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <text x="935" y="90" textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>Event</text>
+
+              <path d="M 878 187 L 878 210" fill="none" stroke="#dc2626" strokeWidth="4.2" />
+              <path d="M 878 187 L 878 210" fill="none" stroke="#ffffff" strokeWidth="1.5" />
+              <path d="M 878 187 L 878 210" fill="none" stroke="none" markerEnd="url(#hzArrRt)" />
+              <text x="844" y="203" textAnchor="middle" fontSize="11" fontWeight="800" fill="#dc2626">&lt;35ms</text>
+
+              <path d="M 924 213 L 924 190" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+              <text x="952" y="203" textAnchor="middle" fontSize="11" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>10Hz</text>
+
+              <path d="M 792 238 L 747 238" fill="none" style={{ stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2" strokeDasharray="5 3.5" markerEnd="url(#hzArrAsync)" />
+
+              <path d="M 656 263 L 656 284" fill="none" style={{ stroke: 'var(--hd-amber-stroke)' }} strokeWidth="2.2" markerEnd="url(#hzArrSync)" />
+              <text x="688" y="277" textAnchor="middle" fontSize="11" fontWeight="800" style={{ fill: 'var(--hd-amber-title)' }}>30Hz 同步</text>
+
+              <path d="M 572 312 L 611 312" fill="none" stroke="#dc2626" strokeWidth="4.2" />
+              <path d="M 572 312 L 611 312" fill="none" stroke="#ffffff" strokeWidth="1.5" />
+              <path d="M 572 312 L 611 312" fill="none" stroke="none" markerEnd="url(#hzArrRt)" />
+            </svg>
+          </div>
+        </section>
 
         {/* ── DIAGRAM 1: Course-Aligned EP17 Fig 1 + EP26 3-Package Overview ── */}
         <section className="eng-card eng-flow-graph-card">
@@ -809,7 +1107,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                 <rect x="60" y="118" width="632" height="136" rx="14" style={{ fill: 'var(--hd-teal-bg)', stroke: 'var(--hd-teal-stroke)' }} strokeWidth="2.2" />
                 <rect x="76" y="132" width="218" height="26" rx="6" style={{ fill: 'var(--hd-teal-pill)' }} />
                 <text x="185" y="150" textAnchor="middle" fontSize="13" fontWeight="700" fill="#ffffff">
-                  {isEn ? 'SYSTEM 2 BRAIN · 0.2–5 Hz' : 'SYSTEM 2 大脑 · 0.2–5 Hz'}
+                  {isEn ? `SYSTEM 2 · ${s2LiveRateTag}` : `SYSTEM 2 · ${s2LiveRateTag}`}
                 </text>
                 <text x="308" y="151" fontSize="16.5" fontWeight="800" style={{ fill: 'var(--hd-teal-title)' }}>
                   {isEn ? 'Cognitive Planning & Dual-Cam Vision' : '认知规划与双摄视觉盘点'}
@@ -952,10 +1250,10 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
               </g>
 
               {/* Right Companion Cards (Aligned with EP26 Full-Stack 3-Package Architecture & Live Status) */}
-              <g {...clickableProps('api_key_vault', isEn ? 'v1.4.1 3-Package Full-Stack Boundary' : 'v1.4.1 全栈三包架构边界', false)}>
+              <g {...clickableProps('api_key_vault', isEn ? 'v2.0.0 3-Package Full-Stack Boundary' : 'v2.0.0 全栈三包架构边界', false)}>
                 <rect x="738" y="118" width="276" height="306" rx="14" style={{ fill: 'var(--hd-slate-soft)', stroke: 'var(--hd-slate-border)' }} strokeWidth="1.8" strokeDasharray="6 4" />
                 <text x="756" y="146" fontSize="14.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
-                  {isEn ? 'v1.4.1 3-Package Full-Stack' : 'v1.4.1 全栈三包工程边界'}
+                  {isEn ? 'v2.0.0 3-Package Full-Stack' : 'v2.0.0 全栈三包工程边界'}
                 </text>
                 <text x="756" y="178" fontSize="13.5" fontWeight="700" style={{ fill: 'var(--hd-indigo-title)' }}>
                   {isEn ? '1. frontend/ (:8178) Dual Mode' : '1. frontend/ (:8178) 双模前端'}
@@ -1536,8 +1834,8 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                   <rect x="48" y="798" width="944" height="26" rx="6" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1" />
                   <text x="60" y="815" className="hd-mono" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
                     {isEn
-                      ? 'Baseline: Alice Sorting Factory Harness v1.4.1 · 3D Factory Mode + Naive Mode + 3-Model VLA Harness'
-                      : '基线版本：Alice Sorting Factory Harness v1.4.1 · 3D 车间 + 实时语音 + 极简三层具身 Harness'}
+                      ? 'Baseline: Alice Sorting Factory Harness v2.0.0 · 3D Factory Mode + Naive Mode + Embodied System-2 ReAct'
+                      : '基线版本：Alice Sorting Factory Harness v2.0.0 · 3D 车间 + 实时语音 + 具身 System-2 ReAct'}
                   </text>
                 </svg>
               </div>

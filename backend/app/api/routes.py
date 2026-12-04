@@ -287,7 +287,7 @@ async def get_health(request: Request) -> dict[str, Any]:
     return {
         **base,
         "app": "alice-sorting-factory",
-        "version": "1.4.1",
+        "version": "2.0.0",
         "default_ui_mode": getattr(request.app.state, "default_ui_mode", "3d-factory"),
         "worker_state": mgr.worker_state,
         "config_status": store.get_config_status(),
@@ -1175,6 +1175,55 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
     )
 
     rec = getattr(request.app.state, "run_recorder", None)
+    vlm_svc = getattr(request.app.state, "vlm_service", None)
+    conv_hub = getattr(request.app.state, "conversation_hub", None)
+    sup_rates = mgr.get_runtime_rates() if hasattr(mgr, "get_runtime_rates") else {}
+    vlm_stats = vlm_svc.get_runtime_stats() if vlm_svc is not None and hasattr(vlm_svc, "get_runtime_stats") else {}
+    hub_stats = conv_hub.get_runtime_stats() if conv_hub is not None and hasattr(conv_hub, "get_runtime_stats") else {}
+    runtime_rates = {
+        "voice_frontend": {
+            "audio_sample_rate_hz": 24000,
+            "vision_hz": 0.0,
+            "mode": "async_bridge_inc1130",
+        },
+        "system2_sentinel": {
+            "configured_hz": 5.0,
+            "measured_hz": 0.0,
+            "joint_telemetry_hz": sup_rates.get("telemetry_hz", 0.0),
+            "mode": "async_cpu_0vram",
+        },
+        "system2_vlm": {
+            "configured_hz_range": [0.5, 1.0],
+            "measured_instant_hz": vlm_stats.get("instant_hz", 0.0),
+            "last_latency_ms": vlm_stats.get("last_latency_ms"),
+            "inspection_count": vlm_stats.get("inspection_count", 0),
+            "mode": "adaptive_event_async",
+        },
+        "system2_react": {
+            "max_rounds": MAX_REACT_ROUNDS,
+            "parallel_tool_calls": False,
+            "active_sessions": hub_stats.get("active_sessions", 0),
+            "last_round_latency_ms": hub_stats.get("last_round_latency_ms"),
+            "mode": "event_driven_multimodal_react",
+        },
+        "system1_vla": {
+            "configured_hz": sup_rates.get("vla_configured_hz", float(settings.robot.fps)),
+            "chunk_replan_hz": sup_rates.get("vla_chunk_replan_hz", 1.0),
+            "last_avg_hz": sup_rates.get("vla_last_avg_hz", 0.0),
+            "mode": "sync_30hz_zero_clip",
+        },
+        "system0_safety": {
+            "estop_signal_ms": sup_rates.get("estop_signal_ms", 1.0),
+            "preempt_budget_ms": sup_rates.get("preempt_budget_ms", 35.0),
+            "retract_hz": sup_rates.get("retract_hz", float(settings.robot.fps)),
+            "mode": "hard_rt_lockfree_signal",
+        },
+        "observability": {
+            "camera_shm_hz": sup_rates.get("camera_shm_hz", 15.0),
+            "camera_ws_hz": sup_rates.get("camera_ws_hz", float(settings.cameras.mjpeg_fps or 12)),
+            "recorder_video_hz": sup_rates.get("recorder_video_hz", float(settings.recording.video_fps or 10)),
+        },
+    }
     return {
         "ok": True,
         "fingerprint": bundle.fingerprint,
@@ -1185,6 +1234,7 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
         "tools": tools_detail,
         "voice_frontend_tools": voice_tools_detail,
         "active_run_id": rec.current_run_id if rec is not None else None,
+        "runtime_rates": runtime_rates,
         "world_snapshot": {
             "robot_backend": snap.robot_backend,
             "worker_state": snap.worker_state,
@@ -1200,7 +1250,7 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
         },
         "canonical_tasks": canonical_tasks,
         "safety_contracts": {
-            "version": "1.4.1",
+            "version": "2.0.0",
             "architecture": "Unified VLM System-2 ReAct Brain + Thin Voice Front-End + Native LeRobot 0.6.1 Passthrough",
             "actor_model": "single_owner_thread (so101-control-actor · 4 states: IDLE / VLA_RUN / GO_REST / ESTOP_HOLD)",
             "vla_passthrough": "Native SOFollower.send_action (zero software slew clipping; hardware gripper torque protection via SOFollower.configure)",

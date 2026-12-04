@@ -94,8 +94,109 @@ MARKERS = """
     <marker id="arrCycle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
     </marker>
+    <marker id="arrRt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
   </defs>
 """
+
+
+def build_diagram_0(lang: str) -> str:
+    is_en = lang == "en"
+    y_off = 96
+    body = f"""
+  <g transform="translate(0, {y_off})">
+    <!-- Legend bar -->
+    <g transform="translate(28, 0)">
+      <line x1="0" y1="8" x2="26" y2="8" stroke="#d97706" stroke-width="2.4"/>
+      <text x="34" y="12" class="card-sub" style="font-weight:700;fill:#92400e;">{html.escape("Sync Blocking Call" if is_en else "实线：同步阻塞调用")}</text>
+      <line x1="210" y1="8" x2="236" y2="8" stroke="#0284c7" stroke-width="2.2" stroke-dasharray="5 3.5"/>
+      <text x="244" y="12" class="card-sub" style="font-weight:700;fill:#0369a1;">{html.escape("Async Event / Non-Blocking" if is_en else "虚线：异步事件 / 非阻塞派发")}</text>
+      <line x1="470" y1="6" x2="496" y2="6" stroke="#dc2626" stroke-width="1.8"/>
+      <line x1="470" y1="10" x2="496" y2="10" stroke="#dc2626" stroke-width="1.8"/>
+      <text x="504" y="12" class="card-sub" style="font-weight:700;fill:#b91c1c;">{html.escape("Hard Real-Time Signal (<1ms / <35ms)" if is_en else "红双线：硬实时无锁信号 (<1ms / <35ms)")}</text>
+    </g>
+
+    <!-- 4 Horizontal Swimlanes -->
+    <rect x="20" y="24" width="1080" height="72" rx="12" class="lane-external"/>
+    <text x="34" y="54" class="card-title">{html.escape("Thin Front" if is_en else "薄前厅/路由")}</text>
+    <text x="34" y="73" class="card-sub">16/24 kHz · 0 Hz Vis</text>
+
+    <rect x="20" y="106" width="1080" height="114" rx="12" class="lane-core-s2"/>
+    <text x="34" y="148" class="card-title" style="fill:#5b21b6;">System 2</text>
+    <text x="34" y="167" class="card-sub" style="font-weight:700;fill:#6d28d9;">{html.escape("True ReAct" if is_en else "真具身 ReAct")}</text>
+    <text x="34" y="184" class="card-sub">0.5-1 Hz + 5 Hz</text>
+
+    <rect x="20" y="230" width="1080" height="72" rx="12" class="lane-core-s1"/>
+    <text x="34" y="260" class="card-title" style="fill:#15803d;">System 1</text>
+    <text x="34" y="279" class="card-sub">30 Hz VLA / 1 Hz</text>
+
+    <rect x="20" y="312" width="1080" height="72" rx="12" class="lane-core-s0"/>
+    <text x="34" y="342" class="card-title" style="fill:#b45309;">System 0</text>
+    <text x="34" y="361" class="card-sub">&lt;1ms / &lt;35ms</text>
+
+    <!-- Left Hard-RT Bypass Rail -->
+    <path d="M 212 60 L 172 60 L 172 348 L 208 348" fill="none" stroke="#dc2626" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M 212 60 L 172 60 L 172 348 L 208 348" fill="none" stroke="#f4f7fb" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M 212 60 L 172 60 L 172 348 L 208 348" fill="none" stroke="none" marker-end="url(#arrRt)"/>
+    <rect x="148" y="204" width="48" height="20" rx="5" fill="#fef2f2" stroke="#dc2626" stroke-width="1.2"/>
+    <text x="172" y="218" text-anchor="middle" class="mono" style="font-size:11px;font-weight:800;fill:#dc2626;">&lt;1ms</text>
+
+    <!-- Lane 0 Boxes -->
+    {card(212, 32, 260, 56, "VOICE · INC-1130", 112, "Thin Voice Front-End" if is_en else "语音薄前厅 (INC-1130)", ["16/24 kHz audio · 0 Hz vision · 3 bridge tools" if is_en else "16/24 kHz 音频 · 0 Hz 视觉 · 禁物理工具"], "entry", compact=True)}
+    {card(522, 32, 270, 56, "HYBRID ROUTER", 104, "System2ProviderRouter" if is_en else "本地/云端混合路由 + VRAM 仲裁", ["Ollama 4B/2B ⇄ gpt-5.4-mini / deepseek-flash" if is_en else "Ollama 4B/2B ⇄ gpt-5.4-mini / deepseek-flash"], "entry", compact=True)}
+    {card(842, 32, 242, 56, "UI & LEDGER", 86, "3D/Naive UI & RunRecorder" if is_en else "双模 UI & Session 飞参录档", ["WS 12Hz · Video/Joints 10Hz · Per-VLM Hz" if is_en else "WS 12Hz · 视频/关节 10Hz · 分模型 Hz"], "infra", compact=True)}
+
+    <!-- Lane 1 Boxes (System 2) -->
+    {card(212, 116, 260, 94, "2A/2B · WORLD", 104, "WorldStateEngine (SSOT)" if is_en else "2A/2B · 连续世界状态引擎",
+          ["2A Sentinel: 5 Hz CPU (<12ms, 0 VRAM)", "2B VLM: 0.5-1.0 Hz adaptive (0 Hz quiet)", "Mat diff · Hand <200ms · Zone FK · vN"] if is_en else
+          ["2A 哨兵：5 Hz CPU (<12ms, 0 显存)", "2B VLM：0.5–1.0 Hz 自适应 (静止 0Hz)", "绿垫差分 · 手闯入<200ms · 分区 FK · vN"], "s2")}
+    {card(522, 116, 270, 94, "2C · REACT", 88, "Embodied ReAct (<=12R)" if is_en else "2C · 1-Hop 真具身 ReAct (<=12 轮)",
+          ["1-Hop native multimodal + Fast/Slow", "Genuine multi-round reasoning (no glue)", "world_version fence · parallel=False"] if is_en else
+          ["1-Hop 原生附帧 · 本地<1s / 云端~2.8s", "真多轮自主规划与异常复盘（绝非胶水）", "版本护栏防陈旧 · 强制 parallel=False"], "prompt")}
+    {card(842, 116, 242, 94, "SUPERVISOR", 88, "SkillSupervisor (10 Hz)" if is_en else "SkillSupervisor (10 Hz 异步)",
+          ["Collision -> Hard Lock + Human Help", "Non-collision -> 3-signal grip check", "Mat release / Carry-to-mat release"] if is_en else
+          ["撞击卡阻 → 原地锁死求助人工", "非撞击 → <35ms 停 + 三信号判持物", "绿垫松爪 / 错仓带回绿垫再放物"], "tool")}
+
+    <!-- Lane 2 Boxes (System 1) -->
+    {card(212, 238, 260, 56, "SHM · 15 Hz", 84, "CameraHub / /dev/shm" if is_en else "CameraHub / /dev/shm 零拷贝", ["15 Hz lock-free TOP+WRIST (MAIN excluded)" if is_en else "15 Hz 零拷贝 TOP+WRIST（MAIN 隔离）"], "s1", compact=True)}
+    {card(522, 238, 270, 56, "S1 · 30 Hz", 82, "Native LeRobot 0.6.1 VLA" if is_en else "System 1 · VLA 小脑 (30Hz/1Hz)", ["SmolVLA / Pi0.5 / GR00T · Zero-clip pass" if is_en else "SmolVLA / π₀.₅ / GR00T · 原生零限幅"], "s1", compact=True)}
+    {card(842, 238, 242, 56, "IPC · 10 Hz", 84, "Worker IPC + PreHold Latch" if is_en else "Worker IPC + 预持位锁存", ["10 Hz joints/load · <35ms cancel_task" if is_en else "10 Hz 关节/负载 · <35ms 抢占"], "s1", compact=True)}
+
+    <!-- Lane 3 Boxes (System 0) -->
+    {card(212, 320, 412, 56, "SYSTEM 0 · ISO 10218", 138, "Deterministic Safety Spine & Zone Release" if is_en else "硬实时安全脊髓 & 分区防复夹放物", ["E-Stop/Collision never opens · Zone release 62 deg -> 3-WP Rest" if is_en else "急停/撞击永不松爪 · 绿垫/回垫 62° 放物防复夹 → 3 路点回 Rest"], "s0", compact=True)}
+    {card(668, 320, 416, 56, "HARDWARE / 3D", 104, "SO-101 Single-Owner Serial / 3D Twin" if is_en else "SO-101 单线程串口 Actor / 3D 数字孪生", ["30 Hz native servo passthrough · Dual-mode 3D Factory & Naive" if is_en else "30 Hz 原生舵机透传 · 3D Factory & Naive 双模同步"], "s0", compact=True)}
+
+    <!-- Async / Sync / Hard-RT Edges -->
+    <path d="M 472 60 L 519 60" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 657 88 L 657 113" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 342 238 L 342 213" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 472 266 L 519 266" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 472 163 L 519 163" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 792 148 L 839 148" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 842 178 L 795 178" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 963 116 L 963 91" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 936 210 L 936 235" fill="none" stroke="#dc2626" stroke-width="4.2"/>
+    <path d="M 936 210 L 936 235" fill="none" stroke="#f4f7fb" stroke-width="1.5"/>
+    <path d="M 936 210 L 936 235" fill="none" stroke="none" marker-end="url(#arrRt)"/>
+    <path d="M 984 238 L 984 213" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 842 266 L 795 266" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 700 294 L 700 317" class="edge-s0" marker-end="url(#arrS0)"/>
+    <path d="M 624 348 L 664 348" fill="none" stroke="#dc2626" stroke-width="4.2"/>
+    <path d="M 624 348 L 664 348" fill="none" stroke="#f4f7fb" stroke-width="1.5"/>
+    <path d="M 624 348 L 664 348" fill="none" stroke="none" marker-end="url(#arrRt)"/>
+  </g>
+"""
+    return wrap_svg(
+        1120,
+        504,
+        "Alice Sorting Factory v2.0.0 — System 2/1/0 Real-Time Hz, Call-Flow & Sync/Async Topology" if is_en else "Alice Sorting Factory v2.0.0 — System 2/1/0 实时频率、调用流程与同步/异步结构总图",
+        "Real-time frequency (Hz), call-flow, and synchronous vs asynchronous vs hard-RT boundaries across Thin Voice Front-End, Embodied System 2 ReAct, System 1 30Hz VLA, and System 0 ISO 10218 Spine.",
+        "ALICE SORTING FACTORY v2.0.0 · DIAGRAM 00 / HZ · CALL-FLOW · SYNC VS ASYNC" if is_en else "ALICE SORTING FACTORY v2.0.0 · 图 ⓪ 频率 (Hz) · 调用流程 · 同步/异步总图",
+        "Real-Time Frequency (Hz), Call-Flow & Sync vs Async Boundary" if is_en else "System 2 / 1 / 0 实时频率（Hz）· 调用流程 · 同步/异步边界结构总图",
+        "5 Hz CPU Sentinel (0 VRAM) · 0.5-1.0 Hz Adaptive VLM (Local Ollama / Cloud Edge) · 30 Hz Zero-Clip VLA · <1ms E-Stop / <35ms Preempt" if is_en else "5 Hz CPU 哨兵（0 显存）· 0.5–1.0 Hz 自适应 VLM（本地 Ollama / 云端兜底）· 30 Hz 零限幅 VLA · <1ms 急停 / <35ms 抢占",
+        body,
+    )
 
 
 def esc(s: str) -> str:
@@ -215,9 +316,9 @@ def build_diagram_1(lang: str) -> str:
     return wrap_svg(
         1120,
         438,
-        "Alice Sorting Factory v1.4.1 — Three-Layer Embodied Architecture Overview" if is_en else "Alice Sorting Factory v1.4.1 — 三层具身架构总览图",
+        "Alice Sorting Factory v2.0.0 — Three-Layer Embodied Architecture Overview" if is_en else "Alice Sorting Factory v2.0.0 — 三层具身架构总览图",
         "Three-layer embodied architecture pairing 3D Factory Mode / Naive Mode and decoupled Voice+VLM System 2 with 3-model native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.",
-        "ALICE SORTING FACTORY v1.4.1 · DIAGRAM 01 / THREE-LAYER OVERVIEW" if is_en else "ALICE SORTING FACTORY v1.4.1 · 图 ① 三层具身总览",
+        "ALICE SORTING FACTORY v2.0.0 · DIAGRAM 01 / THREE-LAYER OVERVIEW" if is_en else "ALICE SORTING FACTORY v2.0.0 · 图 ① 三层具身总览",
         "Three-Layer Embodied Architecture (System 2 / System 1 / System 0)" if is_en else "三层具身架构总览（System 2 / System 1 / System 0）",
         "3 Physical Minimal Invariants: Single-Owner SOFollower Handle (0 ms torque drop) · SIGUSR1 Hold-Position E-Stop · Exclusive /dev/shm V4L2 Relay" if is_en else "严守 3 条物理最小不变量：单句柄 0 ms 掉力矩切换 · SIGUSR1 持位急停 · /dev/shm 独占双摄零 EBUSY 中继",
         edges,
@@ -260,7 +361,7 @@ def build_diagram_2(lang: str) -> str:
     <path d="M 190 675 L 26 675 L 26 267 L 188 267" class="edge-cycle" marker-end="url(#arrCycle)"/>
 
     {lane_pill(66, 24, 536 if is_en else 454, "ENTRY GATES · Dual-Path Routing (Chat → ReAct · Direct/E-Stop → Fast Bus)" if is_en else "ENTRY GATES · S0 双通道分流（自然语言入环 · 直控/急停旁路）", "ext")}
-    {lane_pill(66, 174, 598 if is_en else 516, "REACT CORE LOOP · Minimalist Standard Tool-Calling (<=8 Rounds · Zero Hidden Traps)" if is_en else "REACT CORE LOOP · 极简标准 Tool-Calling（上限 8 轮 · 零隐藏拦截）", "s2")}
+    {lane_pill(66, 174, 598 if is_en else 516, "REACT CORE LOOP · Minimalist Standard Tool-Calling (<=12 Rounds · Zero Hidden Traps)" if is_en else "REACT CORE LOOP · 极简标准 Tool-Calling（上限 12 轮 · 零隐藏拦截）", "s2")}
     {lane_pill(66, 754, 554 if is_en else 476, "EXIT STATES · Clean Convergence, <35ms Preemption & SIGUSR1 Hard Interrupt" if is_en else "EXIT STATES · 清晰终态收敛与 <35ms 热抢占 / 急停出口", "ext")}
 
     {edge_pill(762, 150, "Natural Language → Loop (No Key → Direct)" if is_en else "自然语言进入循环（无 Key 直接诚实提示用直控）", 312 if is_en else 296, "prompt")}
@@ -310,7 +411,7 @@ def build_diagram_2(lang: str) -> str:
           ["No tool_call emitted", "Concise operator summary"] if is_en else ["无 tool_call 结束循环", "输出简洁口语结果汇报"], "exit-ok", compact=True)}
     {card(275, 800, 195, 76, "REST · PARKED" if is_en else "REST · 安全归位", 104, "3-WP Retract Done" if is_en else "3 路点回 Rest 完成",
           ["T4 or Direct Return-Rest", "Parked or lag-safe hover"] if is_en else ["T4 或直控 ↩回Rest 达成", "停泊 Rest 或肩滞后悬停"], "exit-warn", compact=True)}
-    {card(482, 800, 195, 76, "CAP · TIMEOUT" if is_en else "CAP · 超时 / 满轮", 108 if is_en else 112, "20s Cap / 8 Rounds" if is_en else "满 20s 或满 8 轮",
+    {card(482, 800, 195, 76, "CAP · TIMEOUT" if is_en else "CAP · 超时 / 满轮", 108 if is_en else 112, "20s Cap / 12 Rounds" if is_en else "满 20s 或满 12 轮",
           ["Holds real pose cleanly", "Zero mid-air heuristics"] if is_en else ["原生持位返回真实关节角", "不强行半空截停或注入"], "entry", compact=True)}
     {card(689, 800, 195, 76, "HOT · PREEMPT" if is_en else "HOT · 热切 / 暂停", 108 if is_en else 110, "<35ms Hot-Switch" if is_en else "<35ms 抢占切任务",
           ["New SKU / Pause to IDLE", "Generation-guarded state"] if is_en else ["直控换 SKU / ⏸ 暂停持位", "世代守卫杜绝状态污染"], "exit-warn", compact=True)}
@@ -321,9 +422,9 @@ def build_diagram_2(lang: str) -> str:
     return wrap_svg(
         1160,
         1002,
-        "Alice Sorting Factory v1.4.1 — Closed-Loop ReAct State Machine & 4 Single-Purpose Tools" if is_en else "Alice Sorting Factory v1.4.1 — 闭环 ReAct 状态机与 4 大单职责工具调用图",
+        "Alice Sorting Factory v2.0.0 — Closed-Loop ReAct State Machine & 4 Single-Purpose Tools" if is_en else "Alice Sorting Factory v2.0.0 — 闭环 ReAct 状态机与 4 大单职责工具调用图",
         "Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, staleness/timeout guards, and 5 clean exit states.",
-        "ALICE SORTING FACTORY v1.4.1 · DIAGRAM 02 / REACT STATE MACHINE & 4 TOOLS" if is_en else "ALICE SORTING FACTORY v1.4.1 · 图 ② 独立 ReAct 状态机与 4 工具专图",
+        "ALICE SORTING FACTORY v2.0.0 · DIAGRAM 02 / REACT STATE MACHINE & 4 TOOLS" if is_en else "ALICE SORTING FACTORY v2.0.0 · 图 ② 独立 ReAct 状态机与 4 工具专图",
         "Closed-Loop ReAct State Machine & 4 Single-Purpose Registered Tools" if is_en else "闭环 ReAct 具身状态机 & 4 大单职责注册工具调用全景图",
         "Single-purpose atomic tools · Post-pick stale rescan · Post-timeout anti-ghost-pick guard · Full <35 ms preemption" if is_en else "单职责原子工具 · 抓后库存标 stale 重扫 · 超时未归位防盲重抓 · 全向 <35 ms 零掉臂热切换",
         body,
@@ -361,7 +462,7 @@ def build_diagram_3(lang: str) -> str:
     <path d="M 841 1012 L 841 1045 L 20 1045 L 20 634 L 472 634 L 472 602" class="edge-cycle" marker-end="url(#arrCycle)"/>
 
     {lane_pill(58, 18, 496 if is_en else 448, "EXTERNAL ENTRY & DIRECT ROUTING · Outside Core Layers (UI & REST)" if is_en else "外部接入与直控/抢占路由 · Outside Core Layers（Chatbot & REST）", "ext")}
-    {lane_pill(58, 195, 538 if is_en else 498, "SYSTEM 2 · Minimalist Cognitive Planning & Tool-Calling (<=8 Rounds · VLM)" if is_en else "SYSTEM 2 · 极简认知规划与标准 Tool-Calling（≤8 轮 · VLM）", "s2")}
+    {lane_pill(58, 195, 538 if is_en else 498, "SYSTEM 2 · Minimalist Cognitive Planning & Tool-Calling (<=12 Rounds · VLM)" if is_en else "SYSTEM 2 · 极简认知规划与标准 Tool-Calling（≤12 轮 · VLM）", "s2")}
     {lane_pill(58, 663, 528 if is_en else 488, "SYSTEM 1 · 30Hz Native Zero-Clip Cerebellum (LeRobot 0.6.1 · 20s Cap)" if is_en else "SYSTEM 1 · 30Hz 原生零限幅透传小脑（LeRobot 0.6.1 · 上限 20s）", "s1")}
     {lane_pill(58, 871, 538 if is_en else 488, "SYSTEM 0 · Zero-Drop Physical Safety Spine (3-WP Retract · SIGUSR1 E-Stop)" if is_en else "SYSTEM 0 · 物理安全零掉臂兜底层（3 路点防刮板 · SIGUSR1 急停）", "s0")}
     {lane_pill(58, 1072, 428 if is_en else 386, "OBSERVABILITY & KEY ISOLATION · Outside Core Layers" if is_en else "外部可观测性与安全基建 · Outside Core Layers", "ext")}
@@ -403,13 +504,13 @@ def build_diagram_3(lang: str) -> str:
           [
               "Sole System-2 owner (settings.vlm)",
               "Voice front-end: thin bridge only",
-              "Standard Tool-Calling · <=8 rounds",
+              "Standard Tool-Calling · <=12 rounds",
               "Precondition stale/absent/Rest gate",
               "Draft-transaction live switch in UI",
           ] if is_en else [
               "唯一 System-2 编排（settings.vlm）",
               "语音前端仅保留薄桥接（禁物理工具）",
-              "标准 Tool-Calling · 上限 8 轮",
+              "标准 Tool-Calling · 上限 12 轮",
               "陈旧/缺物/未归位三重前置门禁",
               "设置中心草稿事务实时热切模型",
           ], "llm")}
@@ -472,9 +573,9 @@ def build_diagram_3(lang: str) -> str:
     return wrap_svg(
         1160,
         1296,
-        "Alice Sorting Factory v1.4.1 — Full 16-Node Engineering Orchestration & Concurrency Safety Graph" if is_en else "Alice Sorting Factory v1.4.1 — 完整 16 节点工程编排与并发安全架构图",
+        "Alice Sorting Factory v2.0.0 — Full 16-Node Engineering Orchestration & Concurrency Safety Graph" if is_en else "Alice Sorting Factory v2.0.0 — 完整 16 节点工程编排与并发安全架构图",
         "Full 5-lane 16-node engineering graph covering 3D Factory/Naive entry routing, decoupled Voice+VLM System 2 loop, System 1 3-model native 30Hz passthrough actor, System 0 safety spine, and observability.",
-        "ALICE SORTING FACTORY v1.4.1 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH" if is_en else "ALICE SORTING FACTORY v1.4.1 · 图 ③ 16 节点完整工程编排图",
+        "ALICE SORTING FACTORY v2.0.0 · DIAGRAM 03 / 16-NODE ENGINEERING GRAPH" if is_en else "ALICE SORTING FACTORY v2.0.0 · 图 ③ 16 节点完整工程编排图",
         "Full 16-Node Engineering Orchestration & Concurrency Safety Architecture" if is_en else "完整 16 节点工程编排与并发安全架构图",
         "Zero software action clipping · Zero EBUSY camera races · Zero cross-thread serial violations · Generation-guarded <35 ms hot-switching" if is_en else "零软件动作限幅 · 零 V4L2 抢占死锁 · 零跨线程串口违例 · 世代守卫全向 <35 ms 热切换",
         body,
@@ -485,10 +586,11 @@ def main() -> int:
     for lang in ("en", "zh"):
         out_dir = OUT_BASE / lang
         out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "00-hz-sync-async-topology.svg").write_text(build_diagram_0(lang), encoding="utf-8")
         (out_dir / "01-three-layer-overview.svg").write_text(build_diagram_1(lang), encoding="utf-8")
         (out_dir / "02-react-state-machine.svg").write_text(build_diagram_2(lang), encoding="utf-8")
         (out_dir / "03-engineering-orchestration.svg").write_text(build_diagram_3(lang), encoding="utf-8")
-        print(f"[diagrams] Generated 3 SVGs in {out_dir.relative_to(REPO_ROOT)}")
+        print(f"[diagrams] Generated 4 SVGs in {out_dir.relative_to(REPO_ROOT)}")
     return 0
 
 

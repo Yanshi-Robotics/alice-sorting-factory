@@ -60,8 +60,9 @@ DEFAULT_SKU_REGISTRY: dict[str, SkuConceptEntry] = {
         short_name_en="Macadamia Crisp",
         color_hex="#9c6644",
         vlm_visual_cue=(
-            "guoren (夏威夷果仁酥 / Bin-01): unopened BROWN macadamia snack pouch "
-            "resting on the green sorting mat (destined for the LEFT white sorting bin)"
+            "guoren (夏威夷果仁酥 / Bin-01): shorter solid warm-BROWN/caramel matte rectangular snack pouch "
+            "printed '夏威夷果仁酥' (NO clear speckled seed window, NO cream-white end bands, NO black round seal; "
+            "destined for the LEFT white sorting bin)"
         ),
         vla_canonical_instruction="Put the brown macadamia snack into the left box.",
         aliases=(
@@ -82,8 +83,9 @@ DEFAULT_SKU_REGISTRY: dict[str, SkuConceptEntry] = {
         short_name_en="Pumpkin Seed Crisp",
         color_hex="#4d9b6a",
         vlm_visual_cue=(
-            "nangua (南瓜仁酥 / Bin-02): unopened GREEN-AND-WHITE pumpkin seed crisp pouch "
-            "resting on the green sorting mat (destined for the MIDDLE white sorting bin)"
+            "nangua (南瓜仁酥 / Bin-02): longer rectangular clear-window pouch with orange-brown serrated crimp ends, "
+            "cream-white end bands ('来伊份 LYFEN'), dark round '原香' seal, and visible speckled olive-green/tan "
+            "pumpkin seed crisp bar printed '南瓜仁酥' inside (destined for the MIDDLE white sorting bin)"
         ),
         vla_canonical_instruction="Put the pumpkin seed crisp into the middle box.",
         aliases=(
@@ -104,8 +106,8 @@ DEFAULT_SKU_REGISTRY: dict[str, SkuConceptEntry] = {
         short_name_en="Yellow Twist Snack",
         color_hex="#e0a938",
         vlm_visual_cue=(
-            "mahua (小麻花 / Bin-03): unopened YELLOW twisted snack pouch "
-            "resting on the green sorting mat (destined for the RIGHT white sorting bin)"
+            "mahua (小麻花 / Bin-03): wider clear pouch with bright YELLOW serrated crimp ends "
+            "containing golden twisted dough sticks printed '小麻花' (destined for the RIGHT white sorting bin)"
         ),
         vla_canonical_instruction="Put the yellow twist snack into the right box.",
         aliases=(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import re
 import time
@@ -226,6 +227,39 @@ class TimelineEvent:
     timestamp_iso: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
+def _is_raw_tool_json_echo(text: str, tool_calls: list[dict[str, Any]]) -> bool:
+    """Detect models (e.g. deepseek-flash) that echo raw JSON tool arguments in assistant content."""
+    if not tool_calls:
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            stripped = "\n".join(lines[1:-1]).strip()
+    if not (stripped.startswith("{") and stripped.endswith("}")) and not (
+        stripped.startswith("[") and stripped.endswith("]")
+    ):
+        return False
+    try:
+        parsed = json.loads(stripped)
+    except Exception:
+        return False
+    if isinstance(parsed, dict):
+        arg_keys = {"sku_id", "reason", "max_duration_s", "release_mode", "name", "arguments", "tool", "function"}
+        if set(parsed.keys()) & arg_keys:
+            return True
+        for tc in tool_calls:
+            try:
+                tc_args = json.loads(tc.get("arguments") or "{}")
+            except Exception:
+                tc_args = {}
+            if isinstance(tc_args, dict) and tc_args and tc_args == parsed:
+                return True
+    return isinstance(parsed, list) and all(isinstance(item, dict) for item in parsed)
+
+
 class UnifiedConversationHub:
     """Thin multi-round Tool-Calling loop + <1 ms E-Stop bypass + <35 ms turn preemption."""
 
@@ -254,7 +288,16 @@ class UnifiedConversationHub:
         self._busy_sessions: set[str] = set()
         self._active_cancels: dict[str, asyncio.Event] = {}
         self._drift_sessions: set[str] = set()
+        self._last_react_round_ms: float | None = None
+        self._last_react_turn_ms: float | None = None
         self._tool_executor.set_event_recorder(self.record_event)
+
+    def get_runtime_stats(self) -> dict[str, Any]:
+        return {
+            "active_sessions": len(self._busy_sessions),
+            "last_round_latency_ms": self._last_react_round_ms,
+            "last_turn_latency_ms": self._last_react_turn_ms,
+        }
 
     def set_run_recorder(self, recorder: Any | None) -> None:
         self._run_recorder = recorder
@@ -602,16 +645,29 @@ class UnifiedConversationHub:
         meta: dict[str, Any] = {}
         temp = settings.ollama.temperature if provider == "ollama" else 0.35
 
+        stream_kwargs: dict[str, Any] = {
+            "provider": provider,
+            "model": model,
+            "reasoning_effort": reasoning_effort,
+            "tools": tools or None,
+            "tool_choice": "auto",
+            "temperature": temp,
+            "cancel_event": cancel_event,
+        }
+        if tools:
+            try:
+                sig = inspect.signature(self._llm_provider.stream_chat)
+                if "parallel_tool_calls" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    stream_kwargs["parallel_tool_calls"] = False
+            except (TypeError, ValueError):
+                pass
+
         async for delta in self._llm_provider.stream_chat(
             messages,
             settings,
-            provider=provider,
-            model=model,
-            reasoning_effort=reasoning_effort,
-            tools=tools or None,
-            tool_choice="auto",
-            temperature=temp,
-            cancel_event=cancel_event,
+            **stream_kwargs,
         ):
             if cancel_event.is_set():
                 raise TurnCancelledError("Turn cancelled during LLM stream")
@@ -822,6 +878,9 @@ class UnifiedConversationHub:
                 round_idx = 0
                 persisted_turn = False
                 interrupted_reason: str | None = None
+                turn_run_id: str | None = (
+                    self._run_recorder.current_run_id if self._run_recorder is not None else None
+                )
                 try:
                     while round_idx < MAX_REACT_ROUNDS:
                         if cev.is_set() or self._robot_worker.estop_latched:
@@ -879,13 +938,17 @@ class UnifiedConversationHub:
                             for uk in ("input_tokens", "output_tokens", "reasoning_tokens"):
                                 total_usage[uk] += int(round_usage.get(uk) or 0)
 
-                        if cur["text"]:
-                            reply_segments.append(cur["text"])
+                        if pmeta.get("latency_ms") is not None:
+                            self._last_react_round_ms = float(pmeta["latency_ms"])
+
                         round_reasoning = str(cur.get("reasoning") or "").strip()
 
                         pass_tcs = list(cur["tool_calls"])
                         silent_tcs = [tc for tc in pass_tcs if self._tool_executor.is_silent(str(tc.get("name") or ""))]
                         non_silent_tcs = [tc for tc in pass_tcs if not self._tool_executor.is_silent(str(tc.get("name") or ""))]
+
+                        if cur["text"] and not _is_raw_tool_json_echo(cur["text"], non_silent_tcs):
+                            reply_segments.append(cur["text"])
 
                         for stc in silent_tcs:
                             s_ctx = ToolExecutionContext(
@@ -1179,6 +1242,7 @@ class UnifiedConversationHub:
                                 harness_steps=_hs,
                                 tool_events=_te,
                                 llm_meta=_lm,
+                                run_id=locals().get("turn_run_id"),
                             )
                     if self._debug_tracer is not None:
                         with contextlib.suppress(Exception):

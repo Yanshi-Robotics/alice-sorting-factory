@@ -35,7 +35,7 @@ from app.providers.vision.camera_hub import CameraHub
 from app.providers.vision.vlm_inspector import VlmInventoryService
 from app.robotics.supervisor import VlaSupervisorManager
 
-__version__ = "1.4.1"
+__version__ = "2.0.0"
 DEFAULT_FRONTEND_DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 mimetypes.add_type("model/gltf-binary", ".vrm")

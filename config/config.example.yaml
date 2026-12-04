@@ -39,7 +39,7 @@ vlm:
   # TOP+WRIST 双摄视觉理解模型（完全独立于语音/对话模型，可自由混搭）
   # 可选值: openai | gemini | deepseek | ollama
   provider: "openai"
-  # 常用 VLM: gpt-6.2-astra | gpt-6.2-sol | gpt-5.4 | gemini-3.8-flash | deepseek-v4-pro | qwen3-vl:8b
+  # 常用 VLM: gpt-5.4-mini | gpt-5.4 | gpt-6.2-astra | gemini-3.8-flash | deepseek-flash | qwen3-vl:4b | qwen3-vl:2b
   model: "gpt-6.2-astra"
   reasoning_effort: "low"           # none | low | medium | high（OpenAI 推理 VLM 适用）
   max_image_dim: 768                # 384–1280（高分辨率减少三仓边界计数抖动）

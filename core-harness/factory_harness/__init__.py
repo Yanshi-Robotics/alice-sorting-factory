@@ -1,5 +1,5 @@
 """Public API for alice-sorting-factory System-2 core-harness."""
-__version__ = "1.4.1"
+__version__ = "2.0.0"
 
 from .contracts import (
     AUTO_SORT_PRIORITY,

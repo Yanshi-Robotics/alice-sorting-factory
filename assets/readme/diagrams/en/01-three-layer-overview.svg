@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="438" viewBox="0 0 1120 438" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory v1.4.1 — Three-Layer Embodied Architecture Overview</title>
+  <title id="svg-title">Alice Sorting Factory v2.0.0 — Three-Layer Embodied Architecture Overview</title>
   <desc id="svg-desc">Three-layer embodied architecture pairing 3D Factory Mode / Naive Mode and decoupled Voice+VLM System 2 with 3-model native LeRobot 0.6.1 passthrough and a 3-waypoint safety spine.</desc>
   <style>
   text {
@@ -80,10 +80,13 @@
     <marker id="arrCycle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
     </marker>
+    <marker id="arrRt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
   </defs>
 
   <rect x="1" y="1" width="1118" height="436" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.1 · DIAGRAM 01 / THREE-LAYER OVERVIEW</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v2.0.0 · DIAGRAM 01 / THREE-LAYER OVERVIEW</text>
   <text x="28" y="54" class="canvas-hdr-title">Three-Layer Embodied Architecture (System 2 / System 1 / System 0)</text>
   <text x="28" y="73" class="canvas-hdr-sub">3 Physical Minimal Invariants: Single-Owner SOFollower Handle (0 ms torque drop) · SIGUSR1 Hold-Position E-Stop · Exclusive /dev/shm V4L2 Relay</text>
   <line x1="24" y1="86" x2="1096" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>

@@ -563,6 +563,8 @@ class VlaSupervisorManager:
         self._vlm_service: Any | None = None
         self._conversation_hub: Any | None = None
         self._run_recorder: Any | None = None
+        self._telemetry_ts: deque[float] = deque(maxlen=60)
+        self._last_vla_avg_hz: float = 0.0
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
     def is_hardware_connected(self) -> bool:
@@ -714,6 +716,30 @@ class VlaSupervisorManager:
 
     def set_run_recorder(self, recorder: Any | None) -> None:
         self._run_recorder = recorder
+
+    def get_runtime_rates(self) -> dict[str, Any]:
+        now = time.monotonic()
+        recent = [ts for ts in self._telemetry_ts if (now - ts) <= 2.5]
+        tel_hz = 0.0
+        if len(recent) >= 2:
+            span = recent[-1] - recent[0]
+            if span > 0.05:
+                tel_hz = round((len(recent) - 1) / span, 2)
+        settings = self._settings_store.get()
+        cfg_fps = float(settings.robot.fps or 30)
+        n_steps = max(1, int(settings.robot.n_action_steps or 30))
+        return {
+            "telemetry_hz": tel_hz,
+            "vla_configured_hz": cfg_fps,
+            "vla_chunk_replan_hz": round(cfg_fps / n_steps, 2),
+            "vla_last_avg_hz": self._last_vla_avg_hz,
+            "retract_hz": cfg_fps,
+            "estop_signal_ms": 1.0,
+            "preempt_budget_ms": 35.0,
+            "camera_shm_hz": 15.0,
+            "camera_ws_hz": float(settings.cameras.mjpeg_fps or 12),
+            "recorder_video_hz": float(settings.recording.video_fps or 10),
+        }
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         return self.event_bus.subscribe()
@@ -1503,12 +1529,24 @@ class VlaSupervisorManager:
                             "in_rest_envelope": bool(msg.get("in_rest_envelope", in_r)),
                             "max_rest_delta_deg": float(msg.get("max_rest_delta_deg", d_deg)),
                         }
+                        if self._run_recorder is not None:
+                            self._run_recorder.record_robot_telemetry(
+                                worker_state=self.worker_state,
+                                joints_deg=dict(msg["joints_deg"]),
+                                max_rest_delta_deg=float(msg.get("max_rest_delta_deg", d_deg)),
+                                in_rest=bool(msg.get("in_rest_envelope", in_r)),
+                            )
                 elif mtype == "telemetry":
+                    now_mono = time.monotonic()
+                    self._telemetry_ts.append(now_mono)
                     layer = str(msg.get("layer") or "system1_vla")
                     mode = str(msg.get("mode") or ("go_rest" if layer == "system0_retract" else "vla_run"))
                     retract_phase = msg.get("retract_phase")
                     j_deg = msg.get("joints_deg") if isinstance(msg.get("joints_deg"), dict) else self.arm_pose["joints_deg"]
                     in_r, d_deg = compute_arm_rest_envelope(j_deg)
+                    ctrl_hz = float(msg.get("hz", 0.0))
+                    if layer == "system1_vla" and ctrl_hz > 0:
+                        self._last_vla_avg_hz = round(ctrl_hz, 2)
                     self.arm_pose = {
                         **self.arm_pose,
                         "mode": "estop_hold" if msg.get("estop_held") else mode,
@@ -1523,9 +1561,16 @@ class VlaSupervisorManager:
                         "max_duration_s": float(msg.get("max_duration_s", self.arm_pose.get("max_duration_s", 20.0))),
                         "stop_on_rest": bool(msg.get("stop_on_rest", self.arm_pose.get("stop_on_rest", True))),
                         "progress": float(msg.get("progress", 0.0)),
-                        "control_hz": float(msg.get("hz", 0.0)),
+                        "control_hz": ctrl_hz,
                         "estop_held": bool(msg.get("estop_held", False)),
                     }
+                    if self._run_recorder is not None:
+                        self._run_recorder.record_robot_telemetry(
+                            worker_state=self.worker_state,
+                            joints_deg=dict(j_deg),
+                            max_rest_delta_deg=float(msg.get("max_rest_delta_deg", d_deg)),
+                            in_rest=bool(msg.get("in_rest_envelope", in_r)),
+                        )
                     await self.broadcast({"type": "arm_pose", "arm_pose": dict(self.arm_pose)})
                 elif mtype == "retract_started":
                     req_id = str(msg.get("request_id") or "")

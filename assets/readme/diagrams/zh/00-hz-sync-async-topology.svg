@@ -1,0 +1,242 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="504" viewBox="0 0 1120 504" role="img" aria-labelledby="svg-title svg-desc">
+  <title id="svg-title">Alice Sorting Factory v2.0.0 — System 2/1/0 实时频率、调用流程与同步/异步结构总图</title>
+  <desc id="svg-desc">Real-time frequency (Hz), call-flow, and synchronous vs asynchronous vs hard-RT boundaries across Thin Voice Front-End, Embodied System 2 ReAct, System 1 30Hz VLA, and System 0 ISO 10218 Spine.</desc>
+  <style>
+  text {
+    font-family: "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  }
+  .mono {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+  .canvas-bg { fill: #f4f7fb; stroke: #d8e1ec; stroke-width: 1.5; }
+  .canvas-hdr-eyebrow { font-size: 11px; font-weight: 800; letter-spacing: 0.06em; fill: #0369a1; }
+  .canvas-hdr-title { font-size: 18px; font-weight: 800; fill: #0f172a; }
+  .canvas-hdr-sub { font-size: 11.5px; font-weight: 500; fill: #475569; }
+  .flow-lane { stroke-width: 1.8; }
+  .lane-external { fill: #f8fafc; stroke: #b9c8db; stroke-width: 1.4; stroke-dasharray: 6 4; }
+  .lane-core-s2 { fill: #f5f3ff; stroke: #c4b5fd; stroke-width: 2; }
+  .lane-core-s1 { fill: #f0fdf4; stroke: #86efac; stroke-width: 2; }
+  .lane-core-s0 { fill: #fef3c7; stroke: #f59e0b; stroke-width: 2; }
+  .lane-pill-bg-ext { fill: #ffffff; stroke: #b9c8db; stroke-width: 1.2; }
+  .lane-pill-bg-s2 { fill: #7c3aed; stroke: #7c3aed; stroke-width: 1.2; }
+  .lane-pill-bg-s1 { fill: #15803d; stroke: #15803d; stroke-width: 1.2; }
+  .lane-pill-bg-s0 { fill: #b45309; stroke: #b45309; stroke-width: 1.2; }
+  .lane-pill-text { font-size: 11px; font-weight: 800; fill: #334155; }
+  .lane-pill-text-inv { font-size: 11px; font-weight: 800; fill: #ffffff; }
+  .edge-main { fill: none; stroke: #64748b; stroke-width: 2; }
+  .edge-s0 { fill: none; stroke: #d97706; stroke-width: 2.2; }
+  .edge-prompt { fill: none; stroke: #7c3aed; stroke-width: 2; }
+  .edge-cycle { fill: none; stroke: #0284c7; stroke-width: 2; stroke-dasharray: 6 4; }
+  .pill-bg-main { fill: #ffffff; stroke: #b9c8db; stroke-width: 1.1; }
+  .pill-bg-s0 { fill: #fef3c7; stroke: #f59e0b; stroke-width: 1.1; }
+  .pill-bg-prompt { fill: #f5f3ff; stroke: #c4b5fd; stroke-width: 1.1; }
+  .pill-bg-cycle { fill: #e0f2fe; stroke: #7dd3fc; stroke-width: 1.1; }
+  .pill-txt-main { font-size: 10px; font-weight: 700; fill: #334155; }
+  .pill-txt-s0 { font-size: 10px; font-weight: 700; fill: #92400e; }
+  .pill-txt-prompt { font-size: 10px; font-weight: 700; fill: #4c1d95; }
+  .pill-txt-cycle { font-size: 10px; font-weight: 700; fill: #0369a1; }
+  .card-box { fill: #ffffff; stroke: #b9c8db; stroke-width: 1.5; }
+  .card-entry { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.6; }
+  .card-s2 { fill: #ffffff; stroke: #a78bfa; stroke-width: 1.7; }
+  .card-prompt { fill: #f5f3ff; stroke: #7c3aed; stroke-width: 2.2; }
+  .card-llm { fill: #ffffff; stroke: #8b5cf6; stroke-width: 1.8; }
+  .card-tool { fill: #ffffff; stroke: #38bdf8; stroke-width: 1.7; }
+  .card-s1 { fill: #ffffff; stroke: #22c55e; stroke-width: 1.8; }
+  .card-s0 { fill: #ffffff; stroke: #f59e0b; stroke-width: 1.9; }
+  .card-infra { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.4; }
+  .card-exit-ok { fill: #dcfce7; stroke: #22c55e; stroke-width: 1.8; }
+  .card-exit-warn { fill: #fef3c7; stroke: #f59e0b; stroke-width: 1.8; }
+  .card-exit-err { fill: #fee2e2; stroke: #ef4444; stroke-width: 2; }
+  .badge-entry { fill: #e2e8f0; }
+  .badge-s2 { fill: #ede9fe; }
+  .badge-prompt { fill: #7c3aed; }
+  .badge-llm { fill: #ede9fe; }
+  .badge-tool { fill: #e0f2fe; }
+  .badge-s1 { fill: #dcfce7; }
+  .badge-s0 { fill: #fef3c7; }
+  .badge-infra { fill: #e2e8f0; }
+  .badge-exit-ok { fill: #15803d; }
+  .badge-exit-warn { fill: #b45309; }
+  .badge-exit-err { fill: #dc2626; }
+  .badge-txt { font-size: 10px; font-weight: 800; fill: #1e293b; }
+  .badge-txt-inv { font-size: 10px; font-weight: 800; fill: #ffffff; }
+  .card-title { font-size: 13px; font-weight: 800; fill: #0f172a; }
+  .card-title-hero { font-size: 14.5px; font-weight: 800; fill: #3b0764; }
+  .card-sub { font-size: 10.2px; fill: #475569; }
+  .cta-bg { fill: #7c3aed; }
+  .cta-txt { font-size: 10.2px; font-weight: 700; fill: #ffffff; }
+</style>
+  
+  <defs>
+    <marker id="arrMain" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrS0" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="arrPrompt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrCycle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrRt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="1118" height="502" rx="18" class="canvas-bg"/>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v2.0.0 · 图 ⓪ 频率 (Hz) · 调用流程 · 同步/异步总图</text>
+  <text x="28" y="54" class="canvas-hdr-title">System 2 / 1 / 0 实时频率（Hz）· 调用流程 · 同步/异步边界结构总图</text>
+  <text x="28" y="73" class="canvas-hdr-sub">5 Hz CPU 哨兵（0 显存）· 0.5–1.0 Hz 自适应 VLM（本地 Ollama / 云端兜底）· 30 Hz 零限幅 VLA · &lt;1ms 急停 / &lt;35ms 抢占</text>
+  <line x1="24" y1="86" x2="1096" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
+  
+  <g transform="translate(0, 96)">
+    <!-- Legend bar -->
+    <g transform="translate(28, 0)">
+      <line x1="0" y1="8" x2="26" y2="8" stroke="#d97706" stroke-width="2.4"/>
+      <text x="34" y="12" class="card-sub" style="font-weight:700;fill:#92400e;">实线：同步阻塞调用</text>
+      <line x1="210" y1="8" x2="236" y2="8" stroke="#0284c7" stroke-width="2.2" stroke-dasharray="5 3.5"/>
+      <text x="244" y="12" class="card-sub" style="font-weight:700;fill:#0369a1;">虚线：异步事件 / 非阻塞派发</text>
+      <line x1="470" y1="6" x2="496" y2="6" stroke="#dc2626" stroke-width="1.8"/>
+      <line x1="470" y1="10" x2="496" y2="10" stroke="#dc2626" stroke-width="1.8"/>
+      <text x="504" y="12" class="card-sub" style="font-weight:700;fill:#b91c1c;">红双线：硬实时无锁信号 (&lt;1ms / &lt;35ms)</text>
+    </g>
+
+    <!-- 4 Horizontal Swimlanes -->
+    <rect x="20" y="24" width="1080" height="72" rx="12" class="lane-external"/>
+    <text x="34" y="54" class="card-title">薄前厅/路由</text>
+    <text x="34" y="73" class="card-sub">16/24 kHz · 0 Hz Vis</text>
+
+    <rect x="20" y="106" width="1080" height="114" rx="12" class="lane-core-s2"/>
+    <text x="34" y="148" class="card-title" style="fill:#5b21b6;">System 2</text>
+    <text x="34" y="167" class="card-sub" style="font-weight:700;fill:#6d28d9;">真具身 ReAct</text>
+    <text x="34" y="184" class="card-sub">0.5-1 Hz + 5 Hz</text>
+
+    <rect x="20" y="230" width="1080" height="72" rx="12" class="lane-core-s1"/>
+    <text x="34" y="260" class="card-title" style="fill:#15803d;">System 1</text>
+    <text x="34" y="279" class="card-sub">30 Hz VLA / 1 Hz</text>
+
+    <rect x="20" y="312" width="1080" height="72" rx="12" class="lane-core-s0"/>
+    <text x="34" y="342" class="card-title" style="fill:#b45309;">System 0</text>
+    <text x="34" y="361" class="card-sub">&lt;1ms / &lt;35ms</text>
+
+    <!-- Left Hard-RT Bypass Rail -->
+    <path d="M 212 60 L 172 60 L 172 348 L 208 348" fill="none" stroke="#dc2626" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M 212 60 L 172 60 L 172 348 L 208 348" fill="none" stroke="#f4f7fb" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M 212 60 L 172 60 L 172 348 L 208 348" fill="none" stroke="none" marker-end="url(#arrRt)"/>
+    <rect x="148" y="204" width="48" height="20" rx="5" fill="#fef2f2" stroke="#dc2626" stroke-width="1.2"/>
+    <text x="172" y="218" text-anchor="middle" class="mono" style="font-size:11px;font-weight:800;fill:#dc2626;">&lt;1ms</text>
+
+    <!-- Lane 0 Boxes -->
+    <g>
+  <rect x="212" y="32" width="260" height="56" rx="11" class="card-entry"/>
+  <rect x="223" y="41" width="112" height="19" rx="9.5" class="badge-entry"/>
+  <text x="279.0" y="54" text-anchor="middle" class="mono badge-txt">VOICE · INC-1130</text>
+  <text x="224" y="71" class="card-title">语音薄前厅 (INC-1130)</text>
+  <text x="224" y="88.0" class="mono card-sub">16/24 kHz 音频 · 0 Hz 视觉 · 禁物理工具</text>
+  </g>
+    <g>
+  <rect x="522" y="32" width="270" height="56" rx="11" class="card-entry"/>
+  <rect x="533" y="41" width="104" height="19" rx="9.5" class="badge-entry"/>
+  <text x="585.0" y="54" text-anchor="middle" class="mono badge-txt">HYBRID ROUTER</text>
+  <text x="534" y="71" class="card-title">本地/云端混合路由 + VRAM 仲裁</text>
+  <text x="534" y="88.0" class="mono card-sub">Ollama 4B/2B ⇄ gpt-5.4-mini / deepseek-flash</text>
+  </g>
+    <g>
+  <rect x="842" y="32" width="242" height="56" rx="11" class="card-infra"/>
+  <rect x="853" y="41" width="86" height="19" rx="9.5" class="badge-infra"/>
+  <text x="896.0" y="54" text-anchor="middle" class="mono badge-txt">UI &amp; LEDGER</text>
+  <text x="854" y="71" class="card-title">双模 UI &amp; Session 飞参录档</text>
+  <text x="854" y="88.0" class="mono card-sub">WS 12Hz · 视频/关节 10Hz · 分模型 Hz</text>
+  </g>
+
+    <!-- Lane 1 Boxes (System 2) -->
+    <g>
+  <rect x="212" y="116" width="260" height="94" rx="11" class="card-s2"/>
+  <rect x="223" y="125" width="104" height="19" rx="9.5" class="badge-s2"/>
+  <text x="275.0" y="138" text-anchor="middle" class="mono badge-txt">2A/2B · WORLD</text>
+  <text x="224" y="162" class="card-title">2A/2B · 连续世界状态引擎</text>
+  <text x="224" y="181.0" class="mono card-sub">2A 哨兵：5 Hz CPU (&lt;12ms, 0 显存)</text>
+  <text x="224" y="199.0" class="mono card-sub">2B VLM：0.5–1.0 Hz 自适应 (静止 0Hz)</text>
+  <text x="224" y="217.0" class="mono card-sub">绿垫差分 · 手闯入&lt;200ms · 分区 FK · vN</text>
+  </g>
+    <g>
+  <rect x="522" y="116" width="270" height="94" rx="11" class="card-prompt"/>
+  <rect x="533" y="125" width="88" height="19" rx="9.5" class="badge-prompt"/>
+  <text x="577.0" y="138" text-anchor="middle" class="mono badge-txt-inv">2C · REACT</text>
+  <text x="534" y="162" class="card-title">2C · 1-Hop 真具身 ReAct (&lt;=12 轮)</text>
+  <text x="534" y="181.0" class="mono card-sub">1-Hop 原生附帧 · 本地&lt;1s / 云端~2.8s</text>
+  <text x="534" y="199.0" class="mono card-sub">真多轮自主规划与异常复盘（绝非胶水）</text>
+  <text x="534" y="217.0" class="mono card-sub">版本护栏防陈旧 · 强制 parallel=False</text>
+  </g>
+    <g>
+  <rect x="842" y="116" width="242" height="94" rx="11" class="card-tool"/>
+  <rect x="853" y="125" width="88" height="19" rx="9.5" class="badge-tool"/>
+  <text x="897.0" y="138" text-anchor="middle" class="mono badge-txt">SUPERVISOR</text>
+  <text x="854" y="162" class="card-title">SkillSupervisor (10 Hz 异步)</text>
+  <text x="854" y="181.0" class="mono card-sub">撞击卡阻 → 原地锁死求助人工</text>
+  <text x="854" y="199.0" class="mono card-sub">非撞击 → &lt;35ms 停 + 三信号判持物</text>
+  <text x="854" y="217.0" class="mono card-sub">绿垫松爪 / 错仓带回绿垫再放物</text>
+  </g>
+
+    <!-- Lane 2 Boxes (System 1) -->
+    <g>
+  <rect x="212" y="238" width="260" height="56" rx="11" class="card-s1"/>
+  <rect x="223" y="247" width="84" height="19" rx="9.5" class="badge-s1"/>
+  <text x="265.0" y="260" text-anchor="middle" class="mono badge-txt">SHM · 15 Hz</text>
+  <text x="224" y="277" class="card-title">CameraHub / /dev/shm 零拷贝</text>
+  <text x="224" y="294.0" class="mono card-sub">15 Hz 零拷贝 TOP+WRIST（MAIN 隔离）</text>
+  </g>
+    <g>
+  <rect x="522" y="238" width="270" height="56" rx="11" class="card-s1"/>
+  <rect x="533" y="247" width="82" height="19" rx="9.5" class="badge-s1"/>
+  <text x="574.0" y="260" text-anchor="middle" class="mono badge-txt">S1 · 30 Hz</text>
+  <text x="534" y="277" class="card-title">System 1 · VLA 小脑 (30Hz/1Hz)</text>
+  <text x="534" y="294.0" class="mono card-sub">SmolVLA / π₀.₅ / GR00T · 原生零限幅</text>
+  </g>
+    <g>
+  <rect x="842" y="238" width="242" height="56" rx="11" class="card-s1"/>
+  <rect x="853" y="247" width="84" height="19" rx="9.5" class="badge-s1"/>
+  <text x="895.0" y="260" text-anchor="middle" class="mono badge-txt">IPC · 10 Hz</text>
+  <text x="854" y="277" class="card-title">Worker IPC + 预持位锁存</text>
+  <text x="854" y="294.0" class="mono card-sub">10 Hz 关节/负载 · &lt;35ms 抢占</text>
+  </g>
+
+    <!-- Lane 3 Boxes (System 0) -->
+    <g>
+  <rect x="212" y="320" width="412" height="56" rx="11" class="card-s0"/>
+  <rect x="223" y="329" width="138" height="19" rx="9.5" class="badge-s0"/>
+  <text x="292.0" y="342" text-anchor="middle" class="mono badge-txt">SYSTEM 0 · ISO 10218</text>
+  <text x="224" y="359" class="card-title">硬实时安全脊髓 &amp; 分区防复夹放物</text>
+  <text x="224" y="376.0" class="mono card-sub">急停/撞击永不松爪 · 绿垫/回垫 62° 放物防复夹 → 3 路点回 Rest</text>
+  </g>
+    <g>
+  <rect x="668" y="320" width="416" height="56" rx="11" class="card-s0"/>
+  <rect x="679" y="329" width="104" height="19" rx="9.5" class="badge-s0"/>
+  <text x="731.0" y="342" text-anchor="middle" class="mono badge-txt">HARDWARE / 3D</text>
+  <text x="680" y="359" class="card-title">SO-101 单线程串口 Actor / 3D 数字孪生</text>
+  <text x="680" y="376.0" class="mono card-sub">30 Hz 原生舵机透传 · 3D Factory &amp; Naive 双模同步</text>
+  </g>
+
+    <!-- Async / Sync / Hard-RT Edges -->
+    <path d="M 472 60 L 519 60" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 657 88 L 657 113" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 342 238 L 342 213" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 472 266 L 519 266" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 472 163 L 519 163" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 792 148 L 839 148" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 842 178 L 795 178" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 963 116 L 963 91" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 936 210 L 936 235" fill="none" stroke="#dc2626" stroke-width="4.2"/>
+    <path d="M 936 210 L 936 235" fill="none" stroke="#f4f7fb" stroke-width="1.5"/>
+    <path d="M 936 210 L 936 235" fill="none" stroke="none" marker-end="url(#arrRt)"/>
+    <path d="M 984 238 L 984 213" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 842 266 L 795 266" class="edge-cycle" marker-end="url(#arrCycle)"/>
+    <path d="M 700 294 L 700 317" class="edge-s0" marker-end="url(#arrS0)"/>
+    <path d="M 624 348 L 664 348" fill="none" stroke="#dc2626" stroke-width="4.2"/>
+    <path d="M 624 348 L 664 348" fill="none" stroke="#f4f7fb" stroke-width="1.5"/>
+    <path d="M 624 348 L 664 348" fill="none" stroke="none" marker-end="url(#arrRt)"/>
+  </g>
+
+</svg>

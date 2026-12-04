@@ -45,7 +45,7 @@
       "short_name_zh": "夏威夷果仁酥",
       "short_name_en": "Macadamia Crisp",
       "color_hex": "#9c6644",
-      "vlm_visual_cue": "guoren (夏威夷果仁酥 / Bin-01): unopened BROWN macadamia snack pouch resting on the green sorting mat (destined for the LEFT white sorting bin)",
+      "vlm_visual_cue": "guoren (夏威夷果仁酥 / Bin-01): shorter solid warm-BROWN/caramel matte rectangular snack pouch printed '夏威夷果仁酥' (NO clear speckled seed window, NO cream-white end bands, NO black round seal; destined for the LEFT white sorting bin)",
       "aliases": [
         "夏威夷果仁酥", "夏威夷果仁", "夏威夷果", "果仁酥", "果仁",
         "棕色包", "褐色包", "1号仓", "一号仓", "左仓", "左盒",
@@ -61,7 +61,7 @@
       "short_name_zh": "南瓜仁酥",
       "short_name_en": "Pumpkin Seed Crisp",
       "color_hex": "#4d9b6a",
-      "vlm_visual_cue": "nangua (南瓜仁酥 / Bin-02): unopened GREEN-AND-WHITE pumpkin seed crisp pouch resting on the green sorting mat (destined for the MIDDLE white sorting bin)",
+      "vlm_visual_cue": "nangua (南瓜仁酥 / Bin-02): longer rectangular clear-window pouch with orange-brown serrated crimp ends, cream-white end bands ('来伊份 LYFEN'), dark round '原香' seal, and visible speckled olive-green/tan pumpkin seed crisp bar printed '南瓜仁酥' inside (destined for the MIDDLE white sorting bin)",
       "aliases": [
         "南瓜仁酥", "南瓜仁", "南瓜酥", "南瓜籽酥",
         "绿白包", "绿色包", "2号仓", "二号仓", "中仓", "中盒",
@@ -77,7 +77,7 @@
       "short_name_zh": "小麻花",
       "short_name_en": "Yellow Twist Snack",
       "color_hex": "#e0a938",
-      "vlm_visual_cue": "mahua (小麻花 / Bin-03): unopened YELLOW twisted snack pouch resting on the green sorting mat (destined for the RIGHT white sorting bin)",
+      "vlm_visual_cue": "mahua (小麻花 / Bin-03): wider clear pouch with bright YELLOW serrated crimp ends containing golden twisted dough sticks printed '小麻花' (destined for the RIGHT white sorting bin)",
       "aliases": [
         "小麻花", "麻花", "黄色包", "黄包",
         "3号仓", "三号仓", "右仓", "右盒",
@@ -108,5 +108,26 @@
     "release_gripper_open_deg": 38.0,
     "release_gripper_closed_threshold_deg": 25.0,
     "release_hold_ticks": 8
+  },
+  "workspace_zones": {
+    "rest_max_r_mm": 170.0,
+    "mat_r_mm": [185.0, 315.0],
+    "mat_pan_deg": [-28.0, 28.0],
+    "mat_safe_drop_z_mm": 35.0,
+    "bin_min_r_mm": 340.0,
+    "bin_pan_bands_deg": {
+      "left": [4.0, 22.0],
+      "middle": [-11.0, 3.99],
+      "right": [-30.0, -11.01]
+    },
+    "bin_wall_clearance_z_mm": 180.0
+  },
+  "mat_safe_drop_pose_deg": {
+    "shoulder_pan.pos": 0.0,
+    "shoulder_lift.pos": -16.0,
+    "elbow_flex.pos": 36.0,
+    "wrist_flex.pos": 64.0,
+    "wrist_roll.pos": 14.3,
+    "gripper.pos": 62.0
   }
 }

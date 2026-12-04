@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1002" viewBox="0 0 1160 1002" role="img" aria-labelledby="svg-title svg-desc">
-  <title id="svg-title">Alice Sorting Factory v1.4.1 — 闭环 ReAct 状态机与 4 大单职责工具调用图</title>
+  <title id="svg-title">Alice Sorting Factory v2.0.0 — 闭环 ReAct 状态机与 4 大单职责工具调用图</title>
   <desc id="svg-desc">Standalone ReAct Tool-Calling state machine with busy preemption, non-blocking ToolExecutor, 4 atomic single-purpose tools, staleness/timeout guards, and 5 clean exit states.</desc>
   <style>
   text {
@@ -80,10 +80,13 @@
     <marker id="arrCycle" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7"/>
     </marker>
+    <marker id="arrRt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
   </defs>
 
   <rect x="1" y="1" width="1158" height="1000" rx="18" class="canvas-bg"/>
-  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v1.4.1 · 图 ② 独立 ReAct 状态机与 4 工具专图</text>
+  <text x="28" y="30" class="mono canvas-hdr-eyebrow">ALICE SORTING FACTORY v2.0.0 · 图 ② 独立 ReAct 状态机与 4 工具专图</text>
   <text x="28" y="54" class="canvas-hdr-title">闭环 ReAct 具身状态机 &amp; 4 大单职责注册工具调用全景图</text>
   <text x="28" y="73" class="canvas-hdr-sub">单职责原子工具 · 抓后库存标 stale 重扫 · 超时未归位防盲重抓 · 全向 &lt;35 ms 零掉臂热切换</text>
   <line x1="24" y1="86" x2="1136" y2="86" stroke="#d8e1ec" stroke-width="1.2"/>
@@ -120,7 +123,7 @@
     <path d="M 190 675 L 26 675 L 26 267 L 188 267" class="edge-cycle" marker-end="url(#arrCycle)"/>
 
     <g><rect x="66" y="24" width="454" height="24" rx="12" class="lane-pill-bg-ext"/><text x="78" y="40" class="mono lane-pill-text">ENTRY GATES · S0 双通道分流（自然语言入环 · 直控/急停旁路）</text></g>
-    <g><rect x="66" y="174" width="516" height="24" rx="12" class="lane-pill-bg-s2"/><text x="78" y="190" class="mono lane-pill-text-inv">REACT CORE LOOP · 极简标准 Tool-Calling（上限 8 轮 · 零隐藏拦截）</text></g>
+    <g><rect x="66" y="174" width="516" height="24" rx="12" class="lane-pill-bg-s2"/><text x="78" y="190" class="mono lane-pill-text-inv">REACT CORE LOOP · 极简标准 Tool-Calling（上限 12 轮 · 零隐藏拦截）</text></g>
     <g><rect x="66" y="754" width="476" height="24" rx="12" class="lane-pill-bg-ext"/><text x="78" y="770" class="mono lane-pill-text">EXIT STATES · 清晰终态收敛与 &lt;35ms 热抢占 / 急停出口</text></g>
 
     <g><rect x="614.0" y="140.0" width="296.0" height="20" rx="10" class="pill-bg-prompt"/><text x="762.0" y="153.6" text-anchor="middle" class="mono pill-txt-prompt">自然语言进入循环（无 Key 直接诚实提示用直控）</text></g>
@@ -239,7 +242,7 @@
   <rect x="482" y="800" width="195" height="76" rx="11" class="card-entry"/>
   <rect x="493" y="809" width="112" height="19" rx="9.5" class="badge-entry"/>
   <text x="549.0" y="822" text-anchor="middle" class="mono badge-txt">CAP · 超时 / 满轮</text>
-  <text x="494" y="839" class="card-title">满 20s 或满 8 轮</text>
+  <text x="494" y="839" class="card-title">满 20s 或满 12 轮</text>
   <text x="494" y="856.0" class="mono card-sub">原生持位返回真实关节角</text>
   <text x="494" y="871.5" class="mono card-sub">不强行半空截停或注入</text>
   </g>

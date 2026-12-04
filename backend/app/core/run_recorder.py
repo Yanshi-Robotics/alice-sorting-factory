@@ -199,6 +199,7 @@ class RunRecorder:
         self._event_bus = event_bus
         self._lock = threading.RLock()
         self._active: _ActiveRun | None = None
+        self._recent_run_dirs: dict[str, tuple[Path, float]] = {}
         self._bg_threads: list[threading.Thread] = []
         self._runs_root.mkdir(parents=True, exist_ok=True)
 
@@ -329,6 +330,7 @@ class RunRecorder:
                 video_fps=int(rec_cfg.video_fps),
             )
             self._active = run
+            self._recent_run_dirs[run.run_id] = (run.run_dir, run.t0_monotonic)
             self._append_timeline_unlocked(
                 run,
                 category="run",
@@ -573,9 +575,47 @@ class RunRecorder:
         harness_steps: list[dict[str, Any]],
         tool_events: list[dict[str, Any]],
         llm_meta: dict[str, Any],
+        run_id: str | None = None,
     ) -> None:
         with self._lock:
-            run = self.ensure_active_run()
+            pinned_only = False
+            if self._active is not None and (run_id is None or self._active.run_id == run_id):
+                run = self._active
+                self._recent_run_dirs[run.run_id] = (run.run_dir, run.t0_monotonic)
+            elif run_id and run_id in self._recent_run_dirs:
+                p_dir, p_t0 = self._recent_run_dirs[run_id]
+                if p_dir.is_dir():
+                    pinned_only = True
+                    t_rel = int(max(0.0, (time.monotonic() - p_t0) * 1000.0))
+                    record = {
+                        "run_id": run_id,
+                        "timestamp_iso": _utc_now_iso(),
+                        "t_rel_ms": t_rel,
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "task_id": task_id,
+                        "source": source,
+                        "prompt_fingerprint": prompt_fingerprint,
+                        "user_text": user_text,
+                        "reply_text": reply_text,
+                        "reasoning": reasoning,
+                        "action": action,
+                        "react_rounds": react_rounds,
+                        "harness_steps": harness_steps,
+                        "tool_events": tool_events,
+                        "llm_meta": llm_meta,
+                    }
+                    self._append_jsonl(p_dir / "react" / "turns.jsonl", record)
+                    return
+                run = self.ensure_active_run()
+            else:
+                run = self.ensure_active_run()
+                self._recent_run_dirs[run.run_id] = (run.run_dir, run.t0_monotonic)
+            if len(self._recent_run_dirs) > 12:
+                oldest = next(iter(self._recent_run_dirs))
+                if self._active is None or oldest != self._active.run_id:
+                    self._recent_run_dirs.pop(oldest, None)
+            _ = pinned_only
             run.counters["react_turns"] += 1
             t_rel = self._rel_ms(run)
             record = {
