@@ -103,10 +103,12 @@ class FactoryHarnessRuntime:
         station_profile: Any | None = None,
         station_bridge: Any | None = None,
         run_recorder: Any | None = None,
+        world_state: Any | None = None,
     ) -> None:
         self.station_profile = station_profile
         self.station_bridge = station_bridge
         self.run_recorder = run_recorder
+        self.world_state = world_state
         self.compiler = PromptCompiler(profile=station_profile)
 
     def set_station_bridge(self, bridge: Any | None) -> None:
@@ -114,6 +116,9 @@ class FactoryHarnessRuntime:
 
     def set_run_recorder(self, recorder: Any | None) -> None:
         self.run_recorder = recorder
+
+    def set_world_state(self, world_state: Any | None) -> None:
+        self.world_state = world_state
 
     def build_snapshot(self, settings_store: SettingsStore, supervisor: Any | None) -> WorldSnapshot:
         settings = settings_store.get()
@@ -135,6 +140,7 @@ class FactoryHarnessRuntime:
             1 for i in getattr(supervisor, "queue", ()) if getattr(i, "status", "") in ("queued", "scanning", "sorting", "verifying")
         )
         pose_info = supervisor.get_arm_pose_status() if hasattr(supervisor, "get_arm_pose_status") else {}
+        ws_snap = self.world_state.snapshot_dict() if self.world_state is not None else {}
         return WorldSnapshot(
             inventory=supervisor.inventory,
             active_queue_count=active_q,
@@ -148,9 +154,17 @@ class FactoryHarnessRuntime:
             joints_deg=dict(pose_info.get("joints_deg") or {}),
             vla_capabilities=supervisor.vla_capabilities,
             last_motion_outcome=getattr(supervisor, "last_motion_outcome", "none"),
+            inventory_age_s=ws_snap.get("inventory_age_s"),
             active_agent_task=active_task_label,
             active_run_id=active_run_id,
             orchestrator_vlm_label=f"{vlm_prov}:{vlm_model}",
+            world_version=int(ws_snap.get("world_version") or 0),
+            occlusion_state=str(ws_snap.get("occlusion_state") or "clear"),
+            workspace_zone=str(ws_snap.get("workspace_zone") or "ZONE_REST"),
+            human_intrusion=bool(ws_snap.get("human_intrusion", False)),
+            collision_locked=bool(ws_snap.get("collision_locked", False)),
+            collision_reason=str(ws_snap.get("collision_reason") or ""),
+            recent_events=tuple(ws_snap.get("recent_events") or ()),
         )
 
     def compile_prompt(

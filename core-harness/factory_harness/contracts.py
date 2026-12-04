@@ -221,6 +221,13 @@ class WorldSnapshot:
     active_agent_task: str | None = None
     active_run_id: str | None = None
     orchestrator_vlm_label: str = ""
+    world_version: int = 0
+    occlusion_state: str = "clear"
+    workspace_zone: str = "ZONE_REST"
+    human_intrusion: bool = False
+    collision_locked: bool = False
+    collision_reason: str = ""
+    recent_events: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)

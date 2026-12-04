@@ -563,6 +563,7 @@ class VlaSupervisorManager:
         self._vlm_service: Any | None = None
         self._conversation_hub: Any | None = None
         self._run_recorder: Any | None = None
+        self._world_state: Any | None = None
         self._telemetry_ts: deque[float] = deque(maxlen=60)
         self._last_vla_avg_hz: float = 0.0
         self._bg_tasks: set[asyncio.Task[Any]] = set()
@@ -716,6 +717,9 @@ class VlaSupervisorManager:
 
     def set_run_recorder(self, recorder: Any | None) -> None:
         self._run_recorder = recorder
+
+    def set_world_state(self, world_state: Any | None) -> None:
+        self._world_state = world_state
 
     def get_runtime_rates(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -1536,6 +1540,12 @@ class VlaSupervisorManager:
                                 max_rest_delta_deg=float(msg.get("max_rest_delta_deg", d_deg)),
                                 in_rest=bool(msg.get("in_rest_envelope", in_r)),
                             )
+                        if self._world_state is not None:
+                            self._world_state.update_kinematics(
+                                msg["joints_deg"],
+                                in_rest=bool(msg.get("in_rest_envelope", in_r)),
+                                worker_state=self.worker_state,
+                            )
                 elif mtype == "telemetry":
                     now_mono = time.monotonic()
                     self._telemetry_ts.append(now_mono)
@@ -1570,6 +1580,15 @@ class VlaSupervisorManager:
                             joints_deg=dict(j_deg),
                             max_rest_delta_deg=float(msg.get("max_rest_delta_deg", d_deg)),
                             in_rest=bool(msg.get("in_rest_envelope", in_r)),
+                        )
+                    if self._world_state is not None:
+                        self._world_state.update_kinematics(
+                            j_deg,
+                            in_rest=bool(msg.get("in_rest_envelope", in_r)),
+                            worker_state=self.worker_state,
+                            commanded_deg=msg.get("commanded_deg") if isinstance(msg.get("commanded_deg"), dict) else None,
+                            joint_loads_pct=msg.get("joint_loads_pct") if isinstance(msg.get("joint_loads_pct"), dict) else None,
+                            joint_currents_ma=msg.get("joint_currents_ma") if isinstance(msg.get("joint_currents_ma"), dict) else None,
                         )
                     await self.broadcast({"type": "arm_pose", "arm_pose": dict(self.arm_pose)})
                 elif mtype == "retract_started":

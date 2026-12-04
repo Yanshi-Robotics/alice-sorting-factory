@@ -1177,6 +1177,8 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
     rec = getattr(request.app.state, "run_recorder", None)
     vlm_svc = getattr(request.app.state, "vlm_service", None)
     conv_hub = getattr(request.app.state, "conversation_hub", None)
+    ws_engine = getattr(request.app.state, "world_state", None)
+    ws_snap = ws_engine.snapshot_dict() if ws_engine is not None else {}
     sup_rates = mgr.get_runtime_rates() if hasattr(mgr, "get_runtime_rates") else {}
     vlm_stats = vlm_svc.get_runtime_stats() if vlm_svc is not None and hasattr(vlm_svc, "get_runtime_stats") else {}
     hub_stats = conv_hub.get_runtime_stats() if conv_hub is not None and hasattr(conv_hub, "get_runtime_stats") else {}
@@ -1188,7 +1190,7 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
         },
         "system2_sentinel": {
             "configured_hz": 5.0,
-            "measured_hz": 0.0,
+            "measured_hz": float((ws_snap.get("sentinel") or {}).get("sentinel_hz") or 0.0),
             "joint_telemetry_hz": sup_rates.get("telemetry_hz", 0.0),
             "mode": "async_cpu_0vram",
         },

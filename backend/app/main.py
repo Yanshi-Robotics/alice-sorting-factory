@@ -26,12 +26,14 @@ from app.core.harness_runtime import FactoryHarnessRuntime, ProactiveHostEngine
 from app.core.run_recorder import RunRecorder
 from app.core.station_agent_bridge import StationAgentBridge
 from app.core.tool_executor import ToolExecutor
+from app.core.world_state import WorldStateEngine
 from app.domains.factory.domain import register_factory_tools
 from app.infra.settings import DEFAULT_MODELS_DIR, DEFAULT_SETTINGS_PATH, SettingsStore, resolve_repo_path
 from app.providers.llm.openai_compat import OpenAICompatLLMProvider
 from app.providers.speech.local_sherpa import LocalSpeechEngine
 from app.providers.speech.openai_realtime import DEFAULT_REALTIME_MAX_SESSION_S, default_upstream_connector
 from app.providers.vision.camera_hub import CameraHub
+from app.providers.vision.visual_sentinel import VisualAndKinematicSentinel
 from app.providers.vision.vlm_inspector import VlmInventoryService
 from app.robotics.supervisor import VlaSupervisorManager
 
@@ -107,8 +109,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        sentinel: VisualAndKinematicSentinel | None = getattr(_app.state, "visual_sentinel", None)
+        if sentinel is not None:
+            await sentinel.start()
         yield
         shutdown_event.set()
+        if sentinel is not None:
+            await sentinel.stop()
         bridge: StationAgentBridge | None = getattr(_app.state, "station_bridge", None)
         if bridge is not None:
             await bridge.aclose()
@@ -156,9 +163,14 @@ def create_app(
         runs_root=resolved_runs_dir,
         event_bus=event_bus,
     )
+    world_state = WorldStateEngine(
+        event_bus=event_bus,
+        run_recorder=run_recorder,
+    )
     harness = FactoryHarnessRuntime(
         station_profile=station_profile,
         run_recorder=run_recorder,
+        world_state=world_state,
     )
 
     vlm_service = VlmInventoryService(
@@ -179,6 +191,13 @@ def create_app(
         client_disconnect_grace_s=client_disconnect_grace_s,
     )
     robot_worker.set_run_recorder(run_recorder)
+    robot_worker.set_world_state(world_state)
+    visual_sentinel = VisualAndKinematicSentinel(
+        camera_hub=camera_hub,
+        world_state=world_state,
+        is_hardware_connected=robot_worker.is_hardware_connected,
+        is_arm_in_rest=lambda: bool(robot_worker.get_arm_pose_status().get("in_rest_envelope", True)),
+    )
     camera_hub.set_v4l2_access_guard(lambda _role: robot_worker.is_hardware_connected())
     robot_worker.set_vlm_service(vlm_service)
     speech_engine = LocalSpeechEngine(models_dir=resolved_models_dir)
@@ -234,6 +253,8 @@ def create_app(
     app.state.station_profile = station_profile
     app.state.models_dir = resolved_models_dir
     app.state.harness = harness
+    app.state.world_state = world_state
+    app.state.visual_sentinel = visual_sentinel
     app.state.event_bus = event_bus
     app.state.debug_tracer = debug_tracer
     app.state.run_recorder = run_recorder

@@ -315,7 +315,7 @@ class RunRecorder:
             ms_str = f"{now.microsecond // 1000:03d}"
             run_id = f"run-{now.strftime('%Y%m%d-%H%M%S')}-{ms_str}-{uuid.uuid4().hex[:6]}"
             run_dir = self._runs_root / day_str / run_id
-            for sub in ("react", "vlm/frames", "robot", "voice", "video"):
+            for sub in ("react", "vlm/frames", "robot", "voice", "video", "world"):
                 (run_dir / sub).mkdir(parents=True, exist_ok=True)
 
             want_video = bool(rec_cfg.video_enabled) if start_video is None else bool(start_video)
@@ -788,6 +788,33 @@ class RunRecorder:
                 "joints_deg": {k: round(float(v), 2) for k, v in joints_deg.items()},
             }
             self._append_jsonl(run.run_dir / "robot" / "joints_telemetry.jsonl", rec)
+
+    def record_world_event(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            run = self._active
+            if run is None:
+                return
+            wdir = run.run_dir / "world"
+            wdir.mkdir(parents=True, exist_ok=True)
+            rec = {
+                "run_id": run.run_id,
+                "t_rel_ms": self._rel_ms(run),
+                **event,
+            }
+            self._append_jsonl(wdir / "events.jsonl", rec)
+            if event.get("severity") in ("warning", "critical") or event.get("event_type") in (
+                "HUMAN_INTRUSION_DETECTED",
+                "COLLISION_OR_JAM_DETECTED",
+                "MAT_CHANGED_SETTLED",
+                "VLM_VERIFIED_DELTA",
+            ):
+                self._append_timeline_unlocked(
+                    run,
+                    category="world",
+                    event_type=str(event.get("event_type") or "world_event"),
+                    summary=str(event.get("detail") or "")[:160],
+                    payload=event,
+                )
 
     def record_voice_event(
         self,
