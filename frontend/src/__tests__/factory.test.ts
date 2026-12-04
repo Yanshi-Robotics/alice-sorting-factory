@@ -24,6 +24,7 @@ import {
   getPolicyGateBadge,
   sliceTrajectoryForHorizon,
 } from '../console/PolicyCompareView'
+import { generateSessionId } from '../console/sessionStore'
 import { SKU_META, type AppRuntimeSettings, type StationSnapshot } from '../types/factory'
 
 function makeConnectedSnapshot(): StationSnapshot {
@@ -284,53 +285,72 @@ describe('V2 3-Model Debug Direct Comparison tab & pure chart helpers', () => {
   })
 
   it('derives honest V2 gate badges, slices 15/40 horizons, and computes non-degenerate joint bounds', () => {
-    expect(
-      getPolicyGateBadge(
-        {
-          offline_v2_metrics: {
-            h15_arm5_mae_deg: 4.067,
-            t0_overall_mae_deg: 2.592,
-            pan_spread_deg: 17.002,
-            do_nothing_gate_passed: true,
-            language_gate_passed: true,
-            all_gates_passed: true,
-          },
+    const passBadge = getPolicyGateBadge(
+      {
+        offline_v2_metrics: {
+          h15_arm5_mae_deg: 4.067,
+          t0_overall_mae_deg: 2.592,
+          pan_spread_deg: 17.002,
+          do_nothing_gate_passed: true,
+          language_gate_passed: true,
+          all_gates_passed: true,
         },
-        true,
-      ),
-    ).toEqual({ tone: 'pass', text: 'ALL GATES PASS' })
+      },
+      true,
+    )
+    expect(passBadge.tone).toBe('pass')
+    expect(passBadge.text).toBe('Offline: ALL PASS')
+    expect(passBadge.title).toContain('192-frame')
 
-    expect(
-      getPolicyGateBadge(
-        {
-          offline_v2_metrics: {
-            h15_arm5_mae_deg: 3.705,
-            t0_overall_mae_deg: 2.309,
-            pan_spread_deg: 2.156,
-            do_nothing_gate_passed: true,
-            language_gate_passed: false,
-            all_gates_passed: false,
-          },
+    const langFailBadge = getPolicyGateBadge(
+      {
+        offline_v2_metrics: {
+          h15_arm5_mae_deg: 3.705,
+          t0_overall_mae_deg: 2.309,
+          pan_spread_deg: 2.156,
+          do_nothing_gate_passed: true,
+          language_gate_passed: false,
+          all_gates_passed: false,
         },
-        true,
-      ),
-    ).toEqual({ tone: 'warn', text: 'LANG FAIL (DN PASS)' })
+      },
+      true,
+    )
+    expect(langFailBadge.tone).toBe('warn')
+    expect(langFailBadge.text).toBe('Offline: Lang Fail')
+    expect(langFailBadge.title).toContain('non-blocking')
 
-    expect(
-      getPolicyGateBadge(
-        {
-          offline_v2_metrics: {
-            h15_arm5_mae_deg: 5.561,
-            t0_overall_mae_deg: 4.379,
-            pan_spread_deg: 11.926,
-            do_nothing_gate_passed: false,
-            language_gate_passed: true,
-            all_gates_passed: false,
-          },
+    const dnFailBadge = getPolicyGateBadge(
+      {
+        offline_v2_metrics: {
+          h15_arm5_mae_deg: 5.561,
+          t0_overall_mae_deg: 4.379,
+          pan_spread_deg: 11.926,
+          do_nothing_gate_passed: false,
+          language_gate_passed: true,
+          all_gates_passed: false,
         },
-        true,
-      ),
-    ).toEqual({ tone: 'warn', text: 'DN FAIL (LANG PASS)' })
+      },
+      true,
+    )
+    expect(dnFailBadge.tone).toBe('warn')
+    expect(dnFailBadge.text).toBe('Offline: DN Fail')
+    expect(dnFailBadge.title).toContain('non-blocking')
+
+    const zhLangFail = getPolicyGateBadge(
+      {
+        offline_v2_metrics: {
+          h15_arm5_mae_deg: 3.705,
+          t0_overall_mae_deg: 2.309,
+          pan_spread_deg: 2.156,
+          do_nothing_gate_passed: true,
+          language_gate_passed: false,
+          all_gates_passed: false,
+        },
+      },
+      false,
+    )
+    expect(zhLangFail.text).toBe('离线: 语言未过')
+    expect(zhLangFail.title).toContain('非启动报错')
 
     const traj40 = Array.from({ length: 40 }, (_, i) => [i, 0, 0, 0, 0, 1])
     const traj15 = traj40.slice(0, 15)
@@ -342,6 +362,11 @@ describe('V2 3-Model Debug Direct Comparison tab & pure chart helpers', () => {
     expect(b.max).toBeGreaterThan(10)
     expect(getPolicyColor('smolvla')).not.toBe(getPolicyColor('pi05'))
     expect(getPolicyColor('pi05')).not.toBe(getPolicyColor('groot'))
+
+    const s1 = generateSessionId(new Date('2026-12-04T21:40:12+08:00'))
+    const s2 = generateSessionId(new Date('2026-12-04T21:40:13+08:00'))
+    expect(s1).toMatch(/^sess-\d{8}-\d{6}-[0-9a-f]{4}$/)
+    expect(s1).not.toBe(s2)
   })
 })
 

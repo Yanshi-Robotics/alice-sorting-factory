@@ -58,6 +58,7 @@ import {
   type VoiceTier,
 } from '../types/factory'
 import { getPolicyShortName } from '../console/PolicyCompareView'
+import { getOrCreateActiveSessionId } from '../console/sessionStore'
 import { CyberGateEntryOverlay, type GateMicPermissionStatus } from '../ui/stage/CyberGateEntryOverlay'
 import { EstopFrozenModal } from '../ui/stage/EstopFrozenModal'
 import { FactoryQuickControlDrawer } from '../ui/stage/FactoryQuickControlDrawer'
@@ -71,7 +72,7 @@ import { CyberFactoryStage } from './CyberFactoryStage'
 import { FactoryAliceAvatar } from './FactoryAliceAvatar'
 import { isExteriorCameraMode } from './sceneConfig'
 
-const SESSION_ID = 'station-01'
+const SESSION_ID = getOrCreateActiveSessionId()
 
 const DEFAULT_INVENTORY: StationInventory = {
   guoren: 0,

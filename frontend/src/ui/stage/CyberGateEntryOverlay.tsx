@@ -517,6 +517,9 @@ export function CyberGateEntryOverlay({
             </button>
           </div>
         </div>
+        <div className="gate-check-hint" style={{ marginTop: '-2px', marginBottom: '6px' }}>
+          注：卡片标签反映离线 192 帧基准评测结果（非启动报错）；本地权重就绪即可切换与测试。
+        </div>
         <div className="gate-policy-grid">
           {policies.map((pol) => {
             const selected = settings.robot.policy_id === pol.id
@@ -533,7 +536,7 @@ export function CyberGateEntryOverlay({
               >
                 <div className="tier-card-top">
                   <span className="tier-name">{getPolicyShortName(pol)}</span>
-                  <span className={`tier-pill ${badge.tone === 'pass' ? 'ok' : 'warn'}`}>
+                  <span className={`tier-pill ${badge.tone === 'pass' ? 'ok' : 'warn'}`} title={badge.title}>
                     {switchingPolicyId === pol.id ? '切换中…' : badge.text}
                   </span>
                 </div>

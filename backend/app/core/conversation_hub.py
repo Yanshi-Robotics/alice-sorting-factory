@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import time
@@ -58,28 +59,156 @@ def _summarize_tool_result(tool_name: str, res: dict[str, Any]) -> str:
         if res.get("ok"):
             phases = " → ".join(res.get("phases_executed") or ["rest"])
             err = res.get("max_rest_error_deg")
-            return f"已回到 Rest（{phases}{f'，误差 {err}°' if err is not None else ''}）。"
+            gerr = res.get("gripper_rest_error_deg")
+            g_note = f"，夹爪偏差 {gerr}°" if isinstance(gerr, (int, float)) and gerr > 3.0 else ""
+            return f"已回到 Rest（{phases}{f'，臂误差 {err}°' if err is not None else ''}{g_note}）。"
         return str(res.get("message") or res.get("error") or res.get("reason") or "回 Rest 未完成。")
     if tool_name == "inspect_sorting_station":
         if res.get("ok"):
             inv = res.get("inventory") or {}
             unk = inv.get("unknown_objects") or []
-            return (
+            notes = str(inv.get("notes") or "").strip()
+            base = (
                 f"双摄扫描完成：绿垫 果仁 {inv.get('guoren', 0)} / 南瓜 {inv.get('nangua', 0)} / 麻花 {inv.get('mahua', 0)}；"
                 f"三仓 左 {inv.get('bin_left', 0)} / 中 {inv.get('bin_middle', 0)} / 右 {inv.get('bin_right', 0)}"
                 + (f"；异物：{'、'.join(unk)}" if unk else "")
             )
+            return f"{base}｜视觉分析：{notes}" if notes else base
         return f"视觉扫描失败：{res.get('error') or res.get('reason') or '请检查相机或 VLM 配置'}。"
     if tool_name == "execute_vla_pick_and_place":
         name_zh = str(res.get("name_zh") or res.get("sku_id") or "目标物料")
         bin_zh = str(res.get("bin_label_zh") or res.get("target_bin") or "对应仓")
         sr = str(res.get("stop_reason") or "")
         dur = res.get("duration_s")
-        dur_s = f" ({dur}s)" if dur is not None else ""
+        hz = res.get("avg_hz")
+        pol = str(res.get("policy_id") or "")
+        dur_s = f" ({dur}s{f' @ {hz}Hz' if hz else ''})" if dur is not None else ""
+        pol_s = f" [{pol}]" if pol else ""
         if res.get("ok"):
-            return f"已完成 {name_zh} → {bin_zh}{dur_s} [{sr}]。"
-        return str(res.get("reason") or res.get("error") or f"{name_zh} 结束 [{sr}]{dur_s}。")
+            return f"已完成 {name_zh} → {bin_zh}{dur_s} [{sr}]{pol_s}。"
+        if res.get("message"):
+            return str(res["message"])
+        return str(res.get("reason") or res.get("error") or f"{name_zh} 结束 [{sr}]{dur_s}{pol_s}。")
     return str(res.get("reason") or res.get("message") or res.get("error") or "指令已执行。")
+
+
+def _build_tool_step_enrichment(
+    tool_name: str,
+    parsed_args: dict[str, Any],
+    res: dict[str, Any],
+) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
+    """Build transparent human-readable detail, visual_analysis, and telemetry for a tool step."""
+    visual_analysis: dict[str, Any] | None = None
+    telemetry: dict[str, Any] | None = None
+
+    if tool_name == "inspect_sorting_station":
+        inv = res.get("inventory") if isinstance(res.get("inventory"), dict) else {}
+        meta = res.get("meta") if isinstance(res.get("meta"), dict) else {}
+        views = [str(v).upper() for v in (meta.get("camera_views") or ["top", "wrist"])]
+        excluded = [str(v).upper() for v in (meta.get("excluded_views") or ["main"])]
+        notes = str(inv.get("notes") or meta.get("reasoning_content") or "").strip()
+        conf = inv.get("confidence")
+        unk = list(inv.get("unknown_objects") or [])
+        frame_urls = meta.get("frame_urls") if isinstance(meta.get("frame_urls"), dict) else {}
+        visual_analysis = {
+            "inspection_id": meta.get("inspection_id") or inv.get("scan_id"),
+            "run_id": meta.get("run_id"),
+            "model": meta.get("model"),
+            "provider": meta.get("provider"),
+            "camera_views": views,
+            "excluded_views": excluded,
+            "frame_urls": frame_urls,
+            "on_mat": {
+                "guoren": inv.get("guoren", 0),
+                "nangua": inv.get("nangua", 0),
+                "mahua": inv.get("mahua", 0),
+            },
+            "bins": {
+                "left": inv.get("bin_left", 0),
+                "middle": inv.get("bin_middle", 0),
+                "right": inv.get("bin_right", 0),
+            },
+            "unknown_objects": unk,
+            "confidence": conf,
+            "notes": notes,
+            "arm_in_rest_envelope": res.get("arm_in_rest_envelope"),
+            "max_rest_delta_deg": res.get("max_rest_delta_deg"),
+            "occlusion_warning": res.get("occlusion_warning"),
+        }
+        if res.get("ok"):
+            conf_str = f" · 置信度 {round(float(conf) * 100)}%" if isinstance(conf, (int, float)) else ""
+            parts = [
+                f"查看画面：{'+'.join(views)}（不含 {'/'.join(excluded)}）{conf_str}",
+                f"绿垫统计：果仁 {inv.get('guoren', 0)} / 南瓜 {inv.get('nangua', 0)} / 麻花 {inv.get('mahua', 0)}；三仓：左 {inv.get('bin_left', 0)} / 中 {inv.get('bin_middle', 0)} / 右 {inv.get('bin_right', 0)}",
+            ]
+            if unk:
+                parts.append(f"异物：{'、'.join(str(x) for x in unk)}")
+            if notes:
+                parts.append(f"画面分析：{notes}")
+            if res.get("occlusion_warning"):
+                parts.append(f"姿态提醒：{res['occlusion_warning']}")
+            detail = "\n".join(parts)
+        else:
+            detail = f"视觉扫描失败：{res.get('error') or res.get('message') or res.get('reason') or '未知错误'}"
+        return detail, visual_analysis, None
+
+    if tool_name == "execute_vla_pick_and_place":
+        rw = res.get("rest_watcher") if isinstance(res.get("rest_watcher"), dict) else None
+        telemetry = {
+            "pick_id": res.get("pick_id"),
+            "policy_id": res.get("policy_id"),
+            "policy_family": res.get("policy_family"),
+            "sku_id": res.get("sku_id") or parsed_args.get("sku_id"),
+            "target_bin": res.get("target_bin"),
+            "canonical_instruction": res.get("canonical_instruction"),
+            "duration_s": res.get("duration_s"),
+            "max_duration_s": res.get("max_duration_s"),
+            "avg_hz": res.get("avg_hz"),
+            "stop_reason": res.get("stop_reason") or res.get("reason"),
+            "stop_on_rest": res.get("stop_on_rest"),
+            "in_rest_envelope": res.get("in_rest_envelope"),
+            "max_rest_delta_deg": res.get("max_rest_delta_deg"),
+            "rest_watcher": rw,
+            "required_action": res.get("required_action"),
+        }
+        if str(res.get("reason") or "").startswith("precondition_"):
+            detail = f"前置门禁拦截 [{res.get('reason')}]：{res.get('message') or ''}"
+        else:
+            lines = [
+                f"执行目标：{res.get('name_zh') or res.get('sku_id')} → {res.get('bin_label_zh') or res.get('target_bin')} | 策略：{res.get('policy_id') or 'active'}",
+                f"下发指令：{res.get('canonical_instruction') or '—'}",
+                f"结果：{'成功' if res.get('ok') else '未完成/中止'} [{res.get('stop_reason') or res.get('reason')}] · 耗时 {res.get('duration_s')}s / 上限 {res.get('max_duration_s')}s · {res.get('avg_hz')} Hz · 结束Rest={'在位' if res.get('in_rest_envelope') else '偏离'} (Δ={res.get('max_rest_delta_deg')}°)",
+            ]
+            if rw:
+                lines.append(
+                    f"Rest 自动停机诊断：最大离位 {rw.get('max_excursion_deg')}° · 曾回Rest={rw.get('entered_rest_after_excursion')} (最近 {rw.get('min_rest_delta_after_excursion_deg')}°) · 稳态驻留 {rw.get('peak_rest_hold_s')}s / {rw.get('stable_hold_target_s')}s · 触发={rw.get('triggered')}"
+                )
+            lines.append("动作后已自动将库存置为待复检（stale），下一轮抓取前必须重新双摄扫描。")
+            detail = "\n".join(lines)
+        return detail, None, telemetry
+
+    if tool_name == "return_arm_to_rest":
+        telemetry = {
+            "ok": res.get("ok"),
+            "reason": res.get("reason"),
+            "phases_executed": res.get("phases_executed"),
+            "elapsed_s": res.get("elapsed_s"),
+            "max_rest_error_deg": res.get("max_rest_error_deg"),
+            "gripper_rest_error_deg": res.get("gripper_rest_error_deg"),
+            "in_rest_envelope": res.get("in_rest_envelope"),
+            "max_rest_delta_deg": res.get("max_rest_delta_deg"),
+        }
+        phases = " → ".join(res.get("phases_executed") or [])
+        detail = (
+            f"回 Rest {'成功' if res.get('ok') else '异常'} [{res.get('reason')}]"
+            + (f" · 阶段：{phases}" if phases else "")
+            + (f" · 耗时 {res.get('elapsed_s')}s" if res.get("elapsed_s") is not None else "")
+            + (f" · 5轴误差 {res.get('max_rest_error_deg')}°" if res.get("max_rest_error_deg") is not None else "")
+            + (f" · 夹爪偏差 {res.get('gripper_rest_error_deg')}°" if res.get("gripper_rest_error_deg") is not None else "")
+        )
+        return detail, None, telemetry
+
+    return _summarize_tool_result(tool_name, res), None, None
 
 
 @dataclass
@@ -333,6 +462,42 @@ class UnifiedConversationHub:
             "llm_meta": meta,
         }
 
+    @staticmethod
+    def _classify_llm_failure(reason: str) -> str:
+        low = reason.lower()
+        if any(
+            tok in low
+            for tok in (
+                "api key",
+                "未配置",
+                "filenotfounderror",
+                "http 401",
+                "http 403",
+                "invalid_api_key",
+                "unauthorized",
+                "authentication",
+            )
+        ):
+            return "auth_or_key"
+        if any(
+            tok in low
+            for tok in (
+                "connecttimeout",
+                "readtimeout",
+                "writetimeout",
+                "pooltimeout",
+                "connecterror",
+                "timeoutexception",
+                "remoteprotocolerror",
+                "proxyerror",
+                "timed out",
+                "timeout",
+                "connection",
+            )
+        ):
+            return "network_timeout"
+        return "api_error"
+
     async def _reply_llm_unavailable(
         self,
         session_id: str,
@@ -342,16 +507,45 @@ class UnifiedConversationHub:
         turn_id: str,
         provider: str,
         reason: str,
+        latency_ms: float | None = None,
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
         on_expression: Callable[[dict[str, str]], Awaitable[None]] | None = None,
         on_harness_step: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
-        clean_reason = str(sanitize_for_debug_trace(reason))
-        reply = (
-            f"当前无法调用大模型（{clean_reason}）。请在右上角「🔑 密钥」或 config/config.yaml 完成配置；"
-            "如需直接操控真机，请直接使用下方直控按钮（直抓单品 / ↩ 回 Rest / ⏸ 暂停 / 🛑 急停）。"
-        )
-        step = {"step": 1, "stage": "llm_unavailable", "label": f"LLM 不可用 ({provider})", "status": "warning", "latency_ms": 0.5, "detail": clean_reason}
+        clean_reason = str(sanitize_for_debug_trace(reason)).strip()
+        measured_ms = round(max(0.5, float(latency_ms)), 1) if latency_ms is not None else 0.5
+        err_kind = self._classify_llm_failure(clean_reason)
+
+        if err_kind == "network_timeout":
+            elapsed_s = measured_ms / 1000.0
+            label = f"云端网络连接超时 ({provider})"
+            reply = (
+                f"云端大模型网络连接超时或中断（{clean_reason}，耗时 {elapsed_s:.1f} s）。"
+                "此次失败属于网络握手/连接超时，并非本地 API 密钥或配置错误，也未影响本地相机与机械臂状态；"
+                "请检查代理或网络后直接重发指令，或直接使用下方零 LLM 直控按钮（直抓单品 / ↩ 回 Rest / ⏸ 暂停 / 🛑 急停）。"
+            )
+        elif err_kind == "auth_or_key":
+            label = f"API 密钥未配置或鉴权失败 ({provider})"
+            reply = (
+                f"大模型 API 密钥未配置或鉴权失败（{clean_reason}）。请在右上角「🔑 密钥」或 .api.key/ 检查配置；"
+                "如需绕开大模型直接操控真机，请直接使用下方零 LLM 直控按钮（直抓单品 / ↩ 回 Rest / ⏸ 暂停 / 🛑 急停）。"
+            )
+        else:
+            elapsed_s = measured_ms / 1000.0
+            label = f"云端大模型接口异常 ({provider})"
+            reply = (
+                f"云端大模型接口返回异常（{clean_reason}，耗时 {elapsed_s:.1f} s），本地相机与机械臂状态未受影响；"
+                "可稍后重发指令，或直接使用下方零 LLM 直控按钮（直抓单品 / ↩ 回 Rest / ⏸ 暂停 / 🛑 急停）。"
+            )
+
+        step = {
+            "step": 1,
+            "stage": "llm_unavailable",
+            "label": label,
+            "status": "warning",
+            "latency_ms": measured_ms,
+            "detail": clean_reason,
+        }
         if on_harness_step is not None:
             await on_harness_step(step)
         if on_text_delta is not None:
@@ -361,12 +555,13 @@ class UnifiedConversationHub:
         meta = {
             "provider": "unavailable",
             "model": "none",
-            "latency_ms": 0.5,
-            "total_latency_ms": 0.5,
+            "latency_ms": measured_ms,
+            "total_latency_ms": measured_ms,
             "react_rounds": 0,
             "fallback_used": True,
             "fallback_from": provider,
             "fallback_reason": clean_reason,
+            "error_category": err_kind,
         }
         self.record_event(session_id, source=source, role="assistant", event_type="message", text=reply, turn_id=turn_id, payload={"action": "none", "llm_meta": meta})
         return {
@@ -557,16 +752,80 @@ class UnifiedConversationHub:
                     "fallback_used": False,
                 }
 
-                async def _step(stage: str, label: str, detail: str, *, status: str = "ok", latency_ms: float = 0.0) -> None:
-                    obj = {"step": len(harness_steps) + 1, "stage": stage, "label": label, "status": status, "latency_ms": round(latency_ms, 1), "detail": detail}
+                async def _step(
+                    stage: str,
+                    label: str,
+                    detail: str,
+                    *,
+                    status: str = "ok",
+                    latency_ms: float = 0.0,
+                    thought: str | None = None,
+                    visual_analysis: dict[str, Any] | None = None,
+                    tool_name: str | None = None,
+                    tool_args: dict[str, Any] | None = None,
+                    telemetry: dict[str, Any] | None = None,
+                ) -> None:
+                    obj: dict[str, Any] = {
+                        "step": len(harness_steps) + 1,
+                        "stage": stage,
+                        "label": label,
+                        "status": status,
+                        "latency_ms": round(latency_ms, 1),
+                        "detail": detail,
+                    }
+                    if thought:
+                        obj["thought"] = thought
+                    if visual_analysis:
+                        obj["visual_analysis"] = visual_analysis
+                    if tool_name:
+                        obj["tool_name"] = tool_name
+                    if tool_args:
+                        obj["tool_args"] = tool_args
+                    if telemetry:
+                        obj["telemetry"] = telemetry
                     harness_steps.append(obj)
                     if on_harness_step is not None:
                         await on_harness_step(obj)
 
+                # Step 1: Transparent initial hardware & epistemic state snapshot
+                init_pose = (
+                    self._robot_worker.get_arm_pose_status()
+                    if hasattr(self._robot_worker, "get_arm_pose_status")
+                    else {}
+                )
+                init_inv = getattr(self._robot_worker, "inventory", None)
+                init_ver = getattr(init_inv, "verification_state", "stale") if init_inv is not None else "stale"
+                init_stale_reason = getattr(init_inv, "stale_reason", "") if init_inv is not None else ""
+                active_pol_id = (
+                    getattr(getattr(self._robot_worker, "vla_capabilities", None), "policy_id", None)
+                    or getattr(settings.robot, "policy_id", "unknown")
+                )
+                await _step(
+                    "context_snapshot",
+                    "工位初始状态快照",
+                    (
+                        f"机械臂：{getattr(self._robot_worker, 'worker_state', 'unknown')} · "
+                        f"Rest={'在位' if init_pose.get('in_rest_envelope', True) else '偏离'} (Δ={init_pose.get('max_rest_delta_deg', 0)}°) · "
+                        f"VLA策略：{active_pol_id} · "
+                        f"库存状态：{init_ver}{f' ({init_stale_reason})' if init_stale_reason else ''}"
+                    ),
+                    telemetry={
+                        "worker_state": getattr(self._robot_worker, "worker_state", "unknown"),
+                        "policy_id": active_pol_id,
+                        "in_rest_envelope": init_pose.get("in_rest_envelope", True),
+                        "max_rest_delta_deg": init_pose.get("max_rest_delta_deg", 0),
+                        "inventory_verification_state": init_ver,
+                        "stale_reason": init_stale_reason,
+                    },
+                )
+
                 round_idx = 0
+                persisted_turn = False
+                interrupted_reason: str | None = None
                 try:
                     while round_idx < MAX_REACT_ROUNDS:
                         if cev.is_set() or self._robot_worker.estop_latched:
+                            interrupted_reason = "estop_latched" if self._robot_worker.estop_latched else "cancelled"
                             break
                         round_idx += 1
                         if round_idx >= 2:
@@ -599,11 +858,13 @@ class UnifiedConversationHub:
                                 on_reasoning_delta=on_reasoning_delta,
                             )
                         except TurnCancelledError:
+                            interrupted_reason = "estop_latched" if self._robot_worker.estop_latched else "cancelled"
                             break
                         except Exception as exc:
                             if round_idx == 1 and not tool_events:
                                 raise
                             llm_meta["followup_error"] = sanitize_for_debug_trace(str(exc))
+                            interrupted_reason = f"followup_error:{exc}"
                             break
 
                         pmeta = cur.get("meta") or {}
@@ -612,15 +873,15 @@ class UnifiedConversationHub:
                                 llm_meta[k_m] = pmeta[k_m]
                         if round_idx == 1 and pmeta.get("ttft_ms") is not None:
                             llm_meta["ttft_ms"] = pmeta["ttft_ms"]
-                        if pmeta.get("usage"):
+                        round_usage = pmeta.get("usage") if isinstance(pmeta.get("usage"), dict) else None
+                        if round_usage:
                             has_usage = True
                             for uk in ("input_tokens", "output_tokens", "reasoning_tokens"):
-                                total_usage[uk] += int(pmeta["usage"].get(uk) or 0)
+                                total_usage[uk] += int(round_usage.get(uk) or 0)
 
                         if cur["text"]:
                             reply_segments.append(cur["text"])
-                        if cur.get("reasoning"):
-                            reasoning_parts.append(cur["reasoning"])
+                        round_reasoning = str(cur.get("reasoning") or "").strip()
 
                         pass_tcs = list(cur["tool_calls"])
                         silent_tcs = [tc for tc in pass_tcs if self._tool_executor.is_silent(str(tc.get("name") or ""))]
@@ -641,11 +902,53 @@ class UnifiedConversationHub:
                                 emotion = str(sres.get("emotion") or emotion)
                                 gesture = str(sres.get("gesture") or gesture)
 
+                        # Build transparent decision rationale for this round (model CoT + explicit tool args/reasons)
+                        call_descs: list[str] = []
+                        call_reasons: list[str] = []
+                        for tc in non_silent_tcs:
+                            tname_i = str(tc.get("name") or "")
+                            raw_a = tc.get("arguments") or "{}"
+                            try:
+                                pa = json.loads(raw_a) if isinstance(raw_a, str) else (raw_a if isinstance(raw_a, dict) else {})
+                            except Exception:
+                                pa = {}
+                            arg_bits = []
+                            if pa.get("sku_id"):
+                                arg_bits.append(f"sku={pa['sku_id']}")
+                            if pa.get("max_duration_s") is not None:
+                                arg_bits.append(f"max={pa['max_duration_s']}s")
+                            rsn = str(pa.get("reason") or "").strip()
+                            arg_s = f"({', '.join(arg_bits)})" if arg_bits else ""
+                            call_descs.append(f"{tname_i}{arg_s}" + (f" — {rsn}" if rsn else ""))
+                            if rsn:
+                                call_reasons.append(f"{tname_i}: {rsn}")
+
+                        thought_blocks: list[str] = []
+                        if round_reasoning:
+                            thought_blocks.append(round_reasoning)
+                        if cur["text"] and non_silent_tcs:
+                            thought_blocks.append(f"阶段性说明：{cur['text'].strip()}")
+                        if call_reasons and not round_reasoning:
+                            thought_blocks.append("决策依据：" + "；".join(call_reasons))
+                        step_thought = "\n".join(thought_blocks).strip() or None
+                        if step_thought:
+                            reasoning_parts.append(f"[Round {round_idx} · {llm_meta.get('model') or configured_model}]\n{step_thought}")
+
+                        tok_note = ""
+                        if round_usage:
+                            tok_note = f" · in:{round_usage.get('input_tokens', 0)} cot:{round_usage.get('reasoning_tokens', 0)} out:{round_usage.get('output_tokens', 0)}"
+                        round_detail = (
+                            f"决策调用：{'；'.join(call_descs)}{tok_note}"
+                            if non_silent_tcs
+                            else f"汇总回复（{len(cur['text'])} 字）{tok_note}"
+                        )
                         await _step(
                             f"round_{round_idx}",
-                            f"Round {round_idx} · {llm_meta.get('model') or configured_model}",
-                            f"调用工具：{', '.join(str(t.get('name')) for t in non_silent_tcs)}" if non_silent_tcs else f"回复完成 ({len(cur['text'])} 字)",
+                            f"Round {round_idx} · {llm_meta.get('model') or configured_model} 决策",
+                            round_detail,
                             latency_ms=float(pmeta.get("latency_ms") or 0.0),
+                            thought=step_thought,
+                            telemetry={"usage": round_usage, "reasoning_effort": pmeta.get("reasoning_effort")} if round_usage else None,
                         )
 
                         if not non_silent_tcs:
@@ -665,6 +968,7 @@ class UnifiedConversationHub:
 
                         for tc in non_silent_tcs:
                             if cev.is_set() or self._robot_worker.estop_latched:
+                                interrupted_reason = "estop_latched" if self._robot_worker.estop_latched else "cancelled"
                                 break
                             tname = str(tc.get("name") or "")
                             tc_id = str(tc.get("id") or f"tc_{uuid.uuid4().hex[:6]}")
@@ -695,18 +999,42 @@ class UnifiedConversationHub:
                             tool_events.append(tc_ev)
 
                             summary = _summarize_tool_result(tname, res)
-                            await _step("tool_exec", f"Tool · {tname} (R{round_idx})", summary[:140], status="ok" if res.get("ok") is not False else "warning", latency_ms=tool_ms)
+                            rich_detail, visual_analysis, telemetry = _build_tool_step_enrichment(tname, parsed_args if isinstance(parsed_args, dict) else {}, res)
+                            if tname == "inspect_sorting_station" and visual_analysis and visual_analysis.get("notes"):
+                                reasoning_parts.append(
+                                    f"[Round {round_idx} · VLM 双摄视觉分析 ({'+'.join(visual_analysis.get('camera_views') or [])})]\n"
+                                    f"{visual_analysis['notes']}"
+                                )
+                            await _step(
+                                "tool_exec",
+                                f"Tool · {tname} (R{round_idx})",
+                                rich_detail,
+                                status="ok" if res.get("ok") is not False else "warning",
+                                latency_ms=tool_ms,
+                                visual_analysis=visual_analysis,
+                                tool_name=tname,
+                                tool_args=parsed_args if isinstance(parsed_args, dict) else {},
+                                telemetry=telemetry,
+                            )
                             if self._debug_tracer is not None:
                                 self._debug_tracer.record(
                                     kind="tool_exec",
                                     title=f"R{round_idx} · {tname}",
                                     direction=f"ToolExecutor → {tname}",
                                     status="ok" if res.get("ok") is not False else "warning",
-                                    summary=summary[:120],
+                                    summary=summary[:180],
                                     latency_ms=tool_ms,
+                                    reasoning=str((visual_analysis or {}).get("notes") or parsed_args.get("reason") or "") if isinstance(parsed_args, dict) else "",
                                     session_id=sid,
                                     turn_id=tid,
-                                    payload={"round": round_idx, "call_id": tc_id, "arguments": parsed_args, "result": res},
+                                    payload={
+                                        "round": round_idx,
+                                        "call_id": tc_id,
+                                        "arguments": parsed_args,
+                                        "result": res,
+                                        "visual_analysis": visual_analysis,
+                                        "telemetry": telemetry,
+                                    },
                                 )
                             if on_tool_event is not None:
                                 await on_tool_event(tc_ev)
@@ -716,9 +1044,20 @@ class UnifiedConversationHub:
                 except Exception as exc:
                     if not allow_offline_fallback:
                         raise
+                    elapsed_ms = round((time.monotonic() - t_turn0) * 1000.0, 1)
+                    persisted_turn = True
                     return await self._reply_llm_unavailable(
                         sid, clean_user, source=source, turn_id=tid, provider=provider, reason=f"{provider} 调用失败: {exc}",
+                        latency_ms=elapsed_ms,
                         on_text_delta=on_text_delta, on_expression=on_expression, on_harness_step=on_harness_step,
+                    )
+
+                if interrupted_reason:
+                    await _step(
+                        "turn_interrupted",
+                        "本轮执行中止",
+                        f"中止原因：{interrupted_reason}（已保留全部前置观测与工具记录）",
+                        status="warning",
                     )
 
                 reply_text = "\n".join(s for s in reply_segments if s.strip()).strip()
@@ -745,6 +1084,8 @@ class UnifiedConversationHub:
                 llm_meta["react_rounds"] = round_idx
                 llm_meta["latency_ms"] = round((time.monotonic() - t_turn0) * 1000.0, 1)
                 llm_meta["total_latency_ms"] = llm_meta["latency_ms"]
+                if interrupted_reason:
+                    llm_meta["interrupted_reason"] = interrupted_reason
 
                 self.record_event(sid, source=source, role="assistant", event_type="message", text=reply_text, turn_id=tid, payload={"action": action, "react_rounds": round_idx, "reasoning": full_reasoning, "llm_meta": llm_meta})
                 if self._run_recorder is not None:
@@ -768,8 +1109,8 @@ class UnifiedConversationHub:
                         kind="llm_turn",
                         title=f"Agent ({round_idx}R) · {llm_meta.get('model') or configured_model}" + (f" → {action}" if action != "none" else ""),
                         direction=f"Chat → {provider.upper()} ({round_idx}R)",
-                        status="warning" if llm_meta.get("followup_error") else "ok",
-                        summary=reply_text[:120],
+                        status="warning" if (llm_meta.get("followup_error") or interrupted_reason) else "ok",
+                        summary=reply_text[:180],
                         latency_ms=llm_meta["total_latency_ms"],
                         provider=str(llm_meta.get("provider") or provider),
                         model=str(llm_meta.get("model") or configured_model),
@@ -778,6 +1119,7 @@ class UnifiedConversationHub:
                         turn_id=tid,
                         payload={"user_text": clean_user, "reply": reply_text, "action": action, "react_rounds": round_idx, "harness_steps": harness_steps, "tool_events": tool_events, "llm_meta": llm_meta},
                     )
+                persisted_turn = True
                 if on_expression is not None:
                     await on_expression(build_expression_event(emotion, gesture))
 
@@ -799,6 +1141,61 @@ class UnifiedConversationHub:
                     "llm_meta": llm_meta,
                 }
             finally:
+                if not locals().get("persisted_turn", True) and (locals().get("harness_steps") or locals().get("tool_events")):
+                    # Guarantee partial ReAct turn persistence even if cancelled mid-stream by E-Stop or client disconnect
+                    _hs = list(locals().get("harness_steps") or [])
+                    _te = list(locals().get("tool_events") or [])
+                    _rp = list(locals().get("reasoning_parts") or [])
+                    _lm = dict(locals().get("llm_meta") or {})
+                    _t0 = locals().get("t_turn0")
+                    _elapsed = round((time.monotonic() - _t0) * 1000.0, 1) if isinstance(_t0, float) else 0.0
+                    _lm["react_rounds"] = int(locals().get("round_idx") or 0)
+                    _lm["latency_ms"] = _elapsed
+                    _lm["total_latency_ms"] = _elapsed
+                    _lm["interrupted_reason"] = "estop_or_stream_disconnect"
+                    _fr = "\n\n".join(p for p in _rp if p.strip()).strip()
+                    _act = str(locals().get("action") or "none")
+                    _hs.append({
+                        "step": len(_hs) + 1,
+                        "stage": "turn_interrupted",
+                        "label": "本轮中途中断（已自动留档）",
+                        "status": "warning",
+                        "latency_ms": 0.0,
+                        "detail": "对话在流式推理阶段被急停或连接断开打断，已自动保全全部前置步骤与观测。",
+                    })
+                    if self._run_recorder is not None:
+                        with contextlib.suppress(Exception):
+                            self._run_recorder.record_react_turn(
+                                session_id=sid,
+                                turn_id=tid,
+                                task_id=task_id,
+                                source=source,
+                                user_text=clean_user,
+                                reply_text="（本轮中途中断，已自动留档全部前置步骤）",
+                                reasoning=_fr,
+                                action=_act,
+                                react_rounds=_lm["react_rounds"],
+                                prompt_fingerprint=str(_lm.get("harness_fingerprint") or ""),
+                                harness_steps=_hs,
+                                tool_events=_te,
+                                llm_meta=_lm,
+                            )
+                    if self._debug_tracer is not None:
+                        with contextlib.suppress(Exception):
+                            self._debug_tracer.record(
+                                kind="llm_turn",
+                                title=f"Agent ({_lm['react_rounds']}R · 中断) · {_lm.get('model') or 'vlm'}" + (f" → {_act}" if _act != "none" else ""),
+                                direction=f"Chat → {str(_lm.get('provider') or 'vlm').upper()} (INTERRUPTED)",
+                                status="warning",
+                                summary="（本轮中途中断，已自动留档全部前置步骤）",
+                                latency_ms=_elapsed,
+                                provider=str(_lm.get("provider") or ""),
+                                model=str(_lm.get("model") or ""),
+                                reasoning=_fr,
+                                session_id=sid,
+                                turn_id=tid,
+                                payload={"user_text": clean_user, "reply": "（本轮中途中断，已自动留档全部前置步骤）", "action": _act, "react_rounds": _lm["react_rounds"], "harness_steps": _hs, "tool_events": _te, "llm_meta": _lm},
+                            )
                 self._busy_sessions.discard(sid)
                 if self._active_cancels.get(sid) is cev:
                     self._active_cancels.pop(sid, None)

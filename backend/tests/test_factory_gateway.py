@@ -3122,6 +3122,251 @@ def test_compare_16gb_vram_coexistence_guard_rejects_heavy_resident_worker(
         tc.post("/api/vla/disconnect", json={"reason": "cleanup"})
 
 
+def test_llm_failure_classification_real_latency_and_connect_timeout_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify exact network-timeout vs auth-key classification, real measured latency, and transient ConnectTimeout retry."""
+    import httpx
+    from app.core.conversation_hub import UnifiedConversationHub
+    from app.providers.llm.openai_compat import OpenAICompatLLMProvider
+
+    # 1. Exact failure classification
+    assert UnifiedConversationHub._classify_llm_failure("openai 调用失败: Cloud LLM request failed: ConnectTimeout: timed out") == "network_timeout"
+    assert UnifiedConversationHub._classify_llm_failure("openai API Key 未配置") == "auth_or_key"
+    assert UnifiedConversationHub._classify_llm_failure("openai returned HTTP 401: invalid_api_key") == "auth_or_key"
+    assert UnifiedConversationHub._classify_llm_failure("openai returned HTTP 503: overloaded") == "api_error"
+
+    # 2. _reply_llm_unavailable reports exact measured latency & non-misleading network timeout message
+    monkeypatch.setenv("ALICE_ENV_FILE", str(tmp_path / ".env.test"))
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    hub = app.state.conversation_hub
+    res = asyncio.run(
+        hub._reply_llm_unavailable(
+            "station-01",
+            "开始分拣",
+            source="text_chat",
+            turn_id="turn-net-1",
+            provider="openai",
+            reason="openai 调用失败: Cloud LLM request failed: ConnectTimeout: TCP/TLS handshake timed out",
+            latency_ms=15234.5,
+        )
+    )
+    assert res["ok"] is False
+    assert res["llm_meta"]["error_category"] == "network_timeout"
+    assert res["llm_meta"]["latency_ms"] == 15234.5
+    assert res["harness_steps"][0]["latency_ms"] == 15234.5
+    assert "云端网络连接超时" in res["harness_steps"][0]["label"]
+    assert "15.2 s" in res["reply"]
+    assert "请在右上角" not in res["reply"]
+
+    # 3. _stream_cloud retries once on transient ConnectTimeout and succeeds on attempt 2
+    monkeypatch.setattr(
+        "app.providers.llm.openai_compat.load_key_in_memory",
+        lambda _p: "unit-test-token-placeholder",
+    )
+    attempts = {"count": 0}
+
+    class _FlakyClient:
+        force_chat_completions = True
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, *_args, **_kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise httpx.ConnectTimeout("")
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "重试成功"}}]},
+            )
+
+    provider = OpenAICompatLLMProvider(client_factory=_FlakyClient)
+    settings = app.state.settings_store.get()
+    settings.proxy_mode = "direct"
+
+    async def _collect():
+        out = []
+        async for delta in provider._stream_cloud(
+            [{"role": "user", "content": "hi"}],
+            settings,
+            provider="openai",
+            model_override="gpt-5.4",
+        ):
+            out.append(delta)
+        return out
+
+    deltas = asyncio.run(_collect())
+    assert attempts["count"] == 2
+    assert any(d.kind == "text" and "重试成功" in d.text for d in deltas)
+
+
+def test_session_grouped_logs_api_and_transparent_thinking_enrichment(tmp_path: Path) -> None:
+    """Verify newest-first session grouping, full turn/VLM/thought detail API, and step enrichment helpers."""
+    from app.core.conversation_hub import _build_tool_step_enrichment
+
+    # 1. Step enrichment carries visual analysis (TOP+WRIST frame URLs + notes) and VLA rest_watcher telemetry
+    vis_detail, va, _ = _build_tool_step_enrichment(
+        "inspect_sorting_station",
+        {"reason": "盘点绿垫"},
+        {
+            "ok": True,
+            "arm_in_rest_envelope": True,
+            "max_rest_delta_deg": 2.1,
+            "inventory": {
+                "guoren": 1,
+                "nangua": 0,
+                "mahua": 0,
+                "bin_left": 2,
+                "bin_middle": 3,
+                "bin_right": 1,
+                "unknown_objects": [],
+                "confidence": 0.96,
+                "notes": "TOP俯视：绿垫中央有1包棕色夏威夷果仁酥；WRIST腕部确认棕色包装。",
+            },
+            "meta": {
+                "inspection_id": "insp-test1",
+                "run_id": "run-test",
+                "model": "gpt-6.2-astra",
+                "provider": "openai_vision",
+                "camera_views": ["top", "wrist"],
+                "excluded_views": ["main"],
+                "frame_urls": {"top": "/api/runs/run-test/files/vlm/frames/insp-test1-top.jpg"},
+            },
+        },
+    )
+    assert "TOP+WRIST" in vis_detail
+    assert "夏威夷果仁酥" in vis_detail
+    assert va is not None and va["frame_urls"]["top"].endswith("insp-test1-top.jpg")
+
+    vla_detail, _, tel = _build_tool_step_enrichment(
+        "execute_vla_pick_and_place",
+        {"sku_id": "guoren", "reason": "抓取已确认的果仁酥"},
+        {
+            "ok": True,
+            "pick_id": "pick-1",
+            "policy_id": "smolvla-sort-en3-96ep-v2",
+            "sku_id": "guoren",
+            "name_zh": "夏威夷果仁酥",
+            "target_bin": "left",
+            "bin_label_zh": "1 号左仓",
+            "canonical_instruction": "Put the brown macadamia snack into the left box.",
+            "duration_s": 7.4,
+            "max_duration_s": 20.0,
+            "avg_hz": 28.5,
+            "stop_reason": "early_stop_rest",
+            "stop_on_rest": True,
+            "in_rest_envelope": True,
+            "max_rest_delta_deg": 4.2,
+            "rest_watcher": {
+                "enabled": True,
+                "max_excursion_deg": 112.4,
+                "entered_rest_after_excursion": True,
+                "min_rest_delta_after_excursion_deg": 4.1,
+                "peak_rest_hold_s": 0.63,
+                "stable_hold_target_s": 0.6,
+                "triggered": True,
+            },
+        },
+    )
+    assert "early_stop_rest" in vla_detail
+    assert "Rest 自动停机诊断" in vla_detail
+    assert tel is not None and tel["rest_watcher"]["triggered"] is True
+
+    # 2. Session-grouped API returns newest session on top with detailed turns & steps
+    app = create_app(settings_path=tmp_path / "settings.local.json", serve_frontend=False)
+    tracer = app.state.debug_tracer
+    tracer.record(
+        kind="vlm_inspect",
+        title="VLM 识物 · gpt-6.2-astra",
+        direction="TOP+WRIST -> openai_vision",
+        status="ok",
+        summary="[TOP+WRIST] guoren:0 nangua:1 mahua:0",
+        latency_ms=4200.0,
+        provider="openai_vision",
+        model="gpt-6.2-astra",
+        reasoning="TOP俯视看到1包南瓜仁酥。",
+        session_id="sess-20261204-210000-aaaa",
+        turn_id="turn-old-1",
+        payload={
+            "inspection_id": "insp-old",
+            "camera_views": ["top", "wrist"],
+            "frame_urls": {"top": "/api/runs/r1/files/vlm/frames/insp-old-top.jpg"},
+            "inventory": {"guoren": 0, "nangua": 1, "mahua": 0, "notes": "TOP俯视看到1包南瓜仁酥。"},
+        },
+    )
+    tracer.record(
+        kind="llm_turn",
+        title="Agent (2R) · gpt-6.2-astra",
+        direction="Chat -> OPENAI (2R)",
+        status="ok",
+        summary="已分拣南瓜仁酥。",
+        latency_ms=8500.0,
+        provider="openai",
+        model="gpt-6.2-astra",
+        reasoning="先看双摄再抓南瓜。",
+        session_id="sess-20261204-210000-aaaa",
+        turn_id="turn-old-1",
+        payload={
+            "user_text": "帮我分拣南瓜",
+            "reply": "已分拣南瓜仁酥。",
+            "react_rounds": 2,
+            "harness_steps": [{"step": 1, "stage": "round_1", "label": "Round 1", "status": "ok", "latency_ms": 1200, "detail": "扫描", "thought": "先扫描绿垫"}],
+            "tool_events": [],
+            "llm_meta": {"model": "gpt-6.2-astra"},
+        },
+    )
+    tracer.record(
+        kind="llm_turn",
+        title="Agent (1R) · gpt-6.2-astra",
+        direction="Chat -> OPENAI (1R)",
+        status="ok",
+        summary="当前绿垫有 1 包果仁酥。",
+        latency_ms=3100.0,
+        provider="openai",
+        model="gpt-6.2-astra",
+        reasoning="检查绿垫看到棕色果仁酥。",
+        session_id="sess-20261204-213500-bbbb",
+        turn_id="turn-new-1",
+        payload={
+            "user_text": "现在绿垫上是什么？",
+            "reply": "当前绿垫有 1 包果仁酥。",
+            "react_rounds": 1,
+            "harness_steps": [{"step": 1, "stage": "round_1", "label": "Round 1", "status": "ok", "latency_ms": 3100, "detail": "汇总回复", "thought": "绿垫有1包果仁"}],
+            "tool_events": [],
+            "llm_meta": {"model": "gpt-6.2-astra"},
+        },
+    )
+
+    with TestClient(app) as client:
+        r_list = client.get("/api/harness/sessions?limit=20")
+        assert r_list.status_code == 200
+        sessions = r_list.json()["sessions"]
+        assert len(sessions) == 2
+        assert sessions[0]["session_key"] == "sess-20261204-213500-bbbb"
+        assert sessions[0]["title"] == "现在绿垫上是什么？"
+        assert sessions[1]["session_key"] == "sess-20261204-210000-aaaa"
+
+        r_det = client.get("/api/harness/sessions/sess-20261204-210000-aaaa")
+        assert r_det.status_code == 200
+        detail = r_det.json()["session"]
+        assert len(detail["turns"]) == 1
+        turn = detail["turns"][0]
+        assert turn["user_text"] == "帮我分拣南瓜"
+        assert turn["reply_text"] == "已分拣南瓜仁酥。"
+        assert turn["harness_steps"][0]["thought"] == "先扫描绿垫"
+        assert len(turn["vlm_inspections"]) == 1
+        assert turn["vlm_inspections"][0]["frame_urls"]["top"].endswith("insp-old-top.jpg")
+
+
+
+
 
 
 

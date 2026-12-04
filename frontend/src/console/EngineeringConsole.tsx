@@ -27,7 +27,13 @@ import {
   type GateVerdictState,
 } from './estopGateState'
 import { HarnessFlowView } from './HarnessFlowView'
-import { InteractionTraceView, type DebugTraceEntry, type HarnessStepRecord } from './InteractionTraceView'
+import {
+  InteractionTraceView,
+  StepThoughtDetails,
+  type DebugTraceEntry,
+  type HarnessStepRecord,
+} from './InteractionTraceView'
+import { createNewActiveSessionId, getOrCreateActiveSessionId } from './sessionStore'
 import {
   PolicyCompareView,
   getPolicyColor,
@@ -419,7 +425,21 @@ function formatProviderLabel(meta?: ChatTurnMeta): string {
     return `急停快车道${meta.latencyMs ? ` · ${meta.latencyMs} ms` : ''}`
   }
   if (meta.provider === 'unavailable' || meta.provider === 'factory_offline_router') {
-    return `LLM 未就绪${meta.fallbackReason ? `（${meta.fallbackReason}）` : ''}`
+    const r = meta.fallbackReason ?? ''
+    const low = r.toLowerCase()
+    const latSuffix = meta.latencyMs && meta.latencyMs >= 100 ? ` · ${(meta.latencyMs / 1000).toFixed(1)}s` : ''
+    if (
+      low.includes('timeout') ||
+      low.includes('connecterror') ||
+      low.includes('proxy') ||
+      low.includes('connection')
+    ) {
+      return `云端连接超时${r ? `（${r}）` : ''}${latSuffix}`
+    }
+    if (low.includes('api key') || low.includes('未配置') || low.includes('401') || low.includes('403')) {
+      return `API 密钥未就绪${r ? `（${r}）` : ''}`
+    }
+    return `云端调用异常${r ? `（${r}）` : ''}${latSuffix}`
   }
   const prov =
     meta.provider === 'openai'
@@ -493,8 +513,8 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const [logsOpen, setLogsOpen] = useState<boolean>(false)
   const [logs, setLogs] = useState<EventLogEntry[]>([])
 
-  // Right-side Chatbot -> Harness -> ReAct state (shared station-01 session with 3D GUI!)
-  const [sessionId, setSessionId] = useState<string>('station-01')
+  // Right-side Chatbot -> Harness -> ReAct state (per-session ID shared with 3D GUI via sessionStorage!)
+  const [sessionId, setSessionId] = useState<string>(() => getOrCreateActiveSessionId())
   const [chatInput, setChatInput] = useState<string>('')
   const [isStreaming, setIsStreaming] = useState<boolean>(false)
   const [expandedCot, setExpandedCot] = useState<Record<string, boolean>>({})
@@ -1317,7 +1337,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     if (snapshot.estop_latched) return
     await cancelActiveTurn('clear_chat')
     await fetch(`/api/conversation/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => undefined)
-    const nextSid = `debug-dashboard-${Date.now().toString(36)}`
+    const nextSid = createNewActiveSessionId()
     setSessionId(nextSid)
     const langKey = isEn ? 'en-US' : 'zh-CN'
     const greeting = health?.opening_greetings?.[langKey] ?? (isEn ? DEFAULT_GREETING_EN : DEFAULT_GREETING_ZH)
@@ -1330,7 +1350,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         meta: { provider: 'core-harness', model: 'opening' },
       },
     ])
-    pushLog('info', `Conversation reset (${nextSid})`)
+    pushLog('info', `Started new session (${nextSid})`)
   }
 
   const sendHarnessMessage = useCallback(
@@ -1760,7 +1780,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               className={`eng-tab-btn ${activeTab === 'traces' ? 'active' : ''}`}
               onClick={() => setActiveTab('traces')}
             >
-              {isEn ? `📜 Traces (${traces.length})` : `📜 交互与追踪 (${traces.length})`}
+              {isEn ? `📜 Session Logs (${traces.length})` : `📜 会话日志 (${traces.length})`}
             </button>
             <button
               type="button"
@@ -2154,7 +2174,15 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                       <span className={`eng-vla-dot ${pol.weights_present ? 'ok' : 'miss'}`} />
                       <strong>{isLoadingThis ? '⏳' : getPolicyShortName(pol)}</strong>
                       <span className="eng-vla-meta">{vram.toFixed(1)}G</span>
-                      <span className={`eng-vla-gate ${gate.tone}`}>{gate.tone === 'pass' ? 'PASS' : 'GATE'}</span>
+                      <span className={`eng-vla-gate ${gate.tone}`} title={gate.title}>
+                        {gate.tone === 'pass'
+                          ? isEn
+                            ? 'EVAL PASS'
+                            : '离线全过'
+                          : isEn
+                            ? 'EVAL NOTE'
+                            : '离线提示'}
+                      </span>
                     </button>
                   )
                 })}
@@ -2360,7 +2388,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               }
               const steps = msg.harnessSteps ?? []
               const hasSteps = steps.length > 0
-              const stepsOpen = expandedSteps[msg.id] ?? Boolean(msg.streaming && hasSteps)
+              const stepsOpen = expandedSteps[msg.id] ?? hasSteps
               const hasCot = Boolean(msg.reasoning && msg.reasoning.trim())
               const cotOpen = expandedCot[msg.id] ?? Boolean(msg.streaming && hasCot)
               return (
@@ -2376,7 +2404,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                         >
                           <span>
                             {stepsOpen ? '▾' : '▸'}{' '}
-                            {isEn ? `⛓ ReAct Chain (${steps.length} steps)` : `⛓ ReAct 闭环链（${steps.length} 步）`}
+                            {isEn ? `⛓ ReAct Thinking & Steps (${steps.length})` : `⛓ ReAct 完整思维链（${steps.length} 步）`}
                           </span>
                           <span className="eng-steps-last">{steps[steps.length - 1]?.label}</span>
                         </button>
@@ -2390,7 +2418,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                                     <strong>{st.label}</strong>
                                     <span>{st.latency_ms} ms</span>
                                   </div>
-                                  <div className="eng-steps-detail">{st.detail}</div>
+                                  <StepThoughtDetails step={st} isEn={isEn} />
                                 </div>
                               </li>
                             ))}
@@ -2487,9 +2515,21 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             <div className="eng-logs-drawer">
               <div className="eng-logs-drawer-hd">
                 <span>{isEn ? 'Live IPC / WS Diagnostic Stream (vla-ipc-v2)' : '实时 IPC / WS 诊断流（vla-ipc-v2）'}</span>
-                <button type="button" className="eng-mini-btn" onClick={() => setLogsOpen(false)}>
-                  {isEn ? 'Hide' : '收起'}
-                </button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="eng-mini-btn"
+                    onClick={() => {
+                      setLogsOpen(false)
+                      setActiveTab('traces')
+                    }}
+                  >
+                    {isEn ? '🗂 Session Logs →' : '🗂 按会话查看完整日志 →'}
+                  </button>
+                  <button type="button" className="eng-mini-btn" onClick={() => setLogsOpen(false)}>
+                    {isEn ? 'Hide' : '收起'}
+                  </button>
+                </div>
               </div>
               <ul className="eng-log-list">
                 {logs.length === 0 ? (
@@ -2840,8 +2880,8 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                       <div className="eng-gate-list-hd">
                         <span>
                           {isEn
-                            ? `🦾 Select System-1 VLA Policy (SmolVLA V2 · π₀.₅ V2 · GR00T N1.7 V2 -> saved to ${configFileLabel}):`
-                            : `🦾 选择 System-1 VLA 分拣策略（SmolVLA V2 · π₀.₅ V2 · GR00T N1.7 V2，自动写入 ${configFileLabel}）：`}
+                            ? `🦾 Select System-1 VLA Policy (SmolVLA V2 · π₀.₅ V2 · GR00T N1.7 V2 -> saved to ${configFileLabel}; badges show 192-frame offline eval, not startup errors):`
+                            : `🦾 选择 System-1 VLA 分拣策略（SmolVLA V2 · π₀.₅ V2 · GR00T N1.7 V2，写入 ${configFileLabel}；橙色标签为离线 192 帧评测提示，非启动报错）：`}
                         </span>
                       </div>
                       <div className="eng-gate-preset-grid">
@@ -2864,7 +2904,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                                 <span className={`eng-vla-dot ${pol.weights_present ? 'ok' : 'miss'}`} />
                                 <strong>{getPolicyShortName(pol)}</strong>
                                 <span className="eng-vla-meta">{vram.toFixed(1)} GB</span>
-                                <span className={`eng-vla-gate ${gate.tone}`}>{gate.text}</span>
+                                <span className={`eng-vla-gate ${gate.tone}`} title={gate.title}>{gate.text}</span>
                               </div>
                               <div className="eng-gate-card-status">
                                 {isBusyPol ? (

@@ -172,6 +172,7 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
             await supervisor.set_avatar_mood("scanning")
             inv, meta = await vlm_service.inspect(
                 mode="inspect",
+                session_id=ctx.session_id,
                 turn_id=ctx.turn_id,
                 task_id=ctx.task_id,
                 call_id=ctx.call_id,

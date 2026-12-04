@@ -99,7 +99,7 @@ export function PolicyCompareModal({
                   >
                     <div className="factory-policy-card-top">
                       <strong>{getPolicyShortName(pol)}</strong>
-                      <span className={`tier-pill ${isActive ? 'ok' : badge.tone === 'pass' ? 'ok' : 'warn'}`}>
+                      <span className={`tier-pill ${isActive ? 'ok' : badge.tone === 'pass' ? 'ok' : 'warn'}`} title={badge.title}>
                         {isActive ? (isEn ? 'ACTIVE' : '当前生效') : badge.text}
                       </span>
                     </div>

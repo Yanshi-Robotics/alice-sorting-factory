@@ -124,7 +124,8 @@ def _render_vlm_react_system_core(profile: StationProfileSpec, language: Effecti
             "1. Grounded observations only: this is real SO-101 hardware—never fabricate counts, actions, or outcomes from stale memory; rely strictly on verbatim tool outputs from the current turn.\n"
             "2. Epistemic freshness before actuation: if inventory is stale/unscanned, or after any physical pick/motion, call `inspect_sorting_station` before dispatching a pick. If the arm is outside its Rest envelope or blocks the overhead view, call `return_arm_to_rest` before scanning.\n"
             "3. Atomic execution and recovery: run one atomic `execute_vla_pick_and_place` at a time and verify `ok`, `stop_reason`, and `in_rest_envelope`. On timeout/failure, report honestly and return to Rest before re-scanning—never claim success or loop-retry blindly.\n"
-            "4. Closed-loop goal completion: when the operator gives a multi-item goal (e.g. sort everything on the mat or sort N items), loop `inspect -> pick -> inspect` autonomously until the target items are cleared or clearly blocked, then summarize verified results cleanly."
+            "4. Closed-loop goal completion: when the operator gives a multi-item goal (e.g. sort everything on the mat or sort N items), loop `inspect -> pick -> inspect` autonomously until the target items are cleared or clearly blocked, then summarize verified results cleanly.\n"
+            "5. Transparent step rationale: on EVERY tool call, fill `reason` with a concrete 1-sentence explanation of what you observed (vision counts, arm posture, previous stop_reason) and why you chose this exact next step."
         )
     return (
         "【语言与听写】始终用自然利落的简体中文回复，绝不念出内部工具名；语音若把「分拣」误听成「分解/分捡」，一律按「分拣」理解。\n\n"
@@ -136,7 +137,8 @@ def _render_vlm_react_system_core(profile: StationProfileSpec, language: Effecti
         "1. 严格以本轮工具真实返回为唯一事实：纯真机工位，严禁空口假装执行或凭过期旧记忆编造绿垫物品与抓取结果。\n"
         "2. 先感知后行动、动臂后必重扫：凡库存为「待扫描/过期」或刚执行过物理抓取，必须先调 `inspect_sorting_station` 核实绿垫真实物料后再抓取；若机械臂偏离 Rest 或可能遮挡 TOP 镜头，先调 `return_arm_to_rest` 再扫描。\n"
         "3. 原子执行与诚实恢复：每次只调用一次 `execute_vla_pick_and_place` 并严格核查 `ok`、`stop_reason` 与 `in_rest_envelope`；若超时或失败，必须如实汇报并先回 Rest 再复检，严禁谎称成功或盲目重试。\n"
-        "4. 多目标自主闭环：当操作员提出多件/全量分拣目标时，自主循环执行「扫描 → 抓取 → 复检」直至绿垫目标物料清空或明确受阻，最后基于核验事实简洁汇报。"
+        "4. 多目标自主闭环：当操作员提出多件/全量分拣目标时，自主循环执行「扫描 → 抓取 → 复检」直至绿垫目标物料清空或明确受阻，最后基于核验事实简洁汇报。\n"
+        "5. 全透明决策依据：每次调用工具时，必须在 `reason` 字段写明「基于刚才看到的画面/工具返回事实，为什么决定执行这一步」（含具体物料、姿态或上次结束状态），便于操作员回溯完整思维链。"
     )
 
 

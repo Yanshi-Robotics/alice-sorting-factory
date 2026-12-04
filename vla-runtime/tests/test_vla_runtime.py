@@ -1054,3 +1054,68 @@ def test_groot_config_only_helper_detects_missing_base_shards(tmp_path: Path) ->
     (cfg_only / "model-00001-of-00002.safetensors").write_bytes(b"")
     assert _has_groot_base_weights(cfg_only) is True
 
+
+def test_passive_rest_watcher_handles_30hz_encoder_jitter_and_retract_ignores_snagged_gripper() -> None:
+    """Regression for 2026-12-04 rollout: 30Hz STS3215 jitter & ~10deg return offset must stop cleanly,
+    and System0Retract must not fail with rest_settle_timeout when 5 arm joints reached Rest but gripper has friction.
+    """
+    rest = load_rest_pose_from_profile(PROFILE_PATH)
+    watcher = PassiveRestWatcher(enabled=True, rest_pose=rest)
+
+    # Simulate 30Hz rollout: leave Rest for 5.0s, then settle at Rest+10deg with +-0.22deg encoder jitter every tick
+    t = 0.0
+    dt = 1.0 / 30.0
+    assert watcher.update(t, rest) is False
+    for i in range(1, 150):  # 5.0s out over mat/bin
+        t = i * dt
+        pose = {**rest, "shoulder_lift.pos": 20.0, "elbow_flex.pos": -30.0, "wrist_flex.pos": 45.0}
+        assert watcher.update(t, pose) is False
+
+    # Return to Rest with realistic ~10 deg VLA offset and +/-0.22 deg 30Hz STS3215 quantization jitter
+    parked = {
+        **rest,
+        "shoulder_lift.pos": rest["shoulder_lift.pos"] + 10.5,
+        "elbow_flex.pos": rest["elbow_flex.pos"] - 10.0,
+        "wrist_flex.pos": rest["wrist_flex.pos"] - 9.5,
+    }
+    triggered_at = None
+    for j in range(1, 90):  # up to 3.0s at Rest
+        t += dt
+        jitter = 0.22 if (j % 2 == 0) else -0.22
+        noisy = {k: (v + jitter if k != "gripper.pos" else v) for k, v in parked.items()}
+        if watcher.update(t, noisy):
+            triggered_at = j * dt
+            break
+    assert triggered_at is not None and triggered_at <= 1.2, f"Watcher failed to stop under 30Hz jitter: {watcher.diagnostics()}"
+    diag = watcher.diagnostics()
+    assert diag["triggered"] is True
+    assert diag["entered_rest_after_excursion"] is True
+    assert diag["max_excursion_deg"] >= 100.0
+
+    # System0Retract with jammed gripper at 10.1 deg while 5 arm joints reach Rest cleanly
+    class _SnaggedGripperDriver(SimulatedSortDriver):
+        def get_observation(self):
+            obs = super().get_observation()
+            obs["gripper.pos"] = 10.137
+            return obs
+
+    cfg = System0RetractConfig.from_profile_json(PROFILE_PATH, real_time_sleep=False)
+    ctrl = System0RetractController(cfg)
+    drv = _SnaggedGripperDriver(
+        initial_joints_deg={
+            "shoulder_pan.pos": -8.48,
+            "shoulder_lift.pos": 37.23,
+            "elbow_flex.pos": -35.47,
+            "wrist_flex.pos": 44.75,
+            "wrist_roll.pos": 3.91,
+            "gripper.pos": 13.22,
+        }
+    )
+    drv.connect()
+    res = ctrl.execute(drv)
+    assert res.reached_rest is True
+    assert res.reason == "retracted_to_rest"
+    assert res.max_rest_error_deg <= 1.5
+    assert res.gripper_rest_error_deg >= 8.5
+
+

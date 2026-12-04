@@ -42,19 +42,51 @@ export function getPolicyShortName(policy: Pick<ManifestPolicyInfo, 'family' | '
 export function getPolicyGateBadge(
   policy: Pick<ManifestPolicyInfo, 'offline_v2_metrics'>,
   isEn: boolean,
-): { tone: 'pass' | 'warn'; text: string } {
+): { tone: 'pass' | 'warn'; text: string; title: string } {
   const m = policy.offline_v2_metrics
-  if (!m) return { tone: 'warn', text: isEn ? 'UNAUDITED' : '未审计' }
+  if (!m) {
+    return {
+      tone: 'warn',
+      text: isEn ? 'Offline: Unaudited' : '离线未评测',
+      title: isEn
+        ? 'No offline benchmark metrics recorded for this checkpoint.'
+        : '该权重暂无离线基准评测记录。',
+    }
+  }
   if (m.all_gates_passed) {
-    return { tone: 'pass', text: isEn ? 'ALL GATES PASS' : '全门禁 PASS' }
+    return {
+      tone: 'pass',
+      text: isEn ? 'Offline: ALL PASS' : '离线全过',
+      title: isEn
+        ? `Offline 192-frame eval passed all gates (H15 ${m.h15_arm5_mae_deg}°, Δpan ${m.pan_spread_deg}°); not a startup check. Runtime availability depends on local weight readiness.`
+        : `离线 192 帧评测全门禁通过（H15 ${m.h15_arm5_mae_deg}°、反事实语言转向 Δpan ${m.pan_spread_deg}°），非启动报错；本地权重就绪即可切换测试。`,
+    }
   }
   if (!m.language_gate_passed && m.do_nothing_gate_passed) {
-    return { tone: 'warn', text: isEn ? 'LANG FAIL (DN PASS)' : '语言门禁未过' }
+    return {
+      tone: 'warn',
+      text: isEn ? 'Offline: Lang Fail' : '离线: 语言未过',
+      title: isEn
+        ? `Offline 192-frame eval notice (non-blocking): counterfactual language pan spread ${m.pan_spread_deg}° < 3.0° threshold (Do-Nothing gate passed). Selectable for testing whenever local weights are present.`
+        : `离线 192 帧评测提示（非启动报错）：反事实语言转向 Δpan ${m.pan_spread_deg}° < 3.0° 阈值（Do-Nothing 门禁通过）。本地权重就绪即可正常切换测试。`,
+    }
   }
   if (m.language_gate_passed && !m.do_nothing_gate_passed) {
-    return { tone: 'warn', text: isEn ? 'DN FAIL (LANG PASS)' : 'Do-Nothing 未过' }
+    return {
+      tone: 'warn',
+      text: isEn ? 'Offline: DN Fail' : '离线: DN 未过',
+      title: isEn
+        ? `Offline 192-frame eval notice (non-blocking): Do-Nothing ratio > 1.0× on at least one joint (language gate passed, Δpan ${m.pan_spread_deg}°). Selectable for testing whenever local weights are present.`
+        : `离线 192 帧评测提示（非启动报错）：至少一个关节的 Do-Nothing 比值 > 1.0× 阈值（语言门禁通过，Δpan ${m.pan_spread_deg}°）。本地权重就绪即可正常切换测试。`,
+    }
   }
-  return { tone: 'warn', text: isEn ? 'GATES FAIL' : '门禁未过' }
+  return {
+    tone: 'warn',
+    text: isEn ? 'Offline: Gate Fail' : '离线: 门禁未过',
+    title: isEn
+      ? 'Offline 192-frame eval did not pass all gates (non-blocking). Still selectable for testing whenever local weights are present.'
+      : '离线 192 帧评测未通过全门禁（非启动报错）。本地权重就绪仍可切换测试。',
+  }
 }
 
 export function sliceTrajectoryForHorizon(
@@ -363,7 +395,7 @@ export function PolicyCompareView({ policies, isRealConnected, uiLang }: PolicyC
                         {p.weights_present ? (isEn ? '● Local' : '● 本地就绪') : isEn ? '○ Pull' : '○ 待拉取'}
                       </span>
                       <span className="cmp-vram-pill">{(p.estimated_vram_gb ?? p.vram_estimate_gb).toFixed(1)} GB</span>
-                      <span className={`cmp-gate-pill ${gate.tone}`}>{gate.text}</span>
+                      <span className={`cmp-gate-pill ${gate.tone}`} title={gate.title}>{gate.text}</span>
                     </div>
                     <div className="cmp-model-chip-meta">
                       <span>{p.inference_precision || 'fp32'}</span>
@@ -475,7 +507,7 @@ export function PolicyCompareView({ policies, isRealConnected, uiLang }: PolicyC
                       <strong style={{ color }}>{POLICY_SHORT_LABELS[mr.policy_family] ?? mr.policy_id}</strong>
                       <div className="cmp-card-id">{mr.policy_id}</div>
                     </div>
-                    <span className={`cmp-gate-pill ${mr.ok ? gate.tone : 'fail'}`}>
+                    <span className={`cmp-gate-pill ${mr.ok ? gate.tone : 'fail'}`} title={mr.ok ? gate.title : (mr.error || undefined)}>
                       {mr.ok ? gate.text : isEn ? 'LOAD ERR' : '加载失败'}
                     </span>
                   </div>

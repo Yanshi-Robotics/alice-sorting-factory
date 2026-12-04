@@ -628,6 +628,7 @@ class WarmVlaWorker:
             stop_on_rest=stop_on_rest,
             duration_s=round(elapsed_total, 2),
             avg_hz=round(steps / elapsed_total, 1),
+            rest_watcher=watcher.diagnostics(),
             cross_thread_violations=self._cross_thread_violations(),
         )
 

@@ -90,6 +90,7 @@ class System0RetractResult:
     max_observed_step_deg: float = 0.0
     final_joints_deg: dict[str, float] = field(default_factory=dict)
     max_rest_error_deg: float = 0.0
+    gripper_rest_error_deg: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -101,6 +102,7 @@ class System0RetractResult:
             "max_observed_step_deg": self.max_observed_step_deg,
             "final_joints_deg": dict(self.final_joints_deg),
             "max_rest_error_deg": self.max_rest_error_deg,
+            "gripper_rest_error_deg": self.gripper_rest_error_deg,
         }
 
 
@@ -259,7 +261,8 @@ class System0RetractController:
                 elapsed_s=round(clock_fn() - t0, 4),
                 max_observed_step_deg=round(max_step, 4),
                 final_joints_deg={k: round(float(q_end[k]), 3) for k in JOINT_NAMES},
-                max_rest_error_deg=round(_arm_max_diff(q_end, rest, include_gripper=True), 3),
+                max_rest_error_deg=round(_arm_max_diff(q_end, rest, include_gripper=False), 3),
+                gripper_rest_error_deg=round(abs(float(q_end["gripper.pos"]) - float(rest["gripper.pos"])), 3),
             )
 
         away = _arm_max_diff(q_cmd, rest, include_gripper=False) > cfg.near_rest_arm_tol_deg
@@ -330,17 +333,18 @@ class System0RetractController:
         # Waypoint 3: Soft vertical wrist touchdown onto REST_POSE
         if not _drive("s3_park_rest", rest, tol=min(cfg.goal_tol_deg, 0.5)):
             return _done(False, preempt_reason or "preempted", _read_present())
+        arm_settle_tol = cfg.goal_tol_deg + 1.0
         ok_run, _ = _wait_settle(
             "s3_park_rest",
             rest,
-            lambda p: _arm_max_diff(p, rest, include_gripper=True) <= cfg.goal_tol_deg + 0.5,
+            lambda p: _arm_max_diff(p, rest, include_gripper=False) <= arm_settle_tol,
             min(15, cfg.settle_max_ticks),
         )
         if not ok_run:
             return _done(False, preempt_reason or "preempted", _read_present())
 
         q_end = _read_present()
-        reached = _arm_max_diff(q_end, rest, include_gripper=True) <= cfg.goal_tol_deg + 0.5
+        reached = _arm_max_diff(q_end, rest, include_gripper=False) <= arm_settle_tol
         return _done(reached, "retracted_to_rest" if reached else "rest_settle_timeout", q_end)
 
     @staticmethod

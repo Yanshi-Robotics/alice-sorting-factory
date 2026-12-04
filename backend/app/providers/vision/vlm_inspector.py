@@ -193,6 +193,7 @@ class VlmInventoryService:
         backend_override: str | None = None,
         mode: str = "inspect",
         expected_sku: SkuSlotId | None = None,
+        session_id: str | None = None,
         turn_id: str | None = None,
         task_id: str | None = None,
         call_id: str | None = None,
@@ -290,6 +291,7 @@ class VlmInventoryService:
                     summary=str(exc)[:140],
                     latency_ms=err_ms,
                     provider=backend,
+                    session_id=session_id,
                     turn_id=turn_id,
                     payload={
                         "inspection_id": inspection_id,
@@ -348,6 +350,13 @@ class VlmInventoryService:
             )
             if saved_paths:
                 meta["saved_frames"] = saved_paths
+                cur_rid = getattr(self._run_recorder, "current_run_id", None)
+                if cur_rid:
+                    meta["run_id"] = cur_rid
+                    meta["frame_urls"] = {
+                        view: f"/api/runs/{cur_rid}/files/{rel}"
+                        for view, rel in saved_paths.items()
+                    }
         if self._debug_tracer is not None:
             vlm_reasoning = str(meta.get("reasoning_content") or parsed.notes or "")
             views_label = "+".join(v.upper() for v in camera_views)
@@ -363,9 +372,12 @@ class VlmInventoryService:
                 provider=str(meta.get("provider") or backend),
                 model=str(meta.get("model") or ""),
                 reasoning=vlm_reasoning,
+                session_id=session_id,
                 turn_id=turn_id,
                 payload={
                     "inspection_id": inspection_id,
+                    "run_id": meta.get("run_id"),
+                    "frame_urls": meta.get("frame_urls") or {},
                     "camera_views": camera_views,
                     "excluded_views": list(EXCLUDED_HUMAN_ONLY_CAMERA_ROLES),
                     "inventory": inv.to_dict(),

@@ -380,7 +380,15 @@ def build_vlm_station_json_schema(profile: StationProfileSpec | None = None) -> 
         "description": "Genuine non-target foreign objects placed inside the green mat workspace (never robot arm/gripper/servos).",
     }
     props["confidence"] = {"type": "number", "minimum": 0.0, "maximum": 1.0}
-    props["notes"] = {"type": "string"}
+    props["notes"] = {
+        "type": "string",
+        "description": (
+            "Detailed grounded visual analysis in concise Chinese/English covering: "
+            "(1) [TOP] what objects/colors/positions are visible on the green mat and in each bin, "
+            "(2) [WRIST] close-up confirmation from the wrist camera (if provided), and "
+            "(3) [判定依据] why each on-mat item was classified into its SKU or confirmed empty."
+        ),
+    }
     required.extend(["unknown_objects", "confidence", "notes"])
     return {
         "type": "object",
@@ -431,6 +439,11 @@ def compile_vlm_station_prompt(
         "- Ignore everything outside the green gridded mat (tabletop surface, bins themselves, clamps, tripod mounts, background room).\n"
         "- List an item in `unknown_objects` ONLY when a genuine, unmistakable non-target foreign object (e.g., phone, pen, keys, cup) "
         "is clearly placed flat inside the green gridded mat workspace; otherwise return `unknown_objects: []`.\n"
+        "VISUAL ANALYSIS TRANSPARENCY (`notes` field — REQUIRED):\n"
+        "- In `notes`, write a concrete 2-3 sentence observation in Chinese explaining: "
+        "(1) `TOP俯视` what is seen on the green mat (color/packaging/position) and inside Left/Middle/Right bins; "
+        "(2) `WRIST腕部` close-up details confirming text/packaging (if WRIST image is present); "
+        "(3) `判定依据` why you determined each SKU count (or confirmed the mat is empty).\n"
         "Return ONLY strict JSON matching the schema."
     )
     if mode == "verify" and expected_sku is not None and expected_sku in active.sku_map:

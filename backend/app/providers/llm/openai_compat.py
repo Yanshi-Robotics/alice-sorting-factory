@@ -455,12 +455,16 @@ class OpenAICompatLLMProvider:
         )
 
         last_err: Exception | None = None
-        for proxy in candidates:
+        skipped_proxies: set[str | None] = set()
+        attempt_plan = [(proxy, attempt) for proxy in candidates for attempt in (0, 1)]
+        for proxy, attempt in attempt_plan:
+            if proxy in skipped_proxies:
+                continue
             if cancel_event is not None and cancel_event.is_set():
                 raise TurnCancelledError("Cloud LLM request cancelled before connect")
             connected = False
             try:
-                stream_timeout = httpx.Timeout(connect=5.0, read=120.0, write=15.0, pool=10.0)
+                stream_timeout = httpx.Timeout(connect=15.0, read=120.0, write=20.0, pool=10.0)
                 async with self._client_factory(proxy=proxy, timeout=stream_timeout) as client:
                     can_stream = callable(getattr(client, "stream", None))
                     if can_stream:
@@ -484,10 +488,9 @@ class OpenAICompatLLMProvider:
                                 resp_payload["instructions"] = instructions
                             if effort == "none":
                                 resp_payload["reasoning"] = {"effort": "none"}
-                            elif effort == "low":
-                                # Fast flagship low-effort mode: skip extra detailed-summary pass for snappy responses
-                                resp_payload["reasoning"] = {"effort": "low"}
                             else:
+                                # Always request detailed reasoning summary whenever thinking is enabled
+                                # (including effort="low") so operators see transparent ReAct decision rationale.
                                 resp_payload["reasoning"] = {"effort": effort, "summary": "detailed"}
                             if tools:
                                 resp_payload["tools"] = _to_responses_tools(tools)
@@ -781,14 +784,27 @@ class OpenAICompatLLMProvider:
                 raise
             except Exception as exc:
                 if connected:
+                    err_msg = str(exc).strip() or "stream closed unexpectedly"
                     raise RuntimeError(
-                        f"{provider} SSE stream interrupted: {type(exc).__name__}: {exc}"
+                        f"{provider} SSE stream interrupted: {type(exc).__name__}: {err_msg}"
                     ) from exc
                 last_err = exc
+                is_transient_connect = isinstance(
+                    exc, (httpx.ConnectTimeout, httpx.ConnectError, httpx.ProxyError)
+                )
+                if is_transient_connect and attempt == 0:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise TurnCancelledError("Cloud LLM retry cancelled")
+                    await asyncio.sleep(0.5)
+                    continue
+                skipped_proxies.add(proxy)
                 continue
 
+        err_detail = str(last_err).strip() if last_err is not None else ""
+        if not err_detail:
+            err_detail = "TCP/TLS handshake timed out before receiving response headers"
         raise RuntimeError(
-            f"Cloud LLM request failed: {type(last_err).__name__}: {last_err}"
+            f"Cloud LLM request failed: {type(last_err).__name__}: {err_detail}"
         )
 
 

@@ -146,7 +146,7 @@ def create_app(
     resolved_models_dir = models_dir or DEFAULT_MODELS_DIR
     event_bus = EventBus()
     trace_persist_path = ((settings_path or DEFAULT_SETTINGS_PATH).parent) / "debug_traces.jsonl"
-    debug_tracer = DebugTraceLedger(max_entries=200, event_bus=event_bus, persist_path=trace_persist_path)
+    debug_tracer = DebugTraceLedger(max_entries=1000, reload_limit=500, event_bus=event_bus, persist_path=trace_persist_path)
     camera_hub = CameraHub(settings_store)
 
     resolved_runs_dir = runs_dir or ((settings_path.parent / "runs") if settings_path is not None else None)

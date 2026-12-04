@@ -1256,6 +1256,24 @@ async def get_harness_traces(request: Request, limit: int = 100, kind: str = "al
     return {"ok": True, "count": len(entries), "entries": entries}
 
 
+@router.get("/api/harness/sessions")
+async def get_harness_sessions(
+    request: Request, limit: int = 50, include_system: bool = False
+) -> dict[str, Any]:
+    tracer: DebugTraceLedger = request.app.state.debug_tracer
+    sessions = tracer.list_sessions(limit=limit, include_system=include_system)
+    return {"ok": True, "count": len(sessions), "sessions": sessions}
+
+
+@router.get("/api/harness/sessions/{session_key:path}")
+async def get_harness_session_detail(session_key: str, request: Request) -> dict[str, Any]:
+    tracer: DebugTraceLedger = request.app.state.debug_tracer
+    detail = tracer.get_session_detail(session_key)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_key}' not found")
+    return {"ok": True, "session": detail}
+
+
 @router.delete("/api/harness/traces")
 async def clear_harness_traces(request: Request) -> dict[str, Any]:
     tracer: DebugTraceLedger = request.app.state.debug_tracer

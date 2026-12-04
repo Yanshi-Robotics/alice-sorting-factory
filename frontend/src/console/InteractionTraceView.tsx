@@ -6,6 +6,24 @@ import type {
   RunTimelineEvent,
 } from '../types/factory'
 
+export interface StepVisualAnalysis {
+  inspection_id?: string | null
+  run_id?: string | null
+  model?: string | null
+  provider?: string | null
+  camera_views?: string[]
+  excluded_views?: string[]
+  frame_urls?: Record<string, string>
+  on_mat?: Record<string, number>
+  bins?: Record<string, number>
+  unknown_objects?: string[]
+  confidence?: number | null
+  notes?: string
+  arm_in_rest_envelope?: boolean | null
+  max_rest_delta_deg?: number | null
+  occlusion_warning?: string | null
+}
+
 export interface HarnessStepRecord {
   step: number
   stage: string
@@ -13,6 +31,11 @@ export interface HarnessStepRecord {
   status: 'ok' | 'warning' | 'error' | 'skipped' | string
   latency_ms: number
   detail: string
+  thought?: string
+  visual_analysis?: StepVisualAnalysis
+  tool_name?: string
+  tool_args?: Record<string, unknown>
+  telemetry?: Record<string, unknown>
 }
 
 export interface DebugTraceEntry {
@@ -32,6 +55,80 @@ export interface DebugTraceEntry {
   session_id: string | null
   turn_id: string | null
   payload: Record<string, unknown>
+}
+
+export interface HarnessSessionSummary {
+  session_key: string
+  session_id: string
+  is_system_only: boolean
+  title: string
+  started_at_iso: string
+  last_timestamp_iso: string
+  max_seq: number
+  status: 'ok' | 'warning' | 'error' | string
+  models: string[]
+  turn_count: number
+  tool_call_count: number
+  vlm_count: number
+  hardware_event_count: number
+  total_events: number
+  has_reasoning: boolean
+}
+
+export interface HarnessSessionToolCall {
+  call_id: string
+  name: string
+  round?: number
+  arguments?: Record<string, unknown>
+  result?: Record<string, unknown>
+  duration_ms?: number | null
+  summary?: string
+  reasoning?: string
+  status?: string
+  visual_analysis?: StepVisualAnalysis | null
+  telemetry?: Record<string, unknown> | null
+}
+
+export interface HarnessSessionVlmInspection {
+  id?: string
+  timestamp_iso?: string
+  inspection_id?: string | null
+  provider?: string | null
+  model?: string | null
+  latency_ms?: number | null
+  camera_views?: string[]
+  frame_urls?: Record<string, string>
+  inventory?: Record<string, unknown>
+  notes?: string
+  summary?: string
+  status?: string
+}
+
+export interface HarnessSessionTurn {
+  turn_id: string
+  started_at_iso: string
+  ended_at_iso: string
+  status: 'ok' | 'warning' | 'error' | string
+  title: string
+  provider: string | null
+  model: string | null
+  latency_ms: number | null
+  user_text: string
+  reply_text: string
+  reasoning: string
+  action: string
+  react_rounds: number
+  harness_steps: HarnessStepRecord[]
+  tool_calls: HarnessSessionToolCall[]
+  vlm_inspections: HarnessSessionVlmInspection[]
+  llm_meta: Record<string, unknown>
+  trace_ids: string[]
+}
+
+export interface HarnessSessionDetail extends HarnessSessionSummary {
+  turns: HarnessSessionTurn[]
+  hardware_events: DebugTraceEntry[]
+  raw_events: DebugTraceEntry[]
 }
 
 interface InteractionTraceViewProps {
@@ -75,6 +172,17 @@ function shortTime(iso: string): string {
   }
 }
 
+function shortDateTime(iso: string): string {
+  try {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return iso.slice(0, 19)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  } catch {
+    return iso.slice(5, 19)
+  }
+}
+
 function extractHarnessSteps(payload: Record<string, unknown>): HarnessStepRecord[] {
   const raw = payload?.harness_steps
   if (!Array.isArray(raw)) return []
@@ -87,6 +195,20 @@ function extractHarnessSteps(payload: Record<string, unknown>): HarnessStepRecor
       status: String(item.status ?? 'ok'),
       latency_ms: typeof item.latency_ms === 'number' ? item.latency_ms : 0,
       detail: String(item.detail ?? ''),
+      thought: typeof item.thought === 'string' && item.thought.trim() ? item.thought : undefined,
+      visual_analysis:
+        item.visual_analysis && typeof item.visual_analysis === 'object'
+          ? (item.visual_analysis as StepVisualAnalysis)
+          : undefined,
+      tool_name: typeof item.tool_name === 'string' ? item.tool_name : undefined,
+      tool_args:
+        item.tool_args && typeof item.tool_args === 'object'
+          ? (item.tool_args as Record<string, unknown>)
+          : undefined,
+      telemetry:
+        item.telemetry && typeof item.telemetry === 'object'
+          ? (item.telemetry as Record<string, unknown>)
+          : undefined,
     }))
 }
 
@@ -98,9 +220,106 @@ function formatRelTime(ms: number): string {
   return `${String(mins).padStart(2, '0')}:${secs}`
 }
 
+/**
+ * Shared transparent step renderer used in BOTH the live chat ReAct chain
+ * and the Session Log Detail pane so every thought, VLM frame, visual analysis,
+ * and VLA/Rest-Watcher telemetry is visible in one place.
+ */
+export function StepThoughtDetails({ step, isEn = false }: { step: HarnessStepRecord; isEn?: boolean }) {
+  const va = step.visual_analysis
+  const tel = step.telemetry
+  const frameEntries = va?.frame_urls ? Object.entries(va.frame_urls).filter(([, u]) => Boolean(u)) : []
+  const rw =
+    tel && tel.rest_watcher && typeof tel.rest_watcher === 'object'
+      ? (tel.rest_watcher as Record<string, unknown>)
+      : null
+
+  return (
+    <div className="eng-step-rich">
+      {step.detail && <div className="eng-step-detail eng-pre-wrap">{step.detail}</div>}
+
+      {step.thought && (
+        <div className="eng-step-thought">
+          <div className="eng-step-subhd">
+            {isEn ? '💭 Thought & Decision Rationale' : '💭 本步思考与决策依据'}
+          </div>
+          <pre className="eng-step-thought-pre">{step.thought}</pre>
+        </div>
+      )}
+
+      {va && (
+        <div className="eng-step-visual">
+          <div className="eng-step-subhd">
+            <span>
+              {isEn ? '👁 Visual Observation' : '👁 视觉画面分析'} ·{' '}
+              {(va.camera_views && va.camera_views.length > 0 ? va.camera_views : ['TOP', 'WRIST']).join('+')}
+              {typeof va.confidence === 'number' ? ` · ${Math.round(va.confidence * 100)}%` : ''}
+            </span>
+            {va.inspection_id && <span className="eng-mono-muted">{va.inspection_id}</span>}
+          </div>
+          {frameEntries.length > 0 && (
+            <div className="eng-step-frames">
+              {frameEntries.map(([view, url]) => (
+                <a
+                  key={view}
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="eng-step-frame-card"
+                  title={isEn ? `Open ${view.toUpperCase()} raw frame` : `新窗口打开 ${view.toUpperCase()} 送审原图`}
+                >
+                  <img src={url} alt={`${view} VLM frame`} />
+                  <span>{view.toUpperCase()}</span>
+                </a>
+              ))}
+            </div>
+          )}
+          {va.notes && <div className="eng-step-visual-notes">{va.notes}</div>}
+          {va.occlusion_warning && <div className="eng-step-visual-warn">⚠ {va.occlusion_warning}</div>}
+        </div>
+      )}
+
+      {tel && (tel.policy_id || tel.canonical_instruction || rw) && (
+        <div className="eng-step-telemetry">
+          {Boolean(tel.policy_id) && (
+            <span className="eng-pill neutral">VLA: {String(tel.policy_id)}</span>
+          )}
+          {Boolean(tel.stop_reason) && (
+            <span className={`eng-pill ${tel.stop_reason === 'early_stop_rest' ? 'ok' : 'warn'}`}>
+              stop={String(tel.stop_reason)}
+            </span>
+          )}
+          {typeof tel.avg_hz === 'number' && tel.avg_hz > 0 && (
+            <span className="eng-pill neutral">{tel.avg_hz} Hz</span>
+          )}
+          {rw && (
+            <span className={`eng-pill ${rw.triggered ? 'ok' : 'neutral'}`}>
+              RestWatch: 离位 {String(rw.max_excursion_deg ?? '—')}° · 回Rest={rw.entered_rest_after_excursion ? '是' : '否'} · 驻留 {String(rw.peak_rest_hold_s ?? 0)}s
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh' }: InteractionTraceViewProps) {
   const isEn = uiLang === 'en'
-  const [viewMode, setViewMode] = useState<'live' | 'runs'>('live')
+  const [viewMode, setViewMode] = useState<'sessions' | 'runs' | 'live'>('sessions')
+
+  // Session-grouped Logs state (default view!)
+  const [sessionsList, setSessionsList] = useState<HarnessSessionSummary[]>([])
+  const [sessionsLoading, setSessionsLoading] = useState(false)
+  const [includeSystemSessions, setIncludeSystemSessions] = useState(false)
+  const [sessionSearch, setSessionSearch] = useState('')
+  const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(null)
+  const [sessionDetail, setSessionDetail] = useState<HarnessSessionDetail | null>(null)
+  const [sessionDetailLoading, setSessionDetailLoading] = useState(false)
+  const [expandedTurnJson, setExpandedTurnJson] = useState<Record<string, boolean>>({})
+  const [showHwEvents, setShowHwEvents] = useState(false)
+  const [showRawSessionJson, setShowRawSessionJson] = useState(false)
+
+  // Live raw event stream state
   const [kindFilter, setKindFilter] = useState<string>('all')
   const [search, setSearch] = useState<string>('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -115,6 +334,42 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
   const [runCategoryFilter, setRunCategoryFilter] = useState<string>('all')
   const [selectedVideoRel, setSelectedVideoRel] = useState<string | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
+
+  const loadSessionsList = useCallback(async () => {
+    setSessionsLoading(true)
+    try {
+      const r = await fetch(`/api/harness/sessions?limit=50&include_system=${includeSystemSessions ? 'true' : 'false'}`)
+      if (!r.ok) return
+      const d = (await r.json()) as { sessions?: HarnessSessionSummary[] }
+      const list = Array.isArray(d.sessions) ? d.sessions : []
+      setSessionsList(list)
+      setSelectedSessionKey((prev) => {
+        if (prev && list.some((s) => s.session_key === prev)) return prev
+        return list[0]?.session_key ?? null
+      })
+    } catch {
+      /* ignore */
+    } finally {
+      setSessionsLoading(false)
+    }
+  }, [includeSystemSessions])
+
+  const loadSessionDetail = useCallback(async (sessionKey: string) => {
+    setSessionDetailLoading(true)
+    try {
+      const r = await fetch(`/api/harness/sessions/${encodeURIComponent(sessionKey)}`)
+      if (!r.ok) {
+        setSessionDetail(null)
+        return
+      }
+      const d = (await r.json()) as { session?: HarnessSessionDetail }
+      setSessionDetail(d.session ?? null)
+    } catch {
+      /* ignore */
+    } finally {
+      setSessionDetailLoading(false)
+    }
+  }, [])
 
   const loadRunsList = useCallback(async () => {
     setRunsLoading(true)
@@ -156,6 +411,20 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
   }, [])
 
   useEffect(() => {
+    if (viewMode === 'sessions') {
+      void loadSessionsList()
+    }
+  }, [viewMode, loadSessionsList, traces.length])
+
+  useEffect(() => {
+    if (viewMode === 'sessions' && selectedSessionKey) {
+      void loadSessionDetail(selectedSessionKey)
+    } else if (!selectedSessionKey) {
+      setSessionDetail(null)
+    }
+  }, [viewMode, selectedSessionKey, loadSessionDetail, traces.length])
+
+  useEffect(() => {
     if (viewMode === 'runs') {
       void loadRunsList()
     }
@@ -179,6 +448,18 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
     }
   }
 
+  const filteredSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase()
+    if (!q) return sessionsList
+    return sessionsList.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.session_key.toLowerCase().includes(q) ||
+        s.session_id.toLowerCase().includes(q) ||
+        s.models.some((m) => m.toLowerCase().includes(q)),
+    )
+  }, [sessionsList, sessionSearch])
+
   const filteredRunTimeline = useMemo(() => {
     const list = runDetail?.timeline ?? []
     if (runCategoryFilter === 'all') return list
@@ -193,7 +474,7 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
       const userTxt = typeof t.payload?.user_text === 'string' ? t.payload.user_text : ''
       const replyTxt = typeof t.payload?.reply === 'string' ? t.payload.reply : ''
       const stepsTxt = extractHarnessSteps(t.payload)
-        .map((s) => `${s.label} ${s.detail}`)
+        .map((s) => `${s.label} ${s.detail} ${s.thought ?? ''}`)
         .join(' ')
       return (
         t.title.toLowerCase().includes(q) ||
@@ -215,14 +496,18 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
   )
 
   const exportSanitizedJson = () => {
-    const blob = new Blob(
-      [JSON.stringify({ exported_at: new Date().toISOString(), count: filtered.length, traces: filtered }, null, 2)],
-      { type: 'application/json' },
-    )
+    const payload =
+      viewMode === 'sessions' && sessionDetail
+        ? { exported_at: new Date().toISOString(), session: sessionDetail }
+        : { exported_at: new Date().toISOString(), count: filtered.length, traces: filtered }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `alice-debug-dashboard-traces-${Date.now()}.json`
+    a.download =
+      viewMode === 'sessions' && sessionDetail
+        ? `alice-session-${sessionDetail.session_key}.json`
+        : `alice-debug-dashboard-traces-${Date.now()}.json`
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
@@ -244,29 +529,67 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
     <div className="eng-subpage trace-page">
       <div className="eng-subpage-hd">
         <div>
-          <h2>{isEn ? 'Harness Execution Traces & Interaction Debugger' : 'Harness 流程追踪与信息交互调试台'}</h2>
+          <h2>{isEn ? 'Session Logs, Thinking Chain & Replay' : '会话日志、思维链追踪与运行复盘'}</h2>
           <p className="eng-subpage-sub">
             {isEn
-              ? 'Records every Harness orchestration turn (preemption → prompt compilation → ReAct reasoning → ToolExecutor → dual-cam VLM → VLA IPC → summary) with automatic key and host-path redaction.'
-              : '完整记录每一轮 Harness 编排步骤链（意图分流 → Prompt 编译 → 旗舰模型决策 → ToolExecutor → 双机器人视角 VLM → VLA IPC → 事实汇总），所有密钥与本机路径自动脱敏。'}
+              ? 'Organized by chat session (newest on top): inspect every user turn, full ReAct thinking chain, dual-cam VLM input frames & visual analysis, and VLA/Rest-Watcher telemetry.'
+              : '默认按独立会话（Session）分组展示，最新会话置顶；点击左侧任意会话即可完整回溯对话内容、每步模型思考、VLM 送审原图与视觉分析、工具入参及机械臂遥测。'}
           </p>
         </div>
         <div className="eng-subpage-actions">
           <button
             type="button"
-            className={`eng-chip-btn ${viewMode === 'live' ? 'tone-primary' : ''}`}
-            onClick={() => setViewMode('live')}
+            className={`eng-chip-btn ${viewMode === 'sessions' ? 'tone-primary' : ''}`}
+            onClick={() => setViewMode('sessions')}
           >
-            {isEn ? 'Live Traces' : '📡 实时事件流'}
+            {isEn ? `🗂 Sessions (${sessionsList.length})` : `🗂 按会话查看 (${sessionsList.length})`}
           </button>
           <button
             type="button"
             className={`eng-chip-btn ${viewMode === 'runs' ? 'tone-primary' : ''}`}
             onClick={() => setViewMode('runs')}
           >
-            {isEn ? '📼 Runs Archive Replay' : '📼 运行录档与视频复盘'}
+            {isEn ? '📼 Runs Video Replay' : '📼 运行录档与视频复盘'}
           </button>
-          {viewMode === 'live' ? (
+          <button
+            type="button"
+            className={`eng-chip-btn ${viewMode === 'live' ? 'tone-primary' : ''}`}
+            onClick={() => setViewMode('live')}
+          >
+            {isEn ? `📡 Raw Event Stream (${traces.length})` : `📡 原始事件流 (${traces.length})`}
+          </button>
+
+          {viewMode === 'sessions' ? (
+            <>
+              <button
+                type="button"
+                className="eng-btn"
+                onClick={() => {
+                  onRefresh()
+                  void loadSessionsList()
+                  if (selectedSessionKey) void loadSessionDetail(selectedSessionKey)
+                }}
+              >
+                {sessionsLoading ? (isEn ? 'Loading…' : '刷新中…') : isEn ? 'Refresh' : '刷新'}
+              </button>
+              <button type="button" className="eng-btn" disabled={!sessionDetail} onClick={exportSanitizedJson}>
+                {isEn ? 'Export Session JSON' : '导出本会话 JSON'}
+              </button>
+              <button
+                type="button"
+                className="eng-btn"
+                disabled={traces.length === 0}
+                onClick={() => {
+                  onClear()
+                  setSessionsList([])
+                  setSessionDetail(null)
+                  setSelectedSessionKey(null)
+                }}
+              >
+                {isEn ? 'Clear Logs' : '清空记录'}
+              </button>
+            </>
+          ) : viewMode === 'live' ? (
             <>
               <button type="button" className="eng-btn" onClick={onRefresh}>
                 {isEn ? 'Refresh' : '刷新'}
@@ -286,7 +609,316 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
         </div>
       </div>
 
-      {viewMode === 'runs' ? (
+      {viewMode === 'sessions' ? (
+        <>
+          <div className="eng-trace-toolbar">
+            <input
+              type="text"
+              className="eng-input eng-trace-search"
+              value={sessionSearch}
+              onChange={(e) => setSessionSearch(e.target.value)}
+              placeholder={isEn ? 'Search sessions by prompt, session ID, or model…' : '按首句指令、Session ID 或模型名称搜索会话…'}
+            />
+            <label className="eng-inline-toggle">
+              <input
+                type="checkbox"
+                checked={includeSystemSessions}
+                onChange={(e) => setIncludeSystemSessions(e.target.checked)}
+              />
+              <span>{isEn ? 'Include standalone hardware/benchmark events' : '显示无对话的纯硬件/评测事件'}</span>
+            </label>
+            <span className="eng-mono-muted">
+              {isEn ? `${filteredSessions.length} session(s) · newest on top` : `共 ${filteredSessions.length} 个会话 · 最新在顶`}
+            </span>
+          </div>
+
+          <div className="eng-trace-split">
+            {/* Left Sidebar: Sessions List (Newest First) */}
+            <div className="eng-card eng-trace-list-pane">
+              <div className="eng-card-hd">
+                <span>{isEn ? 'Sessions (Newest First)' : '会话列表（最新在最上）'}</span>
+              </div>
+              <div className="eng-trace-list">
+                {filteredSessions.length === 0 ? (
+                  <div className="eng-empty-state">
+                    {isEn
+                      ? 'No sessions recorded yet. Send a command in Cockpit or click "New Chat" to create a new session.'
+                      : '暂无会话日志。在「🏠 主控台」发送指令或点击「新对话」开启新会话后，这里将按时间倒序自动归档每个会话。'}
+                  </div>
+                ) : (
+                  filteredSessions.map((sess) => (
+                    <button
+                      key={sess.session_key}
+                      type="button"
+                      className={`eng-trace-row ${selectedSessionKey === sess.session_key ? 'selected' : ''} st-${sess.status}`}
+                      onClick={() => {
+                        setSelectedSessionKey(sess.session_key)
+                        setShowHwEvents(false)
+                        setShowRawSessionJson(false)
+                      }}
+                    >
+                      <div className="eng-trace-row-top">
+                        <span className={`eng-kind-badge ${sess.is_system_only ? 'kind-vla_ipc' : 'kind-llm_turn'}`}>
+                          {sess.is_system_only ? 'SYS' : isEn ? 'SESSION' : '会话'}
+                        </span>
+                        <strong className="eng-trace-row-title">{sess.title}</strong>
+                        <span className="eng-mono-muted">{shortDateTime(sess.last_timestamp_iso)}</span>
+                      </div>
+                      <div className="eng-trace-row-mid">
+                        {sess.session_key}
+                        {sess.models.length > 0 ? ` · ${sess.models.join(', ')}` : ''}
+                      </div>
+                      <div className="eng-trace-row-foot">
+                        <div className="eng-trace-row-tags">
+                          <span className="eng-pill neutral">
+                            {isEn ? `${sess.turn_count} turns` : `${sess.turn_count} 轮对话`}
+                          </span>
+                          {sess.tool_call_count > 0 && (
+                            <span className="eng-pill ok">
+                              ⚙ {sess.tool_call_count}{isEn ? ' tools' : ' 工具'}
+                            </span>
+                          )}
+                          {sess.vlm_count > 0 && (
+                            <span className="eng-pill ok">
+                              👁 {sess.vlm_count}{isEn ? ' VLM' : ' 识物'}
+                            </span>
+                          )}
+                          {sess.has_reasoning && (
+                            <span className="eng-pill cot">{isEn ? '🧠 CoT' : '🧠 思维链'}</span>
+                          )}
+                          {sess.status === 'error' && <span className="eng-pill err">ERR</span>}
+                          {sess.status === 'warning' && <span className="eng-pill warn">WARN</span>}
+                        </div>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Right Pane: Selected Session Conversation + Full Thinking Chain + Tool/VLM Calls */}
+            <div className="eng-card eng-trace-detail-pane">
+              {sessionDetailLoading ? (
+                <div className="eng-empty-state">{isEn ? 'Loading session details…' : '正在加载该会话详情…'}</div>
+              ) : !sessionDetail ? (
+                <div className="eng-empty-state">
+                  {isEn
+                    ? 'Select a session on the left to inspect its full conversation, step-by-step thinking chain, VLM vision analysis, and tool calls.'
+                    : '在左侧点击任意会话，即可查看该会话的完整对话、逐步骤思维链、VLM 看图分析与工具调用详情。'}
+                </div>
+              ) : (
+                <div className="eng-trace-detail-scroll">
+                  <div className="eng-trace-detail-hd">
+                    <div>
+                      <strong>🗂 {sessionDetail.title}</strong>
+                      <div className="eng-mono-muted" style={{ marginTop: 4 }}>
+                        Session: {sessionDetail.session_key} · {shortDateTime(sessionDetail.started_at_iso)} →{' '}
+                        {shortDateTime(sessionDetail.last_timestamp_iso)}
+                        {sessionDetail.models.length > 0 ? ` · ${sessionDetail.models.join(' / ')}` : ''}
+                      </div>
+                    </div>
+                    <div className="eng-trace-detail-badges">
+                      <span
+                        className={`eng-pill ${
+                          sessionDetail.status === 'ok'
+                            ? 'ok'
+                            : sessionDetail.status === 'error'
+                              ? 'err'
+                              : 'warn'
+                        }`}
+                      >
+                        {sessionDetail.status.toUpperCase()}
+                      </span>
+                      <span className="eng-pill neutral">
+                        {sessionDetail.turn_count} {isEn ? 'turns' : '轮'} · {sessionDetail.tool_call_count}{' '}
+                        {isEn ? 'tools' : '工具'} · {sessionDetail.vlm_count} VLM
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Chronological Conversation Turns */}
+                  {sessionDetail.turns.length === 0 ? (
+                    <div className="eng-muted-box">
+                      {isEn
+                        ? 'This session contains only hardware/IPC state events (expand below).'
+                        : '该会话仅包含硬件连接/IPC 状态事件，请展开下方硬件事件列表查看。'}
+                    </div>
+                  ) : (
+                    <div className="eng-sess-turns-list">
+                      {sessionDetail.turns.map((turn, idx) => {
+                        const tUsage =
+                          turn.llm_meta && typeof turn.llm_meta.usage === 'object'
+                            ? (turn.llm_meta.usage as Record<string, number>)
+                            : null
+                        const jsonOpen = Boolean(expandedTurnJson[turn.turn_id])
+                        return (
+                          <div key={turn.turn_id} className={`eng-sess-turn-card st-${turn.status}`}>
+                            <div className="eng-sess-turn-hd">
+                              <div className="eng-sess-turn-hd-left">
+                                <span className="eng-pill neutral">
+                                  {isEn ? `Turn #${idx + 1}` : `第 ${idx + 1} 轮`}
+                                </span>
+                                <strong>{turn.model || turn.provider || 'Agent'}</strong>
+                                {turn.react_rounds > 0 && (
+                                  <span className="eng-pill ok">ReAct {turn.react_rounds}R</span>
+                                )}
+                                <span
+                                  className={`eng-pill ${
+                                    turn.status === 'ok' ? 'ok' : turn.status === 'error' ? 'err' : 'warn'
+                                  }`}
+                                >
+                                  {turn.status.toUpperCase()}
+                                </span>
+                              </div>
+                              <div className="eng-mono-muted">
+                                {shortTime(turn.started_at_iso)}
+                                {turn.latency_ms !== null ? ` · ${(turn.latency_ms / 1000).toFixed(2)}s` : ''}
+                                {tUsage
+                                  ? ` · in:${tUsage.input_tokens ?? 0} cot:${tUsage.reasoning_tokens ?? 0} out:${tUsage.output_tokens ?? 0}`
+                                  : ''}
+                              </div>
+                            </div>
+
+                            {/* User Prompt */}
+                            {turn.user_text && (
+                              <div className="eng-sess-user-msg">
+                                <span className="eng-sess-role-tag user">{isEn ? '👤 User' : '👤 用户'}</span>
+                                <div className="eng-pre-wrap">{turn.user_text}</div>
+                              </div>
+                            )}
+
+                            {/* Comprehensive Step-by-Step Thinking Chain & Vision/Tool Calls */}
+                            {turn.harness_steps.length > 0 && (
+                              <div className="eng-trace-section" style={{ marginTop: 8, marginBottom: 8 }}>
+                                <h4>
+                                  {isEn
+                                    ? `⛓ Complete Thinking Chain & Tool Execution (${turn.harness_steps.length} steps)`
+                                    : `⛓ 完整思维链与执行步骤（${turn.harness_steps.length} 步）`}
+                                </h4>
+                                <ol className="eng-step-timeline">
+                                  {turn.harness_steps.map((st) => (
+                                    <li key={st.step} className={`eng-step-item st-${st.status}`}>
+                                      <span className="eng-step-num">{st.step}</span>
+                                      <div className="eng-step-content">
+                                        <div className="eng-step-top">
+                                          <strong>{st.label}</strong>
+                                          <span className="eng-step-stage">{st.stage}</span>
+                                          <span className="eng-step-ms">{st.latency_ms} ms</span>
+                                        </div>
+                                        <StepThoughtDetails step={st} isEn={isEn} />
+                                      </div>
+                                    </li>
+                                  ))}
+                                </ol>
+                              </div>
+                            )}
+
+                            {/* Full Consolidated Reasoning Text (if not already completely captured inside steps) */}
+                            {turn.reasoning && (
+                              <details className="eng-sess-details">
+                                <summary>
+                                  {isEn
+                                    ? `🧠 Full Consolidated Reasoning Transcript (${turn.reasoning.length} chars)`
+                                    : `🧠 完整思考链原文汇总（${turn.reasoning.length} 字）`}
+                                </summary>
+                                <pre className="eng-cot-pre" style={{ marginTop: 6 }}>
+                                  {turn.reasoning}
+                                </pre>
+                              </details>
+                            )}
+
+                            {/* Assistant Reply */}
+                            {turn.reply_text && (
+                              <div className="eng-sess-bot-msg">
+                                <span className="eng-sess-role-tag bot">{isEn ? '🤖 Alice' : '🤖 Alice 回复'}</span>
+                                <div className="eng-pre-wrap">{turn.reply_text}</div>
+                              </div>
+                            )}
+
+                            {/* Tool Call Raw Arguments & Results */}
+                            {turn.tool_calls.length > 0 && (
+                              <div style={{ marginTop: 6 }}>
+                                <button
+                                  type="button"
+                                  className="eng-mini-btn"
+                                  onClick={() =>
+                                    setExpandedTurnJson((prev) => ({ ...prev, [turn.turn_id]: !jsonOpen }))
+                                  }
+                                >
+                                  {jsonOpen ? '▾' : '▸'}{' '}
+                                  {isEn
+                                    ? `Tool Call I/O JSON (${turn.tool_calls.length})`
+                                    : `查看工具调用完整入参/出参 JSON（${turn.tool_calls.length} 次）`}
+                                </button>
+                                {jsonOpen && (
+                                  <pre className="eng-code-block" style={{ marginTop: 6 }}>
+                                    {JSON.stringify(turn.tool_calls, null, 2)}
+                                  </pre>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {/* Collapsible Hardware IPC & WS Events attached to this Session */}
+                  {sessionDetail.hardware_events.length > 0 && (
+                    <div className="eng-trace-section" style={{ marginTop: 12 }}>
+                      <button
+                        type="button"
+                        className="eng-mini-btn"
+                        onClick={() => setShowHwEvents((v) => !v)}
+                      >
+                        {showHwEvents ? '▾' : '▸'}{' '}
+                        {isEn
+                          ? `Hardware IPC & WS Events (${sessionDetail.hardware_events.length})`
+                          : `🔌 关联硬件 IPC / WS 状态事件（${sessionDetail.hardware_events.length} 条）`}
+                      </button>
+                      {showHwEvents && (
+                        <ol className="eng-step-timeline" style={{ marginTop: 8 }}>
+                          {sessionDetail.hardware_events.map((hw) => (
+                            <li key={hw.id} className={`eng-step-item st-${hw.status}`}>
+                              <span className="eng-step-num">{shortTime(hw.timestamp_iso)}</span>
+                              <div className="eng-step-content">
+                                <div className="eng-step-top">
+                                  <strong>{hw.title}</strong>
+                                  <span className="eng-step-stage">{kindLabel(hw.kind)}</span>
+                                </div>
+                                <div className="eng-step-detail">{hw.summary || hw.direction}</div>
+                              </div>
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Collapsible Raw Redacted Session JSON */}
+                  <div className="eng-trace-section" style={{ marginTop: 10 }}>
+                    <button
+                      type="button"
+                      className="eng-mini-btn"
+                      onClick={() => setShowRawSessionJson((v) => !v)}
+                    >
+                      {showRawSessionJson ? '▾' : '▸'}{' '}
+                      {isEn
+                        ? `Raw Redacted Session Events (${sessionDetail.raw_events.length})`
+                        : `{} 本会话全部原始脱敏报文（${sessionDetail.raw_events.length} 条）`}
+                    </button>
+                    {showRawSessionJson && (
+                      <pre className="eng-code-block" style={{ marginTop: 8 }}>
+                        {JSON.stringify(sessionDetail.raw_events, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      ) : viewMode === 'runs' ? (
         <>
           {runsStorage && (
             <div className="eng-trace-toolbar" style={{ justifyContent: 'space-between' }}>
@@ -388,7 +1020,6 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
                     </div>
                   </div>
 
-                  {/* Synchronized Video Player */}
                   {(runDetail.manifest.files?.video_files?.length ?? 0) > 0 ? (
                     <div className="eng-trace-section">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -424,7 +1055,6 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
                     </div>
                   )}
 
-                  {/* Recorded Dual-Track Audio */}
                   {(runDetail.manifest.files?.audio_files?.length ?? 0) > 0 && (
                     <div className="eng-trace-section">
                       <h4>{isEn ? '🎙 Dual-Track Voice Audio' : '🎙 语音双轨录音'}</h4>
@@ -443,7 +1073,6 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
                     </div>
                   )}
 
-                  {/* Exact VLM Input Frames Side-by-Side with Grounded JSON */}
                   {runDetail.vlm_inspections.length > 0 && (
                     <div className="eng-trace-section">
                       <h4>
@@ -453,9 +1082,13 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
                       </h4>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                         {runDetail.vlm_inspections.map((insp, idx) => {
-                          const frames = (insp.frame_files && typeof insp.frame_files === 'object'
-                            ? insp.frame_files
-                            : {}) as Record<string, string>
+                          const frames = (
+                            (insp.frames && typeof insp.frames === 'object'
+                              ? insp.frames
+                              : insp.frame_files && typeof insp.frame_files === 'object'
+                                ? insp.frame_files
+                                : {}) as Record<string, string>
+                          )
                           const tMs = typeof insp.t_rel_ms === 'number' ? insp.t_rel_ms : 0
                           return (
                             <div key={String(insp.inspection_id ?? idx)} className="eng-io-box">
@@ -477,7 +1110,7 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
                                   </div>
                                 ))}
                                 <pre className="eng-code-block" style={{ flex: 1, minWidth: 220, margin: 0, maxHeight: 165 }}>
-                                  {JSON.stringify(insp.parsed ?? {}, null, 2)}
+                                  {JSON.stringify(insp.inventory ?? insp.parsed ?? {}, null, 2)}
                                 </pre>
                               </div>
                             </div>
@@ -487,7 +1120,6 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
                     </div>
                   )}
 
-                  {/* Unified Correlated Timeline (click to seek video) */}
                   <div className="eng-trace-section">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                       <h4>
@@ -540,241 +1172,231 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
         </>
       ) : (
         <>
-          {/* Filter & Search Bar */}
-      <div className="eng-trace-toolbar">
-        <div className="eng-filter-pills">
-          {KIND_FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              className={`eng-chip-btn ${kindFilter === f.id ? 'tone-primary' : ''}`}
-              onClick={() => setKindFilter(f.id)}
-            >
-              {isEn ? f.en : f.zh}
-            </button>
-          ))}
-        </div>
-        <input
-          type="text"
-          className="eng-input eng-trace-search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={isEn ? 'Search steps, tool names, prompts, models, turn_id…' : '搜索流程步骤、工具名、指令、模型、turn_id…'}
-        />
-        <span className="eng-mono-muted">
-          {isEn ? `Showing ${filtered.length} / ${traces.length}` : `显示 ${filtered.length} / ${traces.length} 条`}
-        </span>
-      </div>
-
-      {/* Master-Detail Split */}
-      <div className="eng-trace-split">
-        <div className="eng-card eng-trace-list-pane">
-          <div className="eng-card-hd">
-            <span>{isEn ? 'Live Interaction Feed (Newest First)' : '实时交互事件流（最新在顶）'}</span>
+          <div className="eng-trace-toolbar">
+            <div className="eng-filter-pills">
+              {KIND_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`eng-chip-btn ${kindFilter === f.id ? 'tone-primary' : ''}`}
+                  onClick={() => setKindFilter(f.id)}
+                >
+                  {isEn ? f.en : f.zh}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              className="eng-input eng-trace-search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={isEn ? 'Search steps, tool names, prompts, models, turn_id…' : '搜索流程步骤、工具名、指令、模型、turn_id…'}
+            />
+            <span className="eng-mono-muted">
+              {isEn ? `Showing ${filtered.length} / ${traces.length}` : `显示 ${filtered.length} / ${traces.length} 条`}
+            </span>
           </div>
-          <div className="eng-trace-list">
-            {filtered.length === 0 ? (
-              <div className="eng-empty-state">
-                {isEn
-                  ? 'No trace records yet. Switch back to "🏠 Cockpit" and send a command (e.g. "Scan the station" or "Return to rest") to inspect the live Harness chain, tool payloads, and VLA IPC frames.'
-                  : '暂无交互记录。切回「🏠 主控台」发送一条指令（如“扫描台面”或“回到 rest”），此处将实时捕获完整 Harness 步骤链、工具入参/出参与 VLA IPC 报文。'}
+
+          <div className="eng-trace-split">
+            <div className="eng-card eng-trace-list-pane">
+              <div className="eng-card-hd">
+                <span>{isEn ? 'Live Interaction Feed (Newest First)' : '原始交互事件流（最新在顶）'}</span>
               </div>
-            ) : (
-              filtered.map((item) => {
-                const stepsCount = extractHarnessSteps(item.payload).length
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`eng-trace-row ${selected?.id === item.id ? 'selected' : ''} st-${item.status}`}
-                    onClick={() => setSelectedId(item.id)}
-                  >
-                    <div className="eng-trace-row-top">
-                      <span className={`eng-kind-badge kind-${item.kind}`}>{kindLabel(item.kind)}</span>
-                      <strong className="eng-trace-row-title">
-                        #{item.seq} {item.title}
+              <div className="eng-trace-list">
+                {filtered.length === 0 ? (
+                  <div className="eng-empty-state">
+                    {isEn
+                      ? 'No trace records yet. Switch back to "🏠 Cockpit" and send a command to inspect the live Harness chain.'
+                      : '暂无交互记录。切回「🏠 主控台」发送一条指令后，此处将实时捕获完整 Harness 步骤链、工具入参/出参与 VLA IPC 报文。'}
+                  </div>
+                ) : (
+                  filtered.map((item) => {
+                    const stepsCount = extractHarnessSteps(item.payload).length
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`eng-trace-row ${selected?.id === item.id ? 'selected' : ''} st-${item.status}`}
+                        onClick={() => setSelectedId(item.id)}
+                      >
+                        <div className="eng-trace-row-top">
+                          <span className={`eng-kind-badge kind-${item.kind}`}>{kindLabel(item.kind)}</span>
+                          <strong className="eng-trace-row-title">
+                            #{item.seq} {item.title}
+                          </strong>
+                          <span className="eng-mono-muted">{shortTime(item.timestamp_iso)}</span>
+                        </div>
+                        <div className="eng-trace-row-mid">{item.direction}</div>
+                        <div className="eng-trace-row-foot">
+                          <span className="eng-trace-row-sum">{item.summary || '—'}</span>
+                          <div className="eng-trace-row-tags">
+                            {stepsCount > 0 && <span className="eng-pill ok">⛓ {stepsCount}{isEn ? ' steps' : '步'}</span>}
+                            {item.has_reasoning && (
+                              <span className="eng-pill cot">
+                                🧠 {isEn ? `CoT ${item.reasoning.length}c` : `思考 ${item.reasoning.length}字`}
+                              </span>
+                            )}
+                            {item.latency_ms !== null && <span className="eng-pill neutral">{item.latency_ms} ms</span>}
+                          </div>
+                        </div>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="eng-card eng-trace-detail-pane">
+              {!selected ? (
+                <div className="eng-empty-state">
+                  {isEn
+                    ? 'Select any trace record on the left to inspect its step-by-step Harness execution chain, latencies, and redacted JSON payload.'
+                    : '在左侧点击任意交互记录以查看 Harness 逐步骤执行链、耗时拆解与完整脱敏 JSON。'}
+                </div>
+              ) : (
+                <div className="eng-trace-detail-scroll">
+                  <div className="eng-trace-detail-hd">
+                    <div>
+                      <span className={`eng-kind-badge kind-${selected.kind}`}>{kindLabel(selected.kind)}</span>{' '}
+                      <strong>
+                        #{selected.seq} {selected.title}
                       </strong>
-                      <span className="eng-mono-muted">{shortTime(item.timestamp_iso)}</span>
-                    </div>
-                    <div className="eng-trace-row-mid">{item.direction}</div>
-                    <div className="eng-trace-row-foot">
-                      <span className="eng-trace-row-sum">{item.summary || '—'}</span>
-                      <div className="eng-trace-row-tags">
-                        {stepsCount > 0 && <span className="eng-pill ok">⛓ {stepsCount}{isEn ? ' steps' : '步'}</span>}
-                        {item.has_reasoning && (
-                          <span className="eng-pill cot">
-                            🧠 {isEn ? `CoT ${item.reasoning.length}c` : `思考 ${item.reasoning.length}字`}
-                          </span>
-                        )}
-                        {item.latency_ms !== null && <span className="eng-pill neutral">{item.latency_ms} ms</span>}
+                      <div className="eng-mono-muted" style={{ marginTop: 4 }}>
+                        {selected.direction} · {selected.timestamp_iso}
                       </div>
                     </div>
-                  </button>
-                )
-              })
-            )}
-          </div>
-        </div>
-
-        <div className="eng-card eng-trace-detail-pane">
-          {!selected ? (
-            <div className="eng-empty-state">
-              {isEn
-                ? 'Select any trace record on the left to inspect its step-by-step Harness execution chain, latencies, and redacted JSON payload.'
-                : '在左侧点击任意交互记录以查看 Harness 逐步骤执行链、耗时拆解与完整脱敏 JSON。'}
-            </div>
-          ) : (
-            <div className="eng-trace-detail-scroll">
-              <div className="eng-trace-detail-hd">
-                <div>
-                  <span className={`eng-kind-badge kind-${selected.kind}`}>{kindLabel(selected.kind)}</span>{' '}
-                  <strong>
-                    #{selected.seq} {selected.title}
-                  </strong>
-                  <div className="eng-mono-muted" style={{ marginTop: 4 }}>
-                    {selected.direction} · {selected.timestamp_iso}
+                    <div className="eng-trace-detail-badges">
+                      <span className={`eng-pill ${selected.status === 'ok' ? 'ok' : selected.status === 'error' ? 'err' : 'warn'}`}>
+                        {selected.status.toUpperCase()}
+                      </span>
+                      {selected.latency_ms !== null && <span className="eng-pill neutral">{selected.latency_ms} ms</span>}
+                    </div>
                   </div>
-                </div>
-                <div className="eng-trace-detail-badges">
-                  <span className={`eng-pill ${selected.status === 'ok' ? 'ok' : selected.status === 'error' ? 'err' : 'warn'}`}>
-                    {selected.status.toUpperCase()}
-                  </span>
-                  {selected.latency_ms !== null && <span className="eng-pill neutral">{selected.latency_ms} ms</span>}
-                </div>
-              </div>
 
-              {(usage || llmMeta || cameraViews.length > 0) && (
-                <div className="eng-trace-metrics">
-                  {selected.model && (
-                    <div>
-                      <span>{isEn ? 'Model' : '模型'}</span>
-                      <strong>{selected.model}</strong>
-                    </div>
-                  )}
-                  {apiModeStr && (
-                    <div>
-                      <span>{isEn ? 'API Mode' : 'API 协议'}</span>
-                      <strong>{apiModeStr}</strong>
-                    </div>
-                  )}
-                  {cameraViews.length > 0 && (
-                    <div>
-                      <span>{isEn ? 'AI Vision Views' : 'AI 视觉视角'}</span>
-                      <strong>
-                        {cameraViews.map((v) => v.toUpperCase()).join(' + ')}
-                        {isEn ? ' (No MAIN)' : '（不含 MAIN）'}
-                      </strong>
-                    </div>
-                  )}
-                  {ttftMs !== null && (
-                    <div>
-                      <span>{isEn ? 'TTFT' : '首字延迟 TTFT'}</span>
-                      <strong>{ttftMs} ms</strong>
-                    </div>
-                  )}
-                  {usage && (
-                    <div>
-                      <span>Input Tokens</span>
-                      <strong>{usage.input_tokens ?? 0}</strong>
-                    </div>
-                  )}
-                  {usage && (
-                    <div>
-                      <span>Output Tokens</span>
-                      <strong>{usage.output_tokens ?? 0}</strong>
-                    </div>
-                  )}
-                  {usage && (usage.reasoning_tokens ?? 0) > 0 && (
-                    <div>
-                      <span>Model Thinking Tokens</span>
-                      <strong>{usage.reasoning_tokens}</strong>
-                    </div>
-                  )}
-                  {guardToolStr && (
-                    <div>
-                      <span>Action Guard</span>
-                      <strong>{guardToolStr}</strong>
-                    </div>
-                  )}
-                  {followupErrStr && (
-                    <div>
-                      <span>{isEn ? 'Round-2 Error' : 'Round-2 错误'}</span>
-                      <strong>{followupErrStr}</strong>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Primary Debug Artifact: Harness Step-by-Step Execution Chain */}
-              {selectedSteps.length > 0 && (
-                <div className="eng-trace-section">
-                  <h4>
-                    {isEn
-                      ? `⛓ Harness Execution Chain (${selectedSteps.length} steps)`
-                      : `⛓ Harness 编排流程链（${selectedSteps.length} 步全链路留档）`}
-                  </h4>
-                  <ol className="eng-step-timeline">
-                    {selectedSteps.map((st) => (
-                      <li key={st.step} className={`eng-step-item st-${st.status}`}>
-                        <span className="eng-step-num">{st.step}</span>
-                        <div className="eng-step-content">
-                          <div className="eng-step-top">
-                            <strong>{st.label}</strong>
-                            <span className="eng-step-stage">{st.stage}</span>
-                            <span className="eng-step-ms">{st.latency_ms} ms</span>
-                          </div>
-                          <div className="eng-step-detail">{st.detail}</div>
+                  {(usage || llmMeta || cameraViews.length > 0) && (
+                    <div className="eng-trace-metrics">
+                      {selected.model && (
+                        <div>
+                          <span>{isEn ? 'Model' : '模型'}</span>
+                          <strong>{selected.model}</strong>
                         </div>
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              )}
-
-              {/* Optional Model-Side Deep Thinking Block */}
-              {selected.has_reasoning ? (
-                <div className="eng-trace-section">
-                  <h4>{isEn ? '🧠 Model Deep-Reasoning Output' : '🧠 模型侧深度思考文本（可选开启）'}</h4>
-                  <pre className="eng-cot-pre">{selected.reasoning}</pre>
-                </div>
-              ) : selected.kind === 'llm_turn' ? (
-                <div className="eng-muted-box">
-                  {isEn ? (
-                    <>
-                      This turn ran in low-latency mode without emitted reasoning tokens. To inspect model CoT, set Think to <code>low/medium/high</code> or switch to <code>DeepSeek</code> in the Cockpit header.
-                    </>
-                  ) : (
-                    <>
-                      当前 API 运行在极速低延迟模式（模型侧深度思考关闭以加快响应）；如需查看模型内部思考草稿，可在主控台右侧将「思考」切换为 <code>low/medium/high</code> 或切换 <code>DeepSeek</code>。
-                    </>
+                      )}
+                      {apiModeStr && (
+                        <div>
+                          <span>{isEn ? 'API Mode' : 'API 协议'}</span>
+                          <strong>{apiModeStr}</strong>
+                        </div>
+                      )}
+                      {cameraViews.length > 0 && (
+                        <div>
+                          <span>{isEn ? 'AI Vision Views' : 'AI 视觉视角'}</span>
+                          <strong>
+                            {cameraViews.map((v) => v.toUpperCase()).join(' + ')}
+                            {isEn ? ' (No MAIN)' : '（不含 MAIN）'}
+                          </strong>
+                        </div>
+                      )}
+                      {ttftMs !== null && (
+                        <div>
+                          <span>{isEn ? 'TTFT' : '首字延迟 TTFT'}</span>
+                          <strong>{ttftMs} ms</strong>
+                        </div>
+                      )}
+                      {usage && (
+                        <div>
+                          <span>Input Tokens</span>
+                          <strong>{usage.input_tokens ?? 0}</strong>
+                        </div>
+                      )}
+                      {usage && (
+                        <div>
+                          <span>Output Tokens</span>
+                          <strong>{usage.output_tokens ?? 0}</strong>
+                        </div>
+                      )}
+                      {usage && (usage.reasoning_tokens ?? 0) > 0 && (
+                        <div>
+                          <span>Model Thinking Tokens</span>
+                          <strong>{usage.reasoning_tokens}</strong>
+                        </div>
+                      )}
+                      {guardToolStr && (
+                        <div>
+                          <span>Action Guard</span>
+                          <strong>{guardToolStr}</strong>
+                        </div>
+                      )}
+                      {followupErrStr && (
+                        <div>
+                          <span>{isEn ? 'Round-2 Error' : 'Round-2 错误'}</span>
+                          <strong>{followupErrStr}</strong>
+                        </div>
+                      )}
+                    </div>
                   )}
-                </div>
-              ) : null}
 
-              {selected.kind === 'llm_turn' && (
-                <div className="eng-trace-section">
-                  <h4>{isEn ? 'User Prompt & Final Reply' : '对话输入与最终回复'}</h4>
-                  <div className="eng-io-pair">
-                    <div>
-                      <span className="eng-io-label">{isEn ? 'User Input' : '用户输入 (User)'}</span>
-                      <div className="eng-io-box">{String(selected.payload.user_text ?? '')}</div>
+                  {selectedSteps.length > 0 && (
+                    <div className="eng-trace-section">
+                      <h4>
+                        {isEn
+                          ? `⛓ Harness Execution Chain (${selectedSteps.length} steps)`
+                          : `⛓ Harness 编排流程链（${selectedSteps.length} 步全链路留档）`}
+                      </h4>
+                      <ol className="eng-step-timeline">
+                        {selectedSteps.map((st) => (
+                          <li key={st.step} className={`eng-step-item st-${st.status}`}>
+                            <span className="eng-step-num">{st.step}</span>
+                            <div className="eng-step-content">
+                              <div className="eng-step-top">
+                                <strong>{st.label}</strong>
+                                <span className="eng-step-stage">{st.stage}</span>
+                                <span className="eng-step-ms">{st.latency_ms} ms</span>
+                              </div>
+                              <StepThoughtDetails step={st} isEn={isEn} />
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
                     </div>
-                    <div>
-                      <span className="eng-io-label">{isEn ? 'Alice Reply (Assistant)' : 'Alice 回复 (Assistant)'}</span>
-                      <div className="eng-io-box">{String(selected.payload.reply ?? '')}</div>
+                  )}
+
+                  {selected.has_reasoning ? (
+                    <div className="eng-trace-section">
+                      <h4>{isEn ? '🧠 Model Deep-Reasoning Output' : '🧠 模型侧深度思考与视觉分析'}</h4>
+                      <pre className="eng-cot-pre">{selected.reasoning}</pre>
                     </div>
+                  ) : selected.kind === 'llm_turn' ? (
+                    <div className="eng-muted-box">
+                      {isEn
+                        ? 'No model-side reasoning text emitted for this turn. Check the step-by-step chain above or switch Think to low/medium/high.'
+                        : '该轮未返回独立推理文本；可查看上方每步决策依据，或在主控台将「思考」设为 low/medium/high。'}
+                    </div>
+                  ) : null}
+
+                  {selected.kind === 'llm_turn' && (
+                    <div className="eng-trace-section">
+                      <h4>{isEn ? 'User Prompt & Final Reply' : '对话输入与最终回复'}</h4>
+                      <div className="eng-io-pair">
+                        <div>
+                          <span className="eng-io-label">{isEn ? 'User Input' : '用户输入 (User)'}</span>
+                          <div className="eng-io-box">{String(selected.payload.user_text ?? '')}</div>
+                        </div>
+                        <div>
+                          <span className="eng-io-label">{isEn ? 'Alice Reply (Assistant)' : 'Alice 回复 (Assistant)'}</span>
+                          <div className="eng-io-box">{String(selected.payload.reply ?? '')}</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="eng-trace-section">
+                    <h4>{isEn ? 'Full Redacted Structured Payload' : '完整结构化交互载荷（已自动脱敏）'}</h4>
+                    <pre className="eng-code-block">{JSON.stringify(selected.payload, null, 2)}</pre>
                   </div>
                 </div>
               )}
-
-              <div className="eng-trace-section">
-                <h4>{isEn ? 'Full Redacted Structured Payload' : '完整结构化交互载荷（已自动脱敏）'}</h4>
-                <pre className="eng-code-block">{JSON.stringify(selected.payload, null, 2)}</pre>
-              </div>
             </div>
-          )}
-        </div>
-      </div>
+          </div>
         </>
       )}
     </div>

@@ -1788,10 +1788,22 @@ class VlaSupervisorManager:
                 "snapshot": self.snapshot(),
             }
         )
+        active_pol_id = (
+            self.vla_capabilities.policy_id
+            if self.vla_capabilities is not None and self.vla_capabilities.policy_id
+            else settings.robot.policy_id
+        )
+        active_pol_family = (
+            self.vla_capabilities.policy_family
+            if self.vla_capabilities is not None and self.vla_capabilities.policy_family
+            else settings.robot.policy_family
+        )
         return {
             "ok": ok,
             "cancelled": cancelled,
             "pick_id": item.id,
+            "policy_id": active_pol_id,
+            "policy_family": active_pol_family,
             "sku_id": sku_id,
             "name_zh": entry.short_name_zh,
             "target_bin": entry.target_bin,
@@ -1805,6 +1817,7 @@ class VlaSupervisorManager:
             "in_rest_envelope": in_rest,
             "max_rest_delta_deg": max_delta,
             "final_joints_deg": final_joints,
+            "rest_watcher": res.get("rest_watcher"),
             "error": res.get("error"),
         }
 
