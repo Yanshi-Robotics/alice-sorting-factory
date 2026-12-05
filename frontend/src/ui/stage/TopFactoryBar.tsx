@@ -29,6 +29,8 @@ export interface TopFactoryBarProps {
   onOpenCompareModal?: () => void
   onOpenRecordingSettings?: () => void
   onEstopClick: () => void
+  backendOffline?: boolean
+  onDisconnectClick?: () => void
 }
 
 function workerStatusText(snapshot: StationSnapshot): string {
@@ -99,6 +101,8 @@ export function TopFactoryBar({
   onOpenCompareModal,
   onOpenRecordingSettings,
   onEstopClick,
+  backendOffline = false,
+  onDisconnectClick,
 }: TopFactoryBarProps) {
   if (pureShowcase) {
     return (
@@ -123,8 +127,8 @@ export function TopFactoryBar({
       <header className="top-cyber-bar">
         <div className="top-left-group">
           <span className="brand-chip">STATION-01 · ALICE SORTING</span>
-          <span className={`vla-pill state-${snapshot.estop_latched ? 'estop' : snapshot.worker_state}`}>
-            {workerStatusText(snapshot)}
+          <span className={`vla-pill state-${backendOffline ? 'estop' : snapshot.estop_latched ? 'estop' : snapshot.worker_state}`}>
+            {backendOffline ? '🔌 服务已断开 · 重连中' : workerStatusText(snapshot)}
           </span>
           <button
             type="button"
@@ -207,6 +211,17 @@ export function TopFactoryBar({
           <button type="button" className="ghost-cyber-btn" onClick={onOpenSettings}>
             ⚙ 设置
           </button>
+          {onDisconnectClick && !backendOffline && (
+            <button
+              type="button"
+              className="ghost-cyber-btn"
+              onClick={onDisconnectClick}
+              title="安全断开 SO-101 真机、释放力矩（卸力）并返回入场门禁"
+              style={{ borderColor: 'rgba(248, 113, 113, 0.55)', color: '#fecaca' }}
+            >
+              ⏏ 断开
+            </button>
+          )}
           <button type="button" className="estop-cyber-btn" onClick={onEstopClick}>
             {snapshot.estop_latched ? '解除急停' : '🛑 急停 (Esc)'}
           </button>

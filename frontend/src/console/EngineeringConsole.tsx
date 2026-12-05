@@ -20,9 +20,11 @@ import {
   type WarmupStageInfo,
 } from '../types/factory'
 import {
+  INITIAL_PASSIVE_DISCONNECT,
   applyDisconnectToGateSnapshot,
   applyEstopLatchSnapshot,
   applyEstopResumeSnapshot,
+  computeConnectionGuardState,
   isChatPanelFrozen,
   isRealWorkerConnected,
   shouldAutoEnterOnGatePass,
@@ -31,6 +33,7 @@ import {
   shouldTriggerEscEstop,
   type DashboardTab,
   type GateVerdictState,
+  type PassiveDisconnectState,
 } from './estopGateState'
 import { HarnessFlowView } from './HarnessFlowView'
 import {
@@ -449,9 +452,16 @@ interface ChatTurnMeta {
   routeDegradationReason?: string
 }
 
+interface WatchLoopLogEntry {
+  ts: string
+  icon: string
+  text: string
+  tone?: 'info' | 'hand' | 'ok'
+}
+
 interface ChatMessageItem {
   id: string
-  role: 'user' | 'assistant' | 'event'
+  role: 'user' | 'assistant' | 'event' | 'watch_loop'
   text: string
   reasoning?: string
   harnessSteps?: HarnessStepRecord[]
@@ -460,6 +470,9 @@ interface ChatMessageItem {
   tools?: ToolTraceCard[]
   meta?: ChatTurnMeta
   sev?: 'info' | 's0' | 'ok' | 'err'
+  watchEntries?: WatchLoopLogEntry[]
+  watchStatus?: 'watching' | 'woken' | 'stopped'
+  watchTicks?: number
 }
 
 interface HealthSummary {
@@ -631,6 +644,9 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const [traces, setTraces] = useState<DebugTraceEntry[]>([])
   const [streamRev, setStreamRev] = useState<number>(1)
   const [wsConnected, setWsConnected] = useState<boolean>(false)
+  const [passiveDisconnect, setPassiveDisconnect] = useState<PassiveDisconnectState>(INITIAL_PASSIVE_DISCONNECT)
+  const [retryingConnection, setRetryingConnection] = useState<boolean>(false)
+  const [expandedWatchCards, setExpandedWatchCards] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState<string | null>(null)
   const [preflightOpen, setPreflightOpen] = useState<boolean>(false)
   const [logsOpen, setLogsOpen] = useState<boolean>(false)
@@ -681,8 +697,18 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const collisionLockedRef = useRef<boolean>(false)
   collisionLockedRef.current = Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked
   const autoSortDebounceRef = useRef<number | null>(null)
+  const handClearBackupTimerRef = useRef<number | null>(null)
+  const autoSortCooldownUntilRef = useRef<number>(0)
   const quietInspectInFlightRef = useRef<boolean>(false)
+  const activeWatchCardIdRef = useRef<string | null>(null)
+  const wasWsConnectedRef = useRef<boolean>(false)
+  const wsGraceTimerRef = useRef<number | null>(null)
+  const wsRetryCountRef = useRef<number>(0)
   const triggerAutoSortCycleRef = useRef<(reason: string) => void>(() => undefined)
+  const runQuietWatchInspectRef = useRef<(reason: string) => void>(() => undefined)
+  const appendWatchLogRef = useRef<
+    (icon: string, text: string, opts?: { tone?: WatchLoopLogEntry['tone']; status?: 'watching' | 'woken' | 'stopped'; incTick?: boolean }) => void
+  >(() => undefined)
   const stopAutoSortRef = useRef<(reason: string, opts?: { cancelTurn?: boolean; silent?: boolean }) => void>(
     () => undefined,
   )
@@ -892,8 +918,20 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       ws = new WebSocket(`${proto}//${window.location.host}/ws/state?role=debug`)
       ws.onopen = () => {
+        const wasOffline = wasWsConnectedRef.current
+        wasWsConnectedRef.current = true
+        wsRetryCountRef.current = 0
+        if (wsGraceTimerRef.current !== null) {
+          window.clearTimeout(wsGraceTimerRef.current)
+          wsGraceTimerRef.current = null
+        }
         setWsConnected(true)
-        pushLog('ok', 'WS /ws/state connected')
+        setPassiveDisconnect(INITIAL_PASSIVE_DISCONNECT)
+        pushLog('ok', wasOffline ? 'WS /ws/state reconnected' : 'WS /ws/state connected')
+        if (wasOffline) {
+          pushChatEvent('ok', '✅ 已重新连接至后端服务，正在同步最新机械臂状态')
+          void refreshMeta()
+        }
       }
       ws.onmessage = (ev) => {
         try {
@@ -991,25 +1029,65 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                   typeof sentinel?.sentinel_hz === 'number' ? sentinel.sentinel_hz : prev.rates.s2SentinelHz,
               },
             }))
-            // Continuous Auto Sorting Mode: wake up when a new item settles on the green mat
+            // Continuous Auto Sorting Mode: full hand-feeding + mat-change + settle wakeup loop
+            const evType = String(evObj?.event_type ?? '')
             const handNow = typeof ws?.hand_present === 'boolean' ? ws.hand_present : handPresentRef.current
             const lockedNow =
               typeof ws?.collision_hard_locked === 'boolean' ? ws.collision_hard_locked : collisionLockedRef.current
-            if (
-              evObj?.event_type === 'MAT_CHANGED_SETTLED' &&
-              autoSortModeRef.current === 'watching' &&
-              !isStreamingRef.current &&
-              !handNow &&
-              !lockedNow &&
-              !snapshotRef.current.estop_latched
-            ) {
-              if (autoSortDebounceRef.current !== null) {
-                window.clearTimeout(autoSortDebounceRef.current)
+            if (autoSortModeRef.current === 'watching' && !snapshotRef.current.estop_latched && !lockedNow) {
+              if (evType === 'HUMAN_INTRUSION_DETECTED') {
+                if (autoSortDebounceRef.current !== null) {
+                  window.clearTimeout(autoSortDebounceRef.current)
+                  autoSortDebounceRef.current = null
+                }
+                if (handClearBackupTimerRef.current !== null) {
+                  window.clearTimeout(handClearBackupTimerRef.current)
+                  handClearBackupTimerRef.current = null
+                }
+                appendWatchLogRef.current(
+                  '🖐',
+                  '哨兵感知人手伸入绿垫放料，机械臂在 Rest 安全避让等待…',
+                  { tone: 'hand', status: 'watching' },
+                )
+              } else if (evType === 'HUMAN_CLEARED') {
+                appendWatchLogRef.current(
+                  '✅',
+                  '人手已离开绿垫，等待画面稳定并检测新料…',
+                  { tone: 'ok', status: 'watching' },
+                )
+                // Backup quiet VLM check 900ms after hand withdraws in case subtle item diff < 0.055
+                if (handClearBackupTimerRef.current !== null) {
+                  window.clearTimeout(handClearBackupTimerRef.current)
+                }
+                handClearBackupTimerRef.current = window.setTimeout(() => {
+                  handClearBackupTimerRef.current = null
+                  if (autoSortModeRef.current === 'watching' && !isStreamingRef.current && !handPresentRef.current) {
+                    runQuietWatchInspectRef.current('hand_cleared_confirm')
+                  }
+                }, 900)
+              } else if (evType === 'MAT_CHANGED_SETTLED' && !isStreamingRef.current && !handNow) {
+                if (handClearBackupTimerRef.current !== null) {
+                  window.clearTimeout(handClearBackupTimerRef.current)
+                  handClearBackupTimerRef.current = null
+                }
+                const evPayload = (evObj?.payload && typeof evObj.payload === 'object' ? evObj.payload : null) as Record<
+                  string,
+                  unknown
+                > | null
+                const diffNum = typeof evPayload?.mat_diff_score === 'number' ? evPayload.mat_diff_score : null
+                appendWatchLogRef.current(
+                  '🎯',
+                  `台面变化已静止稳定${diffNum !== null ? `（diff=${diffNum.toFixed(2)}）` : ''} → 立即唤醒 System-2 分拣！`,
+                  { tone: 'ok', status: 'woken' },
+                )
+                if (autoSortDebounceRef.current !== null) {
+                  window.clearTimeout(autoSortDebounceRef.current)
+                }
+                autoSortDebounceRef.current = window.setTimeout(() => {
+                  autoSortDebounceRef.current = null
+                  triggerAutoSortCycleRef.current('mat_changed_settled')
+                }, 350)
               }
-              autoSortDebounceRef.current = window.setTimeout(() => {
-                autoSortDebounceRef.current = null
-                triggerAutoSortCycleRef.current('mat_changed_settled')
-              }, 450)
             }
             return
           }
@@ -1123,6 +1201,16 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             if (msg.worker_state === 'disconnected' || msg.worker_state === 'fault') {
               stopAutoSortRef.current(`worker_${msg.worker_state}`, { cancelTurn: false, silent: true })
             }
+            if (msg.worker_state === 'fault' && isRealWorkerConnected(workerStateRef.current)) {
+              setPassiveDisconnect({
+                active: true,
+                dismissed: false,
+                kind: 'worker_fault',
+                reason: String(msg.worker_error ?? 'SO-101 硬件控制进程异常退出'),
+                sinceTs: nowTimeStr(),
+                retryCount: 0,
+              })
+            }
             pushLog('info', `[Worker] state -> ${msg.worker_state}${msg.worker_error ? ` (${msg.worker_error})` : ''}`)
             void refreshMeta()
           } else if (msg.type === 'policy_switched') {
@@ -1144,12 +1232,41 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
       }
       ws.onclose = () => {
         setWsConnected(false)
+        if (wasWsConnectedRef.current && !closed) {
+          wsRetryCountRef.current += 1
+          const nextAttempt = wsRetryCountRef.current
+          setPassiveDisconnect((prev) => (prev.active ? { ...prev, retryCount: nextAttempt } : prev))
+          if (wsGraceTimerRef.current === null) {
+            wsGraceTimerRef.current = window.setTimeout(() => {
+              wsGraceTimerRef.current = null
+              stopAutoSortRef.current('backend_ws_disconnected', { cancelTurn: false, silent: true })
+              abortRef.current?.abort()
+              setPreflightOpen(false)
+              setPassiveDisconnect((prev) =>
+                prev.active
+                  ? { ...prev, retryCount: wsRetryCountRef.current }
+                  : {
+                      active: true,
+                      dismissed: false,
+                      kind: 'backend_ws',
+                      reason: '后端服务或 WebSocket 通道 (/ws/state) 已中断（如终端已关闭程序）',
+                      sinceTs: nowTimeStr(),
+                      retryCount: wsRetryCountRef.current,
+                    },
+              )
+            }, 2200)
+          }
+        }
         if (!closed) setTimeout(connectWs, 1500)
       }
     }
     connectWs()
     return () => {
       closed = true
+      if (wsGraceTimerRef.current !== null) {
+        window.clearTimeout(wsGraceTimerRef.current)
+        wsGraceTimerRef.current = null
+      }
       ws?.close()
     }
   }, [pushChatEvent, pushLog, refreshMeta, refreshTraces])
@@ -1963,15 +2080,76 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     [isStreaming, pushLog, sessionId, snapshot.estop_latched],
   )
 
+  const appendWatchLog = useCallback(
+    (
+      icon: string,
+      text: string,
+      opts?: { tone?: WatchLoopLogEntry['tone']; status?: 'watching' | 'woken' | 'stopped'; incTick?: boolean },
+    ) => {
+      const ts = nowTimeStr()
+      const entry: WatchLoopLogEntry = { ts, icon, text, tone: opts?.tone ?? 'info' }
+      const existingId = activeWatchCardIdRef.current
+      if (!existingId) {
+        const newId = `watch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        activeWatchCardIdRef.current = newId
+        setExpandedWatchCards((prev) => ({ ...prev, [newId]: true }))
+        setMessages((prev) =>
+          [
+            ...prev,
+            {
+              id: newId,
+              role: 'watch_loop' as const,
+              text: `${icon} ${text}`,
+              ts,
+              watchEntries: [entry],
+              watchStatus: opts?.status ?? 'watching',
+              watchTicks: opts?.incTick ? 1 : 0,
+            },
+          ].slice(-100),
+        )
+      } else {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === existingId
+              ? {
+                  ...m,
+                  text: `${icon} ${text}`,
+                  ts,
+                  watchStatus: opts?.status ?? m.watchStatus ?? 'watching',
+                  watchTicks: (m.watchTicks ?? 0) + (opts?.incTick ? 1 : 0),
+                  watchEntries: [...(m.watchEntries ?? []), entry].slice(-12),
+                }
+              : m,
+          ),
+        )
+      }
+      if (opts?.status === 'woken' || opts?.status === 'stopped') {
+        activeWatchCardIdRef.current = null
+      }
+    },
+    [],
+  )
+  appendWatchLogRef.current = appendWatchLog
+
   const stopAutoSortMode = useCallback(
     (reason = 'operator_stop', opts?: { cancelTurn?: boolean; silent?: boolean }) => {
       if (autoSortDebounceRef.current !== null) {
         window.clearTimeout(autoSortDebounceRef.current)
         autoSortDebounceRef.current = null
       }
+      if (handClearBackupTimerRef.current !== null) {
+        window.clearTimeout(handClearBackupTimerRef.current)
+        handClearBackupTimerRef.current = null
+      }
       const wasOn = autoSortModeRef.current !== 'off'
       autoSortModeRef.current = 'off'
       setAutoSortMode('off')
+      if (activeWatchCardIdRef.current) {
+        appendWatchLog('⏹', isEn ? `Watch loop stopped (${reason})` : '已停止自动分拣循环值守', {
+          tone: 'info',
+          status: 'stopped',
+        })
+      }
       if (opts?.cancelTurn) {
         void cancelActiveTurn(`autosort_${reason}`)
       }
@@ -1985,7 +2163,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         }
       }
     },
-    [cancelActiveTurn, isEn, pushChatEvent, pushLog],
+    [appendWatchLog, cancelActiveTurn, isEn, pushChatEvent, pushLog],
   )
   stopAutoSortRef.current = stopAutoSortMode
 
@@ -1993,6 +2171,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     async (triggerReason: string) => {
       if (autoSortModeRef.current === 'off') return
       if (isStreamingRef.current) return
+      if (Date.now() < autoSortCooldownUntilRef.current) return
       const snap = snapshotRef.current
       if (snap.estop_latched || !isRealWorkerConnected(snap.worker_state) || collisionLockedRef.current) {
         stopAutoSortMode('safety_or_disconnect', { cancelTurn: false, silent: true })
@@ -2002,6 +2181,12 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         pushLog('info', `[AutoSort] Deferred (${triggerReason}): hand detected on mat`)
         return
       }
+      autoSortCooldownUntilRef.current = Date.now() + 1500
+      if (handClearBackupTimerRef.current !== null) {
+        window.clearTimeout(handClearBackupTimerRef.current)
+        handClearBackupTimerRef.current = null
+      }
+      activeWatchCardIdRef.current = null
       autoSortModeRef.current = 'sorting'
       setAutoSortMode('sorting')
       setAutoSortCycleCount((c) => c + 1)
@@ -2026,13 +2211,88 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             stage: 'observe',
             note: isEn ? 'Auto-sorting watching mat for new items…' : '自动分拣持续值守中 · 等待新料放上绿垫…',
           }))
+          appendWatchLog(
+            '🔄',
+            isEn
+              ? 'Entered continuous watch loop: 5 Hz CPU sentinel + 6s dual-cam VLM scan active.'
+              : '进入持续值守循环：5 Hz 哨兵 + 每 6 秒双摄 VLM 观测持续运行中，放上新零食自动开抓。',
+            { tone: 'info', status: 'watching' },
+          )
         }
       }
     },
-    [isEn, pushLog, sendHarnessMessage, stopAutoSortMode],
+    [appendWatchLog, isEn, pushLog, sendHarnessMessage, stopAutoSortMode],
   )
   triggerAutoSortCycleRef.current = (reason: string) => {
     void runAutoSortCycle(reason)
+  }
+
+  const runQuietWatchInspect = useCallback(
+    async (triggerReason: string) => {
+      if (autoSortModeRef.current !== 'watching' || isStreamingRef.current || quietInspectInFlightRef.current) return
+      const snap = snapshotRef.current
+      if (
+        snap.estop_latched ||
+        snap.worker_state !== 'ready_holding' ||
+        handPresentRef.current ||
+        collisionLockedRef.current
+      ) {
+        return
+      }
+      quietInspectInFlightRef.current = true
+      const t0 = performance.now()
+      try {
+        const r = await fetch('/api/vlm/inspect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ update_live_inventory: true }),
+        })
+        if (!r.ok) return
+        const data = await r.json()
+        const inv = data?.inventory as StationInventory | undefined
+        if (!inv) return
+        const dtMs = Math.max(80, Math.round(typeof data?.meta?.latency_ms === 'number' ? data.meta.latency_ms : performance.now() - t0))
+        const instHz = Math.min(5.0, 1000 / dtMs)
+        const modelLabel = typeof data?.meta?.model === 'string' && data.meta.model ? data.meta.model : 'vlm'
+        setReactLoopHud((prev) => ({
+          ...prev,
+          active: true,
+          stage: 'observe',
+          model: modelLabel,
+          rates: { ...prev.rates, s2VlmHz: instHz },
+        }))
+        const g = inv.guoren ?? 0
+        const n = inv.nangua ?? 0
+        const m = inv.mahua ?? 0
+        const totalOnMat = g + n + m
+        if (totalOnMat > 0 && autoSortModeRef.current === 'watching' && !isStreamingRef.current) {
+          appendWatchLog(
+            '🎯',
+            isEn
+              ? `Dual-cam scan (${dtMs}ms · ${instHz.toFixed(2)} Hz) spotted snacks (M:${g}/P:${n}/T:${m}) → waking ReAct!`
+              : `双摄巡检（${dtMs} ms · ${instHz.toFixed(2)} Hz）发现新零食（果${g}/南${n}/麻${m}）→ 立即唤醒自动分拣！`,
+            { tone: 'ok', status: 'woken', incTick: true },
+          )
+          triggerAutoSortCycleRef.current(`${triggerReason}_vlm_detected_${totalOnMat}`)
+        } else if (autoSortModeRef.current === 'watching') {
+          appendWatchLog(
+            '👁',
+            isEn
+              ? `Watch scan (${dtMs}ms · ${instHz.toFixed(2)} Hz) → mat clear (bins ${inv.bin_left ?? 0}/${inv.bin_middle ?? 0}/${inv.bin_right ?? 0}), standing by`
+              : `双摄巡检（${dtMs} ms · ${instHz.toFixed(2)} Hz）→ 绿垫无零食（仓 左${inv.bin_left ?? 0}/中${inv.bin_middle ?? 0}/右${inv.bin_right ?? 0}），继续循环值守`,
+            { tone: 'info', status: 'watching', incTick: true },
+          )
+        }
+      } catch {
+        /* ignore transient watch inspect error */
+      } finally {
+        quietInspectInFlightRef.current = false
+      }
+    },
+    [appendWatchLog, isEn],
+  )
+  runQuietWatchInspectRef.current = (reason: string) => {
+    void runQuietWatchInspect(reason)
   }
 
   const toggleAutoSortMode = useCallback(() => {
@@ -2056,40 +2316,12 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     void runAutoSortCycle('manual_start')
   }, [isEn, pushChatEvent, runAutoSortCycle, stopAutoSortMode])
 
-  // Gentle 15s quiet-VLM fallback heartbeat while in 'watching' state (zero chat spam when mat is empty)
+  // Continuous 6s dual-cam VLM watch heartbeat while in 'watching' state (updates live watch log card & HUD Hz)
   useEffect(() => {
     if (autoSortMode !== 'watching') return
     const interval = window.setInterval(() => {
-      if (autoSortModeRef.current !== 'watching' || isStreamingRef.current || quietInspectInFlightRef.current) return
-      const snap = snapshotRef.current
-      if (
-        snap.estop_latched ||
-        snap.worker_state !== 'ready_holding' ||
-        handPresentRef.current ||
-        collisionLockedRef.current
-      ) {
-        return
-      }
-      quietInspectInFlightRef.current = true
-      void fetch('/api/vlm/inspect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ update_live_inventory: true }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          const inv = data?.inventory as StationInventory | undefined
-          if (!inv) return
-          const totalOnMat = (inv.guoren ?? 0) + (inv.nangua ?? 0) + (inv.mahua ?? 0)
-          if (totalOnMat > 0 && autoSortModeRef.current === 'watching' && !isStreamingRef.current) {
-            triggerAutoSortCycleRef.current(`periodic_vlm_detected_${totalOnMat}`)
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          quietInspectInFlightRef.current = false
-        })
-    }, 15000)
+      runQuietWatchInspectRef.current('periodic_6s_watch')
+    }, 6000)
     return () => {
       window.clearInterval(interval)
     }
@@ -2100,8 +2332,40 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
       if (autoSortDebounceRef.current !== null) {
         window.clearTimeout(autoSortDebounceRef.current)
       }
+      if (handClearBackupTimerRef.current !== null) {
+        window.clearTimeout(handClearBackupTimerRef.current)
+      }
     }
   }, [])
+
+  const retryPassiveReconnect = useCallback(async () => {
+    setRetryingConnection(true)
+    try {
+      const r = await fetch('/api/health')
+      if (r.ok) {
+        setPassiveDisconnect(INITIAL_PASSIVE_DISCONNECT)
+        await refreshMeta()
+        await runStartupConfigCheck({ skipAutoEnter: true })
+      }
+    } catch {
+      /* backend still unreachable */
+    } finally {
+      setRetryingConnection(false)
+    }
+  }, [refreshMeta, runStartupConfigCheck])
+
+  const returnToGateFromDisconnect = useCallback(() => {
+    stopAutoSortMode('passive_disconnect_return_gate', { cancelTurn: false, silent: true })
+    setPassiveDisconnect(INITIAL_PASSIVE_DISCONNECT)
+    setSnapshot((prev) => applyDisconnectToGateSnapshot(prev))
+    setActiveTab('cockpit')
+    setDisconnectNotice(
+      isEn
+        ? 'Returned to Startup Gate after disconnect. Restart the backend / hardware if needed, then click Re-check.'
+        : '断连后已返回启动门禁。如终端已关闭程序，请重新启动服务后点击下方「重新检查 config.yaml」。',
+    )
+    void runStartupConfigCheck({ skipAutoEnter: true })
+  }, [isEn, runStartupConfigCheck, stopAutoSortMode])
 
   // Rotate italic translucent floating prompt hints every 5s when composer is empty
   const ghostHints = isEn ? GHOST_PROMPT_HINTS_EN : GHOST_PROMPT_HINTS_ZH
@@ -2249,15 +2513,28 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const inRestEnvelope = snapshot.arm_pose.in_rest_envelope !== false
   const restDeltaDeg = snapshot.arm_pose.max_rest_delta_deg ?? 0
 
-  const journeyTone: 'warn' | 'ready' | 'active' | 'estop' = snapshot.estop_latched
+  const connGuard = computeConnectionGuardState({
+    wsConnected,
+    workerState: snapshot.worker_state,
+    passiveDisconnect,
+  })
+
+  const journeyTone: 'warn' | 'ready' | 'active' | 'estop' = connGuard.isOffline
     ? 'estop'
-    : isArmMoving
-      ? 'active'
-      : isRealConnected
-        ? 'ready'
-        : 'warn'
+    : snapshot.estop_latched
+      ? 'estop'
+      : isArmMoving
+        ? 'active'
+        : connGuard.isTrulyOnline
+          ? 'ready'
+          : 'warn'
 
   const topStatusPillLabel = (() => {
+    if (connGuard.isOffline) {
+      return isEn
+        ? '🔌 Disconnected · Reconnecting…'
+        : '🔌 服务已断开 · 等待重连'
+    }
     if (snapshot.estop_latched) return isEn ? '🛑 E-Stop Latched (Torque Held)' : '🛑 持位急停已锁死'
     if (isWarming) {
       return warmupStage
@@ -2274,7 +2551,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         ? `⚡ 30Hz Sorting (${snapshot.arm_pose.control_hz.toFixed(0)} Hz)`
         : `⚡ 30Hz 分拣执行中 (${snapshot.arm_pose.control_hz.toFixed(0)} Hz)`
     }
-    if (isRealConnected) {
+    if (connGuard.isTrulyOnline) {
       return isEn
         ? `✅ Hardware Online · ${activeProvider}:${activeChatModel}`
         : `✅ 真机在线 · ${activeProvider}:${activeChatModel}`
@@ -2404,6 +2681,11 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
 
           {preflightOpen && (
             <div className="eng-popover eng-popover-center" role="dialog" aria-label="config.yaml preflight overview">
+              {connGuard.isOffline && (
+                <div className="eng-popover-offline-warn">
+                  🔌 {isEn ? 'Backend disconnected — items below are cached prior to disconnect.' : '后端服务已断开，以下仅为断连前的缓存体检快照。'}
+                </div>
+              )}
               <div className="eng-popover-title">
                 📄 {configFileLabel} {isEn ? 'Live Preflight' : '实时体检'}（{pfTotal ? `${pfPassed}/${pfTotal}` : '…'}）
               </div>
@@ -2458,8 +2740,28 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
           )}
         </div>
 
-        {/* Right Zone: Minimal Utility Controls (Safety Level, Keys, EN/ZH, Theme, 3D Stage) */}
+        {/* Right Zone: Minimal Utility Controls (Disconnect, Safety Level, Keys, EN/ZH, Theme, 3D Stage) */}
         <div className="eng-topbar-right">
+          {connGuard.isTrulyOnline && (
+            <button
+              type="button"
+              className="eng-btn eng-disconnect-top-btn"
+              disabled={isArmMoving || busy !== null}
+              onClick={() =>
+                void disconnectWorker(
+                  snapshot.estop_latched ? 'estop_disconnect_release_torque' : 'operator_topbar_disconnect',
+                  { fromEstop: snapshot.estop_latched },
+                )
+              }
+              title={
+                isEn
+                  ? 'Safely disconnect SO-101, close all 3 cameras, release motor torque (Ctrl+C equiv.), and return to Startup Gate'
+                  : '安全断开 SO-101 真机、关闭三路相机并释放电机力矩（卸力 · 等价 Ctrl+C）返回启动门禁'
+              }
+            >
+              {isEn ? '⏏ Disconnect' : '⏏ 断开'}
+            </button>
+          )}
           <label
             className={`eng-safety-select-wrap lvl-${safetyLevel}`}
             title={
@@ -2580,6 +2882,11 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                     : `TOP 俯视相机待接管（${activeSummary?.top_camera || '见 config.yaml'}）`}
                 </div>
               )}
+              {connGuard.isOffline && (
+                <div className="eng-cam-offline-mask">
+                  <span>🔌 {isEn ? 'Disconnected' : '服务已断开 · 画面已停止'}</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -2621,6 +2928,11 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                   {isEn
                     ? `WRIST camera standby (${activeSummary?.wrist_camera || 'see config.yaml'})`
                     : `WRIST 腕部相机待接管（${activeSummary?.wrist_camera || '见 config.yaml'}）`}
+                </div>
+              )}
+              {connGuard.isOffline && (
+                <div className="eng-cam-offline-mask">
+                  <span>🔌 {isEn ? 'Disconnected' : '服务已断开 · 画面已停止'}</span>
                 </div>
               )}
             </div>
@@ -2699,6 +3011,11 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                     : `MAIN 第三视角相机（${activeSummary?.main_camera || '见 config.yaml cameras.main'}）`}
                 </div>
               )}
+              {connGuard.isOffline && (
+                <div className="eng-cam-offline-mask">
+                  <span>🔌 {isEn ? 'Service Disconnected · Live Video Paused' : '后端服务已断开 · 实时画面已停止更新'}</span>
+                </div>
+              )}
 
               {/* Frosted-Glass System 2/1/0 ReAct Cycle HUD anchored top-left over MAIN 3rd-person camera */}
               <SystemLoopMiniHud
@@ -2708,7 +3025,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                   safetyLevel,
                   estopLatched: snapshot.estop_latched || reactLoopHud.estopLatched,
                   collisionHardLocked: Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked,
-                  workerState: snapshot.worker_state,
+                  workerState: connGuard.isOffline ? 'disconnected' : snapshot.worker_state,
                   rates: {
                     ...reactLoopHud.rates,
                     s1VlaHz:
@@ -2727,6 +3044,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                 variant="naive-main-tl"
                 isEn={isEn}
                 safetyLevel={safetyLevel}
+                loopMode={autoSortMode}
                 onClearCollisionLock={handleClearCollisionLock}
                 clearingCollisionLock={clearingCollisionLock}
               />
@@ -3045,6 +3363,53 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                     <span>
                       [{msg.ts}] {msg.text}
                     </span>
+                  </div>
+                )
+              }
+              if (msg.role === 'watch_loop') {
+                const entries = msg.watchEntries ?? []
+                const isLiveWatch = msg.watchStatus === 'watching'
+                const wOpen = expandedWatchCards[msg.id] ?? isLiveWatch
+                return (
+                  <div key={msg.id} className={`eng-watch-card st-${msg.watchStatus ?? 'watching'}`}>
+                    <button
+                      type="button"
+                      className="eng-watch-card-hd"
+                      aria-expanded={wOpen}
+                      onClick={() => setExpandedWatchCards((prev) => ({ ...prev, [msg.id]: !wOpen }))}
+                    >
+                      <span className="eng-watch-card-title">
+                        <span className={`eng-watch-pulse ${isLiveWatch ? 'live' : ''}`} />
+                        <strong>
+                          {isLiveWatch
+                            ? isEn
+                              ? `🔄 Auto-Sort Watch Loop (${msg.watchTicks ?? 0} scans)`
+                              : `🔄 自动分拣循环值守日志（已观测 ${msg.watchTicks ?? 0} 次）`
+                            : msg.watchStatus === 'woken'
+                              ? isEn
+                                ? `🎯 New Items Detected · Woke ReAct (${msg.watchTicks ?? 0} scans)`
+                                : `🎯 发现新零食 · 已唤醒分拣（共观测 ${msg.watchTicks ?? 0} 次）`
+                              : isEn
+                                ? `⏹ Watch Loop Stopped (${msg.watchTicks ?? 0} scans)`
+                                : `⏹ 自动分拣值守已结束（共观测 ${msg.watchTicks ?? 0} 次）`}
+                        </strong>
+                      </span>
+                      <span className="eng-watch-card-toggle">
+                        {msg.ts} {wOpen ? '▾' : '▸'}
+                      </span>
+                    </button>
+                    {wOpen && entries.length > 0 && (
+                      <ul className="eng-watch-log-list">
+                        {entries.map((ent, idx) => (
+                          <li key={`${msg.id}-${idx}`} className={`eng-watch-log-row tone-${ent.tone ?? 'info'}`}>
+                            <span className="eng-watch-log-ts">[{ent.ts}]</span>
+                            <span>
+                              {ent.icon} {ent.text}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )
               }
@@ -3835,6 +4200,91 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                     {isEn ? '🏭 3D Factory Mode' : '🏭 3D 工厂模式'}
                   </button>
                 )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Passive Disconnect Alert Modal (Backend Ctrl+C / Network Drop / Worker Fault) */}
+      {connGuard.showDisconnectModal && (
+        <div className="eng-modal-backdrop eng-disconnect-backdrop" role="presentation">
+          <div
+            className="eng-modal eng-disconnect-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={isEn ? 'Connection Disconnected' : '连接已断开'}
+          >
+            <div className="eng-modal-hd">
+              <div className="eng-node-modal-title-wrap">
+                <span className="eng-disconnect-badge">
+                  {passiveDisconnect.kind === 'worker_fault'
+                    ? isEn
+                      ? '⚠ HARDWARE WORKER DISCONNECTED'
+                      : '⚠ 真机控制进程已意外断开'
+                    : isEn
+                      ? '🔌 BACKEND SERVICE DISCONNECTED'
+                      : '🔌 后端服务连接已断开'}
+                </span>
+                <h3>
+                  {passiveDisconnect.kind === 'worker_fault'
+                    ? isEn
+                      ? 'SO-101 Hardware Control Process Disconnected'
+                      : 'SO-101 真机控制程序已断开'
+                    : isEn
+                      ? 'Connection to Alice Sorting Factory Lost'
+                      : '与 Alice Sorting Factory 后端连接已中断'}
+                </h3>
+              </div>
+            </div>
+            <div className="eng-modal-body eng-disconnect-body">
+              <p className="eng-disconnect-reason">
+                <strong>{isEn ? 'Details:' : '断连详情：'}</strong>
+                {passiveDisconnect.reason ||
+                  (isEn
+                    ? 'WebSocket /ws/state closed unexpectedly.'
+                    : 'WebSocket /ws/state 已中断，无法继续同步真机与相机状态。')}
+              </p>
+              <div className="eng-disconnect-meta">
+                <span>
+                  {isEn ? 'Disconnected at:' : '断连时间：'} <code>{passiveDisconnect.sinceTs || nowTimeStr()}</code>
+                </span>
+                <span>
+                  {isEn
+                    ? `Auto-reconnect probe: active (attempt #${Math.max(1, passiveDisconnect.retryCount)})`
+                    : `后台自动重连探测中（第 ${Math.max(1, passiveDisconnect.retryCount)} 次）`}
+                </span>
+              </div>
+              <div className="eng-chat-estop-warn">
+                {isEn
+                  ? '⚠️ If you closed the backend terminal (Ctrl+C), motor torque has been released. Support the arm if needed before restarting.'
+                  : '⚠️ 若你刚刚在终端关闭了程序（Ctrl+C），机械臂电机力矩已释放；自动分拣循环已停止，实时画面已暂停更新。'}
+              </div>
+              <div className="eng-disconnect-actions">
+                <button
+                  type="button"
+                  className="eng-btn primary"
+                  disabled={retryingConnection}
+                  onClick={() => void retryPassiveReconnect()}
+                >
+                  {retryingConnection
+                    ? isEn
+                      ? '⏳ Checking…'
+                      : '⏳ 正在探测恢复…'
+                    : isEn
+                      ? '🔄 Retry Connection Now'
+                      : '🔄 立即重试连接'}
+                </button>
+                <button type="button" className="eng-btn" onClick={returnToGateFromDisconnect}>
+                  {isEn ? '🚪 Return to Startup Gate' : '🚪 返回启动门禁'}
+                </button>
+                <button
+                  type="button"
+                  className="eng-btn"
+                  onClick={() => setPassiveDisconnect((prev) => ({ ...prev, dismissed: true }))}
+                >
+                  {isEn ? 'Dismiss (Inspect Logs)' : '暂闭弹窗（查看日志）'}
+                </button>
               </div>
             </div>
           </div>

@@ -81,6 +81,16 @@ class WorldStateEngine:
         self._event_ring: deque[WorldEvent] = deque(maxlen=max(16, int(event_ring_size)))
         self._waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future[WorldEvent], set[str] | None]] = []
         self._event_listeners: list[Callable[[WorldEvent], None]] = []
+        self._event_loop: asyncio.AbstractEventLoop | None = None
+
+    def bind_event_loop(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        """Bind the main asyncio event loop so worker-thread events publish cleanly to EventBus."""
+        try:
+            resolved = loop if loop is not None else asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        with self._lock:
+            self._event_loop = resolved
 
     def register_event_listener(self, listener: Callable[[WorldEvent], None]) -> None:
         """Register a lightweight synchronous listener invoked on every emitted WorldEvent."""
@@ -172,20 +182,30 @@ class WorldStateEngine:
             except Exception:
                 pass
         if self._event_bus is not None:
+            ws_msg = {
+                "type": "world_event",
+                "event": evt.to_dict(),
+                "world_version": self._world_version,
+                "world_state": self.snapshot_dict(),
+            }
             try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(
-                    self._event_bus.publish(
-                        {
-                            "type": "world_event",
-                            "event": evt.to_dict(),
-                            "world_version": self._world_version,
-                            "world_state": self.snapshot_dict(),
-                        }
-                    )
-                )
+                running_loop = asyncio.get_running_loop()
+                self._event_loop = running_loop
+                running_loop.create_task(self._event_bus.publish(ws_msg))
             except RuntimeError:
-                pass
+                target_loop = self._event_loop
+                if target_loop is not None and not target_loop.is_closed():
+                    pub_nowait = getattr(self._event_bus, "publish_nowait", None)
+                    if callable(pub_nowait):
+                        try:
+                            target_loop.call_soon_threadsafe(pub_nowait, ws_msg)
+                        except RuntimeError:
+                            pass
+                    else:
+                        try:
+                            asyncio.run_coroutine_threadsafe(self._event_bus.publish(ws_msg), target_loop)
+                        except RuntimeError:
+                            pass
         return evt
 
     def emit_event(
@@ -435,7 +455,13 @@ class WorldStateEngine:
         with self._lock:
             if self._collision_locked:
                 return False, f"collision_locked:{self._collision_reason or 'human_help_required'}"
-            if self._sentinel.human_intrusion:
+            safety_lvl = "balanced"
+            if self._settings_store is not None:
+                try:
+                    safety_lvl = str(getattr(self._settings_store.get().system2, "safety_level", "balanced") or "balanced")
+                except Exception:
+                    safety_lvl = "balanced"
+            if self._sentinel.human_intrusion and safety_lvl != "relaxed":
                 return False, "human_intrusion_active"
             if expected_world_version is not None and int(expected_world_version) != self._world_version:
                 return (
@@ -459,6 +485,7 @@ class WorldStateEngine:
         clamped_timeout = max(0.05, min(10.0, float(timeout_s)))
         loop = asyncio.get_running_loop()
         with self._lock:
+            self._event_loop = loop
             if since_version is not None:
                 for evt in reversed(self._event_ring):
                     if evt.world_version > since_version and (event_types is None or evt.event_type in event_types):

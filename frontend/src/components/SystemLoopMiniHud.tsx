@@ -34,6 +34,7 @@ export interface SystemLoopMiniHudProps {
   variant: 'naive-main-tl' | 'naive-left-br' | '3d-left-bl'
   isEn?: boolean
   safetyLevel?: SafetySupervisionLevel
+  loopMode?: 'off' | 'sorting' | 'watching'
   onClearCollisionLock?: () => void | Promise<void>
   clearingCollisionLock?: boolean
 }
@@ -51,6 +52,13 @@ function formatSafetyLevelShort(level: SafetySupervisionLevel | undefined, isEn:
   }
 }
 
+function compactModelLabel(raw: string): string {
+  const s = (raw || '').trim()
+  if (!s) return 'qwen3-vl:4b'
+  if (s.startsWith('alice-sys2-qwen3vl-4b-instruct')) return 'alice-sys2-4b'
+  return s.length > 20 ? `${s.slice(0, 18)}…` : s
+}
+
 const STAGES: Array<{ id: ReactLoopStage; zh: string; en: string; icon: string }> = [
   { id: 'observe', zh: '观测', en: 'Obs', icon: '👁' },
   { id: 'think', zh: '思考', en: 'Think', icon: '🧠' },
@@ -61,24 +69,25 @@ const STAGES: Array<{ id: ReactLoopStage; zh: string; en: string; icon: string }
 function formatZoneShort(zone: string, isEn: boolean): string {
   switch (zone) {
     case 'ZONE_REST':
-      return 'REST'
+      return isEn ? 'Rest OK' : 'Rest 在位'
     case 'ZONE_MAT':
-      return isEn ? 'MAT' : '绿垫'
+      return isEn ? 'Over Mat' : '绿垫上方'
     case 'ZONE_BIN_1':
-      return isEn ? 'BIN-1' : '1号左仓'
+      return isEn ? 'Bin 1' : '1号左仓'
     case 'ZONE_BIN_2':
-      return isEn ? 'BIN-2' : '2号中仓'
+      return isEn ? 'Bin 2' : '2号中仓'
     case 'ZONE_BIN_3':
-      return isEn ? 'BIN-3' : '3号右仓'
+      return isEn ? 'Bin 3' : '3号右仓'
     default:
-      return isEn ? 'TRANSIT' : '过渡区'
+      return isEn ? 'Transit' : '过渡区'
   }
 }
 
 /**
- * Highly simplified floating System 2 / 1 / 0 ReAct cycle & real-time Hz HUD.
- * - Anchored in Naive Mode left-column bottom-right (`naive-left-br`) and 3D Mode left-bottom (`3d-left-bl`).
- * - Auto-expands and lights up when entering an active ReAct observation/supervision loop or safety alert.
+ * Frosted-glass 4-row System 2 / 1 / 0 ReAct Cycle & Real-Time Hz HUD.
+ * - One precise metric per row (zero cryptic abbreviations):
+ *   S2 大脑 (VLM双摄推理 Hz) · S2 哨兵 (CPU俯视监测 Hz) · S1 动作 (VLA控频 Hz) · S0 护栏 (急停/碰撞/放料状态)
+ * - Outer clockwise rotating light beam activates whenever continuous Auto Sorting Mode (`loopMode !== 'off'`) runs.
  */
 export function SystemLoopMiniHud({
   loopState,
@@ -87,14 +96,19 @@ export function SystemLoopMiniHud({
   variant,
   isEn = false,
   safetyLevel,
+  loopMode = 'off',
   onClearCollisionLock,
   clearingCollisionLock = false,
 }: SystemLoopMiniHudProps) {
   const [collapsed, setCollapsed] = useState<boolean>(false)
 
   const effSafetyLevel = safetyLevel ?? loopState.safetyLevel ?? 'balanced'
-  const isAlert = loopState.collisionHardLocked || loopState.estopLatched || loopState.handPresent
-  const isEngaged = loopState.active || loopState.stage !== 'idle' || isAlert
+  const isArmActive = loopState.workerState === 'running_sort' || loopState.workerState === 'returning_rest'
+  const isHardAlert = loopState.collisionHardLocked || loopState.estopLatched
+  const isMotionHandAlert = !isHardAlert && loopState.handPresent && isArmActive
+  const isIdleFeeding = !isHardAlert && loopState.handPresent && !isArmActive
+  const isLoopActive = loopMode !== 'off'
+  const isEngaged = loopState.active || loopState.stage !== 'idle' || isHardAlert || isMotionHandAlert || isLoopActive
 
   useEffect(() => {
     if (isEngaged) {
@@ -102,46 +116,65 @@ export function SystemLoopMiniHud({
     }
   }, [isEngaged])
 
-  const s2Model = loopState.model || activeVlmLabel || 'qwen3-vl:4b-instruct'
+  const s2ModelFull = loopState.model || activeVlmLabel || 'alice-sys2-qwen3vl-4b-instruct:v1'
+  const s2ModelShort = compactModelLabel(s2ModelFull)
   const s2VlmHzText =
     loopState.rates.s2VlmHz > 0
       ? `${loopState.rates.s2VlmHz.toFixed(2)} Hz`
-      : loopState.active
-        ? '0.5–1.0 Hz'
-        : '0 Hz'
+      : loopMode === 'watching'
+        ? isEn
+          ? 'Watching'
+          : '值守中'
+        : loopState.active
+          ? isEn
+            ? 'Running…'
+            : '推理中…'
+          : isEn
+            ? 'Standby'
+            : '待命'
   const s2SentHzText =
     loopState.rates.s2SentinelHz > 0
       ? `${loopState.rates.s2SentinelHz.toFixed(1)} Hz`
       : loopState.workerState === 'disconnected' || loopState.workerState === 'fault'
-        ? 'IDLE'
+        ? isEn
+          ? 'OFF'
+          : '已停'
         : '0 Hz'
   const s1HzText =
     loopState.rates.s1VlaHz > 0
       ? `${loopState.rates.s1VlaHz.toFixed(1)} Hz`
       : loopState.workerState === 'running_sort'
-        ? '30 Hz'
-        : 'IDLE'
+        ? '30.0 Hz'
+        : isEn
+          ? 'IDLE'
+          : '持位待命'
 
   const s0Status = loopState.collisionHardLocked
     ? isEn
-      ? 'COLLISION LOCK · HUMAN HELP'
+      ? 'COLLISION LOCK'
       : '碰撞锁止 · 需人工'
     : loopState.estopLatched
       ? isEn
-        ? 'E-STOP HOLD (<1ms)'
-        : '急停锁位 (<1ms)'
-      : loopState.handPresent
+        ? 'E-STOP HOLD'
+        : '急停锁位'
+      : isMotionHandAlert
         ? isEn
-          ? 'HAND DETECTED'
-          : '检测到人手'
-        : `${formatZoneShort(loopState.workspaceZone, isEn)} · <${loopState.rates.s0EstopMs.toFixed(0)}ms`
+          ? '⚠ HAND IN MOTION'
+          : '⚠ 运动中遇手'
+        : isIdleFeeding
+          ? isEn
+            ? '🖐 Feeding…'
+            : '🖐 放料中 · 等手离'
+          : formatZoneShort(loopState.workspaceZone, isEn)
 
   const rootCls = [
     'sys-loop-hud',
     `variant-${variant}`,
     isEngaged ? 'is-active' : 'is-idle',
-    loopState.collisionHardLocked || loopState.estopLatched ? 'is-critical' : '',
-    !loopState.collisionHardLocked && !loopState.estopLatched && loopState.handPresent ? 'is-warn' : '',
+    isLoopActive ? `is-loop-mode loop-${loopMode}` : '',
+    isHardAlert ? 'is-critical' : '',
+    isMotionHandAlert ? 'is-warn' : '',
+    isIdleFeeding ? 'is-feeding' : '',
     collapsed ? 'is-collapsed' : '',
   ]
     .filter(Boolean)
@@ -155,9 +188,9 @@ export function SystemLoopMiniHud({
         onClick={() => setCollapsed(false)}
         aria-label={isEn ? 'Expand System 2/1/0 ReAct HUD' : '展开 System 2/1/0 循环状态'}
       >
-        <span className={`sys-loop-dot ${isAlert ? 'err' : isEngaged ? 'live' : 'idle'}`} />
+        <span className={`sys-loop-dot ${isHardAlert || isMotionHandAlert ? 'err' : isEngaged ? 'live' : 'idle'}`} />
         <span className="sys-loop-pill-txt">
-          S2 {s2VlmHzText} · S1 {s1HzText}
+          {isLoopActive ? '🔄 ' : ''}VLM {s2VlmHzText} · VLA {s1HzText}
         </span>
       </button>
     )
@@ -172,9 +205,14 @@ export function SystemLoopMiniHud({
     >
       <div className="sys-loop-hd">
         <div className="sys-loop-title">
-          <span className={`sys-loop-dot ${isAlert ? 'err' : isEngaged ? 'live' : 'idle'}`} />
-          <strong>{isEn ? 'ReAct Loop · S2/S1/S0' : 'ReAct 观测循环 · S2/S1/S0'}</strong>
-          {loopState.roundIdx > 0 && loopState.active && (
+          <span className={`sys-loop-dot ${isHardAlert || isMotionHandAlert ? 'err' : isEngaged ? 'live' : 'idle'}`} />
+          <strong>{isEn ? 'ReAct · S2/S1/S0' : 'ReAct 循环 · S2/S1/S0'}</strong>
+          {isLoopActive && (
+            <span className={`sys-loop-mode-chip mode-${loopMode}`}>
+              {loopMode === 'sorting' ? (isEn ? '🔄 SORT' : '🔄 分拣') : isEn ? '🔄 WATCH' : '🔄 值守'}
+            </span>
+          )}
+          {loopState.roundIdx > 0 && loopState.active && !isLoopActive && (
             <span className="sys-loop-round">R{loopState.roundIdx}</span>
           )}
         </div>
@@ -213,32 +251,71 @@ export function SystemLoopMiniHud({
         })}
       </div>
 
-      {/* 3 Highly Simplified System Rows */}
+      {/* 4 Precise Rows — One Clear Metric Per Row, Zero Jargon */}
       <div className="sys-loop-rows">
-        <div className="sys-loop-row tier-s2">
-          <span className="sys-loop-tag">S2</span>
-          <span className="sys-loop-name" title={s2Model}>
-            {s2Model}
+        <div
+          className="sys-loop-row tier-s2"
+          title={
+            isEn
+              ? `System-2 Vision-Language Model (${s2ModelFull}): live measured TOP+WRIST dual-camera inference rate`
+              : `System-2 视觉大脑（${s2ModelFull}）：双摄（TOP+WRIST）识图与语义决策的实测推理频次`
+          }
+        >
+          <span className="sys-loop-tag">{isEn ? 'S2 VLM' : 'S2 大脑'}</span>
+          <span className="sys-loop-name" title={s2ModelFull}>
+            {isEn ? `Vision · ${s2ModelShort}` : `双摄推理 · ${s2ModelShort}`}
           </span>
           <span className="sys-loop-hz">
             <b>{s2VlmHzText}</b>
-            <small>2A {s2SentHzText}</small>
           </span>
         </div>
 
-        <div className="sys-loop-row tier-s1">
-          <span className="sys-loop-tag">S1</span>
+        <div
+          className="sys-loop-row tier-s2-watch"
+          title={
+            isEn
+              ? 'System-2 CPU OpenCV Sentinel (0 VRAM): scans TOP camera at 5 Hz for human hands and mat changes'
+              : 'System-2 纯 CPU 视觉哨兵（0 显存）：以 5 Hz 扫描俯视绿垫，实时感知人手与放料变化'
+          }
+        >
+          <span className="sys-loop-tag">{isEn ? 'S2 Watch' : 'S2 哨兵'}</span>
+          <span className="sys-loop-name">{isEn ? 'Hand & Mat (CPU)' : '台面/人手监测 (CPU)'}</span>
+          <span className="sys-loop-hz">
+            <b>{s2SentHzText}</b>
+          </span>
+        </div>
+
+        <div
+          className="sys-loop-row tier-s1"
+          title={
+            isEn
+              ? `System-1 VLA Policy (${activePolicyLabel}): 30 Hz closed-loop joint control frequency`
+              : `System-1 动作策略（${activePolicyLabel}）：机械臂 30 Hz 闭环关节控制实测频次`
+          }
+        >
+          <span className="sys-loop-tag">{isEn ? 'S1 VLA' : 'S1 动作'}</span>
           <span className="sys-loop-name" title={activePolicyLabel}>
-            {activePolicyLabel}
+            {isEn ? `Control · ${activePolicyLabel}` : `关节控制 · ${activePolicyLabel}`}
           </span>
           <span className="sys-loop-hz">
             <b>{s1HzText}</b>
           </span>
         </div>
 
-        <div className={`sys-loop-row tier-s0 ${isAlert ? 'alert' : ''}`}>
-          <span className="sys-loop-tag">S0</span>
-          <span className="sys-loop-name">{isEn ? 'Safety / Release' : '安全 / 持位'}</span>
+        <div
+          className={`sys-loop-row tier-s0 ${isHardAlert || isMotionHandAlert ? 'alert' : isIdleFeeding ? 'feeding' : ''}`}
+          title={
+            isEn
+              ? `System-0 Hardware Guard (<${loopState.rates.s0EstopMs.toFixed(0)}ms E-Stop preemption, collision lock & safe retract)`
+              : `System-0 硬件护栏（<${loopState.rates.s0EstopMs.toFixed(0)}ms 急停抢占、L1 碰撞硬锁与防掉臂归位）`
+          }
+        >
+          <span className="sys-loop-tag">{isEn ? 'S0 Guard' : 'S0 护栏'}</span>
+          <span className="sys-loop-name">
+            {isEn
+              ? `Safety (<${loopState.rates.s0EstopMs.toFixed(0)}ms)`
+              : `急停/碰撞保护 (<${loopState.rates.s0EstopMs.toFixed(0)}ms)`}
+          </span>
           <span className="sys-loop-hz">
             <b>{s0Status}</b>
           </span>

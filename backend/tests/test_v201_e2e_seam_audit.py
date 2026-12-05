@@ -803,3 +803,105 @@ def test_v21_p1_sentinel_no_phantom_mat_settled_and_static_warm_pouch_safe(tmp_p
                     assert obs_r.human_intrusion is False, f"False hand alarm on real frame {name}"
                     assert not any(e.event_type == "HUMAN_INTRUSION_DETECTED" for e in evs_r)
     _ = real_frames
+
+
+@pytest.mark.asyncio
+async def test_v211_world_state_threadsafe_publish_from_worker_thread(tmp_path: Path) -> None:
+    """v2.1.1 Feedback #3: Worker-thread sentinel events MUST reach EventBus via call_soon_threadsafe."""
+    store = SettingsStore(tmp_path / "settings.json", config_path=tmp_path / "config.yaml")
+    bus = EventBus()
+    q = bus.subscribe()
+    ws = WorldStateEngine(event_bus=bus, settings_store=store)
+    ws.bind_event_loop(asyncio.get_running_loop())
+
+    sent = VisualAndKinematicSentinel(
+        camera_hub=None,
+        world_state=ws,
+        settings_store=store,
+        config=SentinelConfig(hand_confirm_frames=2, hand_clear_hold_s=0.35, mat_settle_hold_s=0.40),
+    )
+
+    mat_empty = _make_green_mat_bgr()
+    mat_hand = _make_hand_intrusion_bgr()
+    mat_with_snack = _make_green_mat_bgr()
+    # Place a bright snack pouch in the center of the 320x240 mat ROI [0.04..0.56, 0.20..0.85]
+    cv2.rectangle(mat_with_snack, (115, 45), (215, 105), (220, 220, 235), -1)
+
+    t = 100.0
+    # 1. Baseline calm mat in worker thread
+    for _ in range(3):
+        await asyncio.to_thread(sent.process_bgr_frame, mat_empty, arm_in_rest=True, now_s=t)
+        t += 0.2
+    # 2. Hand enters in worker thread -> HUMAN_INTRUSION_DETECTED
+    for _ in range(3):
+        await asyncio.to_thread(sent.process_bgr_frame, mat_hand, arm_in_rest=True, now_s=t)
+        t += 0.2
+    # 3. Hand withdraws leaving new snack on mat -> HUMAN_CLEARED + MAT_CHANGED_SETTLED
+    for _ in range(8):
+        await asyncio.to_thread(sent.process_bgr_frame, mat_with_snack, arm_in_rest=True, now_s=t)
+        t += 0.2
+
+    await asyncio.sleep(0.05)
+    received: list[dict[str, Any]] = []
+    while not q.empty():
+        received.append(q.get_nowait())
+
+    ev_types = [str(m.get("event", {}).get("event_type")) for m in received if m.get("type") == "world_event"]
+    assert "HUMAN_INTRUSION_DETECTED" in ev_types, f"Missing HUMAN_INTRUSION_DETECTED on EventBus: {ev_types}"
+    assert "HUMAN_CLEARED" in ev_types, f"Missing HUMAN_CLEARED on EventBus (threadsafe drop!): {ev_types}"
+    assert "MAT_CHANGED_SETTLED" in ev_types, f"Missing MAT_CHANGED_SETTLED on EventBus: {ev_types}"
+    assert received[-1]["world_state"]["hand_present"] is False
+
+
+def test_v211_sentinel_hand_clear_with_ambient_shimmer_and_relaxed_fence(tmp_path: Path) -> None:
+    """v2.1.1 Feedback #3: Ambient lighting shimmer (~0.025) does not stall MAT_CHANGED_SETTLED & relaxed fence works."""
+    store = SettingsStore(tmp_path / "settings.json", config_path=tmp_path / "config.yaml")
+    store.update({"system2": {"safety_level": "relaxed"}})
+    ws = WorldStateEngine(settings_store=store)
+    sent = VisualAndKinematicSentinel(
+        camera_hub=None,
+        world_state=ws,
+        settings_store=store,
+        config=SentinelConfig(hand_confirm_frames=2, hand_clear_hold_s=0.40, mat_settle_hold_s=0.60),
+    )
+
+    # Relaxed fence allows active sorting even if sentinel reports hand_intrusion, but ALWAYS blocks collision_locked
+    mat_hand = _make_hand_intrusion_bgr()
+    for i in range(4):
+        sent.process_bgr_frame(mat_hand, arm_in_rest=True, now_s=500.0 + i * 0.2)
+    assert ws.human_intrusion is True
+    ok_relaxed, _ = ws.check_world_version_fence(None)
+    assert ok_relaxed is True
+
+    store.update({"system2": {"safety_level": "balanced"}})
+    ok_balanced, reason_bal = ws.check_world_version_fence(None)
+    assert ok_balanced is False
+    assert reason_bal == "human_intrusion_active"
+
+    store.update({"system2": {"safety_level": "relaxed"}})
+    ws.trigger_collision_lock("test_real_overload")
+    ok_coll, reason_coll = ws.check_world_version_fence(None)
+    assert ok_coll is False
+    assert "collision_locked" in reason_coll
+
+    # Real 17:16 video replay (if present on local disk): verify HUMAN_CLEARED + MAT_CHANGED_SETTLED fire
+    repo_root = Path(__file__).resolve().parents[2]
+    vid = repo_root / "temp/runs/2026-12-05/run-20261205-171635-527-d41520/video/top.mp4"
+    if vid.exists():
+        ws_v = WorldStateEngine(settings_store=store)
+        sent_v = VisualAndKinematicSentinel(camera_hub=None, world_state=ws_v, settings_store=store)
+        cap = cv2.VideoCapture(str(vid))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, 1700)
+        seen_types: list[str] = []
+        for fi in range(1700, 2120):
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            if fi % 2 != 0:
+                continue
+            t_s = fi * 0.1
+            _obs, evs = sent_v.process_bgr_frame(bgr, arm_in_rest=(t_s < 175.6 or t_s >= 191.9), now_s=t_s)
+            seen_types.extend(e.event_type for e in evs)
+        cap.release()
+        assert "HUMAN_CLEARED" in seen_types
+        assert "MAT_CHANGED_SETTLED" in seen_types

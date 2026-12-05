@@ -292,21 +292,21 @@ export function StepThoughtDetails({ step, isEn = false }: { step: HarnessStepRe
 
       {va && (
         <div className="eng-step-visual">
-          <div className="eng-step-subhd">
-            <span>
-              {va.observation_kind === 'supervision_tick'
-                ? isEn
-                  ? '🛡 In-Motion VLM Supervision'
-                  : '🛡 运动中 VLM 视觉监督'
-                : isEn
-                  ? '👁 Visual Observation'
-                  : '👁 视觉画面分析'}{' '}
-              · {(va.camera_views && va.camera_views.length > 0 ? va.camera_views : ['TOP', 'WRIST']).join('+')}
-              {typeof va.confidence === 'number' ? ` · ${Math.round(va.confidence * 100)}%` : ''}
-            </span>
-            <span className="eng-step-visual-badges">
+          <div className="eng-step-visual-title">
+            {va.observation_kind === 'supervision_tick'
+              ? isEn
+                ? '🛡 In-Motion VLM Supervision'
+                : '🛡 运动中 VLM 视觉监督'
+              : isEn
+                ? '👁 Visual Observation'
+                : '👁 视觉画面分析'}{' '}
+            · {(va.camera_views && va.camera_views.length > 0 ? va.camera_views : ['TOP', 'WRIST']).join('+')}
+            {typeof va.confidence === 'number' ? ` · ${Math.round(va.confidence * 100)}%` : ''}
+          </div>
+          <div className="eng-step-visual-body">
+            <div className="eng-step-visual-badges">
               {va.model && (
-                <span className="eng-pill neutral">
+                <span className="eng-pill neutral eng-step-model-pill" title={`${va.provider ? `${va.provider} · ` : ''}${va.model}`}>
                   {va.provider ? `${va.provider}·` : ''}
                   {va.model}
                 </span>
@@ -344,27 +344,27 @@ export function StepThoughtDetails({ step, isEn = false }: { step: HarnessStepRe
               {(va.inspection_id || va.tick_id) && (
                 <span className="eng-mono-muted">{va.inspection_id || va.tick_id}</span>
               )}
-            </span>
-          </div>
-          {frameEntries.length > 0 && (
-            <div className="eng-step-frames">
-              {frameEntries.map(([view, url]) => (
-                <a
-                  key={view}
-                  href={url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="eng-step-frame-card"
-                  title={isEn ? `Open ${view.toUpperCase()} raw frame` : `新窗口打开 ${view.toUpperCase()} 送审原图`}
-                >
-                  <img src={url} alt={`${view} VLM frame`} />
-                  <span>{view.toUpperCase()}</span>
-                </a>
-              ))}
             </div>
-          )}
-          {va.notes && <div className="eng-step-visual-notes">{va.notes}</div>}
-          {va.occlusion_warning && <div className="eng-step-visual-warn">⚠ {va.occlusion_warning}</div>}
+            {frameEntries.length > 0 && (
+              <div className="eng-step-frames">
+                {frameEntries.map(([view, url]) => (
+                  <a
+                    key={view}
+                    href={url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="eng-step-frame-card"
+                    title={isEn ? `Open ${view.toUpperCase()} raw frame` : `新窗口打开 ${view.toUpperCase()} 送审原图`}
+                  >
+                    <img src={url} alt={`${view} VLM frame`} />
+                    <span>{view.toUpperCase()}</span>
+                  </a>
+                ))}
+              </div>
+            )}
+            {va.notes && <div className="eng-step-visual-notes">{va.notes}</div>}
+            {va.occlusion_warning && <div className="eng-step-visual-warn">⚠ {va.occlusion_warning}</div>}
+          </div>
         </div>
       )}
 

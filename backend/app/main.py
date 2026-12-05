@@ -112,6 +112,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        ws_engine: WorldStateEngine | None = getattr(_app.state, "world_state", None)
+        if ws_engine is not None:
+            ws_engine.bind_event_loop(asyncio.get_running_loop())
         sentinel: VisualAndKinematicSentinel | None = getattr(_app.state, "visual_sentinel", None)
         if sentinel is not None:
             await sentinel.start()

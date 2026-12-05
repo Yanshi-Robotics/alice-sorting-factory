@@ -37,9 +37,9 @@ class SentinelConfig:
     hand_confirm_frames: int = 3
     hand_clear_hold_s: float = 0.75
     hand_min_cr_motion: float = 150.0
-    # Mat-change & settle thresholds
+    # Mat-change & settle thresholds (0.042 tolerates ambient auto-exposure shimmer 0.015-0.028 while rejecting hand motion 0.15+)
     mat_diff_threshold: float = 0.055
-    motion_settle_threshold: float = 0.015
+    motion_settle_threshold: float = 0.042
     mat_settle_hold_s: float = 0.60
 
 
@@ -77,6 +77,7 @@ class VisualAndKinematicSentinel:
         self._mat_diff_streak: int = 0
         self._mat_changed_pending: bool = False
         self._mat_stable_since: float | None = None
+        self._motion_spike_streak: int = 0
         self._frame_times: deque[float] = deque(maxlen=25)
         self._last_latency_ms: float = 0.0
         self._last_error: str | None = None
@@ -116,6 +117,7 @@ class VisualAndKinematicSentinel:
         self._mat_diff_streak = 0
         self._mat_changed_pending = False
         self._mat_stable_since = None
+        self._motion_spike_streak = 0
 
     @staticmethod
     def _extract_static_interior_warm_mask(raw_skin_mask: np.ndarray) -> np.ndarray:
@@ -297,7 +299,10 @@ class VisualAndKinematicSentinel:
             else:
                 abs_diff = cv2.absdiff(roi, self._baseline_roi_bgr)
                 mat_diff = float(np.mean(np.max(abs_diff, axis=2) > 26))
-                if mat_diff >= self._cfg.mat_diff_threshold:
+                if hand_cleared and mat_diff >= max(0.045, self._cfg.mat_diff_threshold * 0.8):
+                    self._mat_changed_pending = True
+                    self._mat_diff_streak = max(self._mat_diff_streak, 2)
+                elif mat_diff >= self._cfg.mat_diff_threshold:
                     self._mat_diff_streak += 1
                     if self._mat_diff_streak >= 2:
                         self._mat_changed_pending = True
@@ -305,6 +310,7 @@ class VisualAndKinematicSentinel:
                     self._mat_diff_streak = 0
                 if self._mat_changed_pending:
                     if motion_energy <= self._cfg.motion_settle_threshold:
+                        self._motion_spike_streak = 0
                         if self._mat_stable_since is None:
                             self._mat_stable_since = t_now
                         stable_for = max(0.0, t_now - self._mat_stable_since)
@@ -317,13 +323,18 @@ class VisualAndKinematicSentinel:
                             self._mat_changed_pending = False
                             self._mat_diff_streak = 0
                             self._mat_stable_since = None
+                            self._motion_spike_streak = 0
                     else:
-                        self._mat_stable_since = None
+                        # Tolerate single-frame ambient lighting/exposure shimmer; reset only on 2+ consecutive high-motion frames
+                        self._motion_spike_streak += 1
+                        if self._motion_spike_streak >= 2:
+                            self._mat_stable_since = None
                 elif motion_energy <= self._cfg.motion_settle_threshold and self._static_warm_mask is None:
                     self._static_warm_mask = self._extract_static_interior_warm_mask(raw_skin_mask)
         else:
             self._mat_stable_since = None
             self._mat_diff_streak = 0
+            self._motion_spike_streak = 0
 
         # Measured sentinel Hz
         measured_hz = 0.0
@@ -356,6 +367,7 @@ class VisualAndKinematicSentinel:
     async def start(self) -> None:
         if self.is_running:
             return
+        self._world_state.bind_event_loop(asyncio.get_running_loop())
         self._stop_event.clear()
         self._running = True
         self._task = asyncio.create_task(self._loop(), name="system2-visual-sentinel-5hz")

@@ -123,3 +123,41 @@ export function applyDisconnectToGateSnapshot(
     },
   }
 }
+
+export interface PassiveDisconnectState {
+  active: boolean
+  dismissed: boolean
+  kind: 'backend_ws' | 'worker_fault'
+  reason: string
+  sinceTs: string
+  retryCount: number
+}
+
+export const INITIAL_PASSIVE_DISCONNECT: PassiveDisconnectState = {
+  active: false,
+  dismissed: false,
+  kind: 'backend_ws',
+  reason: '',
+  sinceTs: '',
+  retryCount: 0,
+}
+
+export interface ConnectionGuardSummary {
+  /** True when the backend WS or hardware worker has passively dropped; NEVER show green "Online". */
+  isOffline: boolean
+  /** True when the explicit Disconnect Alert Modal should be visible. */
+  showDisconnectModal: boolean
+  /** True only when BOTH hardware worker and backend WS are genuinely alive. */
+  isTrulyOnline: boolean
+}
+
+export function computeConnectionGuardState(opts: {
+  wsConnected: boolean
+  workerState: StationSnapshot['worker_state']
+  passiveDisconnect: PassiveDisconnectState
+}): ConnectionGuardSummary {
+  const isOffline = Boolean(opts.passiveDisconnect.active || (!opts.wsConnected && opts.passiveDisconnect.sinceTs))
+  const showDisconnectModal = Boolean(opts.passiveDisconnect.active && !opts.passiveDisconnect.dismissed)
+  const isTrulyOnline = Boolean(opts.wsConnected && !isOffline && isRealWorkerConnected(opts.workerState))
+  return { isOffline, showDisconnectModal, isTrulyOnline }
+}

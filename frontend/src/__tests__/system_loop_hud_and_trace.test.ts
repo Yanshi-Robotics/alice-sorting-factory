@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { SystemLoopMiniHud, type ReactLoopHudState } from '../components/SystemLoopMiniHud'
 import { StepThoughtDetails, type HarnessStepRecord } from '../console/InteractionTraceView'
 import { AI_VLM_MODEL_PRESETS } from '../console/EngineeringConsole'
+import { INITIAL_PASSIVE_DISCONNECT, computeConnectionGuardState } from '../console/estopGateState'
 import { VLM_PROVIDER_CATALOG } from '../core/pipelineSummary'
 
 describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
@@ -109,7 +110,9 @@ describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
       }),
     )
     expect(htmlDisconnected).not.toContain('5.0 Hz')
-    expect(htmlDisconnected).toContain('2A IDLE')
+    expect(htmlDisconnected).not.toContain('2A')
+    expect(htmlDisconnected).toContain('S2 哨兵')
+    expect(htmlDisconnected).toContain('已停')
 
     const htmlZeroConnected = renderToStaticMarkup(
       createElement(SystemLoopMiniHud, {
@@ -126,7 +129,8 @@ describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
       }),
     )
     expect(htmlZeroConnected).not.toContain('5.0 Hz')
-    expect(htmlZeroConnected).toContain('2A 0 Hz')
+    expect(htmlZeroConnected).not.toContain('2A')
+    expect(htmlZeroConnected).toContain('0 Hz')
     expect(htmlZeroConnected).toContain('解除碰撞锁')
   })
 
@@ -195,5 +199,95 @@ describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
     expect(htmlRelaxedEn).toContain('lvl-relaxed')
     expect(htmlRelaxedEn).toContain('Relaxed')
     expect(htmlRelaxedEn).not.toContain('sys-loop-degrade-bar')
+  })
+
+  it('renders single-line VLM title + nested sub-box, 4-row HUD clockwise loop beam, idle feeding, and disconnect guard (v2.1.1)', () => {
+    // 1. Single-line VLM title + nested sub-box in StepThoughtDetails
+    const step: HarnessStepRecord = {
+      step: 1,
+      stage: 'vlm_observe',
+      label: '双摄扫描',
+      status: 'ok',
+      latency_ms: 846,
+      detail: '绿垫无零食',
+      visual_analysis: {
+        observation_kind: 'inspect',
+        provider: 'ollama_native',
+        model: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        measured_rolling_hz: 1.18,
+        confidence: 0.96,
+        world_version: 2,
+        camera_views: ['TOP', 'WRIST'],
+        notes: '绿垫无零食',
+      },
+    }
+    const visualHtml = renderToStaticMarkup(createElement(StepThoughtDetails, { step, isEn: false }))
+    expect(visualHtml).toContain('eng-step-visual-title')
+    expect(visualHtml).toContain('👁 视觉画面分析 · TOP+WRIST · 96%')
+    expect(visualHtml).toContain('eng-step-visual-body')
+    expect(visualHtml).toContain('eng-step-model-pill')
+
+    // 2. 4-row precise HUD + idle feeding calm state + clockwise rotating beam in loopMode
+    const hudFeedingLoop = renderToStaticMarkup(
+      createElement(SystemLoopMiniHud, {
+        loopState: {
+          ...activeState,
+          workerState: 'ready_holding',
+          handPresent: true,
+        },
+        activePolicyLabel: 'SmolVLA V2',
+        activeVlmLabel: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        variant: 'naive-main-tl',
+        safetyLevel: 'relaxed',
+        loopMode: 'watching',
+      }),
+    )
+    expect(hudFeedingLoop).toContain('S2 大脑')
+    expect(hudFeedingLoop).toContain('S2 哨兵')
+    expect(hudFeedingLoop).toContain('S1 动作')
+    expect(hudFeedingLoop).toContain('S0 护栏')
+    expect(hudFeedingLoop).toContain('is-loop-mode')
+    expect(hudFeedingLoop).toContain('loop-watching')
+    expect(hudFeedingLoop).toContain('🔄 值守')
+    expect(hudFeedingLoop).toContain('is-feeding')
+    expect(hudFeedingLoop).toContain('放料中')
+    expect(hudFeedingLoop).not.toContain('is-warn')
+    expect(hudFeedingLoop).not.toContain('is-critical')
+
+    // 3. Passive disconnect guard clears "truly online" and shows disconnect modal
+    const guardOnline = computeConnectionGuardState({
+      wsConnected: true,
+      workerState: 'ready_holding',
+      passiveDisconnect: INITIAL_PASSIVE_DISCONNECT,
+    })
+    expect(guardOnline).toEqual({ isOffline: false, showDisconnectModal: false, isTrulyOnline: true })
+
+    const guardDropped = computeConnectionGuardState({
+      wsConnected: false,
+      workerState: 'ready_holding',
+      passiveDisconnect: {
+        active: true,
+        dismissed: false,
+        kind: 'backend_ws',
+        reason: 'backend stopped',
+        sinceTs: '17:24:00',
+        retryCount: 2,
+      },
+    })
+    expect(guardDropped).toEqual({ isOffline: true, showDisconnectModal: true, isTrulyOnline: false })
+
+    const guardDismissed = computeConnectionGuardState({
+      wsConnected: false,
+      workerState: 'ready_holding',
+      passiveDisconnect: {
+        active: true,
+        dismissed: true,
+        kind: 'backend_ws',
+        reason: 'backend stopped',
+        sinceTs: '17:24:00',
+        retryCount: 3,
+      },
+    })
+    expect(guardDismissed).toEqual({ isOffline: true, showDisconnectModal: false, isTrulyOnline: false })
   })
 })

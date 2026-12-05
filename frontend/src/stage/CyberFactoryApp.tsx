@@ -6,11 +6,14 @@ import {
   type ReactLoopStage,
 } from '../components/SystemLoopMiniHud'
 import {
+  INITIAL_PASSIVE_DISCONNECT,
   applyDisconnectToGateSnapshot,
   applyEstopLatchSnapshot,
   applyEstopResumeSnapshot,
+  computeConnectionGuardState,
   isRealWorkerConnected,
   shouldTriggerEscEstop,
+  type PassiveDisconnectState,
 } from '../console/estopGateState'
 import {
   playGateCheckpointPa,
@@ -368,6 +371,11 @@ export default function CyberFactoryApp({
   const [entering, setEntering] = useState<boolean>(false)
   const [enterStatusText, setEnterStatusText] = useState<string | null>(null)
   const [enterError, setEnterError] = useState<string | null>(null)
+  const [wsConnected3d, setWsConnected3d] = useState<boolean>(false)
+  const [passiveDisconnect3d, setPassiveDisconnect3d] = useState<PassiveDisconnectState>(INITIAL_PASSIVE_DISCONNECT)
+  const wasWsConnected3dRef = useRef<boolean>(false)
+  const wsGrace3dRef = useRef<number | null>(null)
+  const wsRetry3dRef = useRef<number>(0)
 
   const [snapshot, setSnapshot] = useState<StationSnapshot>({
     backend: 'lerobot-rollout',
@@ -678,6 +686,16 @@ export default function CyberFactoryApp({
       if (closed) return
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       ws = new WebSocket(`${proto}//${window.location.host}/ws/state?role=${wsSessionRole}`)
+      ws.onopen = () => {
+        wasWsConnected3dRef.current = true
+        wsRetry3dRef.current = 0
+        if (wsGrace3dRef.current !== null) {
+          window.clearTimeout(wsGrace3dRef.current)
+          wsGrace3dRef.current = null
+        }
+        setWsConnected3d(true)
+        setPassiveDisconnect3d(INITIAL_PASSIVE_DISCONNECT)
+      }
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data)) as Record<string, unknown>
@@ -933,6 +951,30 @@ export default function CyberFactoryApp({
         }
       }
       ws.onclose = () => {
+        setWsConnected3d(false)
+        if (wasWsConnected3dRef.current && !closed) {
+          wsRetry3dRef.current += 1
+          const nextAttempt = wsRetry3dRef.current
+          setPassiveDisconnect3d((prev) => (prev.active ? { ...prev, retryCount: nextAttempt } : prev))
+          if (wsGrace3dRef.current === null) {
+            wsGrace3dRef.current = window.setTimeout(() => {
+              wsGrace3dRef.current = null
+              voiceClientRef.current?.stop()
+              setPassiveDisconnect3d((prev) =>
+                prev.active
+                  ? { ...prev, retryCount: wsRetry3dRef.current }
+                  : {
+                      active: true,
+                      dismissed: false,
+                      kind: 'backend_ws',
+                      reason: '后端服务或 WebSocket 通道 (/ws/state) 已中断（如终端已关闭程序）',
+                      sinceTs: new Date().toTimeString().slice(0, 8),
+                      retryCount: wsRetry3dRef.current,
+                    },
+              )
+            }, 2200)
+          }
+        }
         if (!closed) retryTimer = window.setTimeout(connect, 1500)
       }
     }
@@ -942,6 +984,10 @@ export default function CyberFactoryApp({
     return () => {
       closed = true
       window.clearTimeout(retryTimer)
+      if (wsGrace3dRef.current !== null) {
+        window.clearTimeout(wsGrace3dRef.current)
+        wsGrace3dRef.current = null
+      }
       ws?.close()
     }
   }, [triggerAvatarCue, appendMessage, refreshRunStatus, wsSessionRole])
@@ -2143,6 +2189,11 @@ export default function CyberFactoryApp({
 
   const isExterior = isExteriorCameraMode(cameraMode)
   const resolvedPipeline = useMemo(() => resolveActivePipeline(settings, health), [settings, health])
+  const connGuard3d = computeConnectionGuardState({
+    wsConnected: wsConnected3d,
+    workerState: snapshot.worker_state,
+    passiveDisconnect: passiveDisconnect3d,
+  })
 
   return (
     <div className="factory-root">
@@ -2281,6 +2332,8 @@ export default function CyberFactoryApp({
             onOpenCompareModal={() => setCompareModalOpen(true)}
             onOpenRecordingSettings={() => openSettingsTab('recording')}
             onEstopClick={() => void handleEstopClick()}
+            backendOffline={connGuard3d.isOffline}
+            onDisconnectClick={hardwareConnected ? handleDisconnectToGate : undefined}
           />
 
           {!pureShowcase && (
@@ -2446,6 +2499,62 @@ export default function CyberFactoryApp({
       )}
 
       {/* Shared Phase 1 API Key Manager Modal (.api.key/ + os.environ) */}
+      {connGuard3d.showDisconnectModal && (
+        <div className="eng-modal-backdrop eng-disconnect-backdrop" role="presentation">
+          <div className="eng-modal eng-disconnect-modal" role="alertdialog" aria-modal="true" aria-label="连接已断开">
+            <div className="eng-modal-hd">
+              <div className="eng-node-modal-title-wrap">
+                <span className="eng-disconnect-badge">🔌 后端服务连接已断开</span>
+                <h3>与 Alice Sorting Factory 后端连接已中断</h3>
+              </div>
+            </div>
+            <div className="eng-modal-body eng-disconnect-body">
+              <p className="eng-disconnect-reason">
+                <strong>断连详情：</strong>
+                {passiveDisconnect3d.reason}
+              </p>
+              <div className="eng-disconnect-meta">
+                <span>
+                  断连时间：<code>{passiveDisconnect3d.sinceTs}</code>
+                </span>
+                <span>后台自动重连探测中（第 {Math.max(1, passiveDisconnect3d.retryCount)} 次）</span>
+              </div>
+              <div className="eng-disconnect-actions">
+                <button
+                  type="button"
+                  className="eng-btn primary"
+                  onClick={() => {
+                    void refreshSystemState()
+                  }}
+                >
+                  🔄 立即重试连接
+                </button>
+                <button
+                  type="button"
+                  className="eng-btn"
+                  onClick={() => {
+                    setPassiveDisconnect3d(INITIAL_PASSIVE_DISCONNECT)
+                    setSnapshot((prev) => applyDisconnectToGateSnapshot(prev))
+                    setGateOpen(false)
+                    setSeatState('gate')
+                    setCameraMode('gate_entry')
+                  }}
+                >
+                  🚪 返回入场门禁
+                </button>
+                <button
+                  type="button"
+                  className="eng-btn"
+                  onClick={() => setPassiveDisconnect3d((prev) => ({ ...prev, dismissed: true }))}
+                >
+                  暂闭弹窗
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ApiKeyManagerModal
         open={keyModalOpen}
         onClose={() => setKeyModalOpen(false)}

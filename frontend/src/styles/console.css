@@ -5055,7 +5055,7 @@
   position: absolute;
   top: 12px;
   left: 12px;
-  width: 274px;
+  width: 314px;
   max-width: calc(100% - 24px);
   padding: 9px 11px;
 }
@@ -5065,7 +5065,7 @@
   bottom: 10px;
   align-self: flex-end;
   margin-top: 8px;
-  width: 274px;
+  width: 314px;
   max-width: 100%;
   padding: 9px 11px;
 }
@@ -5074,7 +5074,7 @@
   position: fixed;
   left: 16px;
   bottom: 16px;
-  width: 276px;
+  width: 316px;
   padding: 10px 12px;
 }
 
@@ -5213,7 +5213,7 @@
 
 .sys-loop-row {
   display: grid;
-  grid-template-columns: 24px 1fr auto;
+  grid-template-columns: 54px 1fr auto;
   align-items: center;
   gap: 6px;
   padding: 3.5px 6px;
@@ -5223,17 +5223,29 @@
 }
 
 .sys-loop-row.alert {
-  background: rgba(153, 27, 27, 0.45);
+  background: rgba(153, 27, 27, 0.48);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.sys-loop-row.feeding {
+  background: rgba(14, 116, 144, 0.36);
+  border-color: rgba(56, 189, 248, 0.38);
 }
 
 .sys-loop-tag {
   font-weight: 800;
-  font-size: 10px;
+  font-size: 9.5px;
   text-align: center;
-  padding: 1px 4px;
+  padding: 1.5px 4px;
   border-radius: 4px;
-  background: rgba(56, 189, 248, 0.2);
+  background: rgba(56, 189, 248, 0.22);
   color: #7dd3fc;
+  white-space: nowrap;
+}
+
+.sys-loop-row.tier-s2-watch .sys-loop-tag {
+  background: rgba(20, 184, 166, 0.22);
+  color: #5eead4;
 }
 
 .sys-loop-row.tier-s1 .sys-loop-tag {
@@ -5480,4 +5492,344 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   transition: opacity 220ms ease;
+}
+
+/* === v2.1.1: Visual Card Sub-Box, Clockwise Loop Beam HUD, Watch Log Card & Disconnect Guard === */
+
+/* Module 1: Single-line VLM header + nested sub-box body */
+.eng-step-visual-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--accent-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+
+.eng-step-visual-body {
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eng-step-model-pill {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Module 2 & 4: Single-line HUD title, calm idle feeding, and clockwise rotating light beam */
+.sys-loop-title {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.sys-loop-title strong {
+  white-space: nowrap;
+}
+
+.sys-loop-mode-chip {
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  background: rgba(20, 184, 166, 0.25);
+  border: 1px solid rgba(94, 234, 212, 0.45);
+  color: #99f6e4;
+}
+
+.sys-loop-mode-chip.mode-sorting {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(125, 211, 252, 0.55);
+  color: #e0f2fe;
+}
+
+.sys-loop-hud.is-feeding {
+  border-color: rgba(56, 189, 248, 0.72);
+}
+
+@property --hud-beam-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes hudBeamSpin {
+  from {
+    --hud-beam-angle: 0deg;
+  }
+  to {
+    --hud-beam-angle: 360deg;
+  }
+}
+
+.sys-loop-hud.is-loop-mode {
+  border-color: rgba(45, 212, 191, 0.35);
+}
+
+.sys-loop-hud.is-loop-mode::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 15px;
+  padding: 2px;
+  pointer-events: none;
+  z-index: 2;
+  background: conic-gradient(
+    from var(--hud-beam-angle),
+    transparent 0deg,
+    transparent 215deg,
+    rgba(45, 212, 191, 0.38) 262deg,
+    #2dd4bf 312deg,
+    #ccfbf1 344deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: hudBeamSpin 3.0s linear infinite;
+}
+
+.sys-loop-hud.is-loop-mode.loop-sorting::before {
+  background: conic-gradient(
+    from var(--hud-beam-angle),
+    transparent 0deg,
+    transparent 190deg,
+    rgba(56, 189, 248, 0.45) 248deg,
+    #2dd4bf 302deg,
+    #e0f2fe 342deg,
+    transparent 360deg
+  );
+  animation-duration: 1.55s;
+}
+
+.sys-loop-hud.is-loop-mode::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 17px;
+  pointer-events: none;
+  z-index: -1;
+  background: conic-gradient(
+    from var(--hud-beam-angle),
+    transparent 0deg,
+    transparent 230deg,
+    rgba(45, 212, 191, 0.45) 315deg,
+    transparent 360deg
+  );
+  filter: blur(8px);
+  opacity: 0.55;
+  animation: hudBeamSpin 3.0s linear infinite;
+}
+
+.sys-loop-hud.is-loop-mode.loop-sorting::after {
+  animation-duration: 1.55s;
+  opacity: 0.72;
+}
+
+/* Module 4: Auto-Sort Live Watch Loop Card in Chat */
+.eng-watch-card {
+  margin: 6px 0;
+  border-radius: 9px;
+  border: 1px solid rgba(20, 184, 166, 0.36);
+  background: rgba(20, 184, 166, 0.06);
+  overflow: hidden;
+}
+
+.eng-watch-card.st-woken {
+  border-color: rgba(22, 163, 74, 0.4);
+  background: rgba(22, 163, 74, 0.06);
+}
+
+.eng-watch-card.st-stopped {
+  border-color: var(--border);
+  background: var(--bg-subtle);
+}
+
+.eng-watch-card-hd {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 6px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.eng-watch-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.eng-watch-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+
+.eng-watch-pulse.live {
+  background: #14b8a6;
+  box-shadow: 0 0 7px rgba(20, 184, 166, 0.85);
+  animation: autosortDotBlink 1.4s ease-in-out infinite;
+}
+
+.eng-watch-card-toggle {
+  font-family: ui-monospace, 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.eng-watch-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 5px 9px 7px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.eng-watch-log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--text-secondary);
+}
+
+.eng-watch-log-row.tone-hand {
+  color: var(--warn-text);
+  font-weight: 600;
+}
+
+.eng-watch-log-row.tone-ok {
+  color: var(--ok-text);
+  font-weight: 600;
+}
+
+.eng-watch-log-ts {
+  font-family: ui-monospace, 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+/* Module 5: Topbar Manual Disconnect Button, Camera Offline Mask & Passive Disconnect Modal */
+.eng-disconnect-top-btn {
+  border-color: rgba(220, 38, 38, 0.42);
+  color: var(--err-text);
+  font-weight: 700;
+}
+
+.eng-disconnect-top-btn:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(220, 38, 38, 0.72);
+}
+
+.eng-popover-offline-warn {
+  margin-bottom: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(220, 38, 38, 0.12);
+  border: 1px solid rgba(220, 38, 38, 0.4);
+  color: var(--err-text);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.eng-cam-offline-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.eng-cam-offline-mask span {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(153, 27, 27, 0.9);
+  border: 1px solid rgba(252, 165, 165, 0.45);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.eng-disconnect-backdrop {
+  z-index: 140;
+}
+
+.eng-disconnect-modal {
+  max-width: 520px;
+  width: min(520px, 92vw);
+  border-color: rgba(220, 38, 38, 0.55);
+}
+
+.eng-disconnect-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(220, 38, 38, 0.14);
+  border: 1px solid rgba(220, 38, 38, 0.42);
+  color: var(--err-text);
+  font-size: 10.5px;
+  font-weight: 800;
+  margin-bottom: 4px;
+}
+
+.eng-disconnect-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.eng-disconnect-reason {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.eng-disconnect-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.eng-disconnect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
 }
