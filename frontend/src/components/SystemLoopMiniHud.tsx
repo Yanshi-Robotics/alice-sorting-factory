@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { SAFETY_LEVEL_OPTIONS } from '../hooks/useAutoSortLoop'
 import type { SafetySupervisionLevel } from '../types/factory'
 
 export type ReactLoopStage = 'idle' | 'observe' | 'think' | 'act' | 'supervise'
@@ -35,6 +36,8 @@ export interface SystemLoopMiniHudProps {
   isEn?: boolean
   safetyLevel?: SafetySupervisionLevel
   loopMode?: 'off' | 'sorting' | 'watching'
+  onChangeSafetyLevel?: (next: SafetySupervisionLevel) => void | Promise<void>
+  switchingSafetyLevel?: boolean
   onClearCollisionLock?: () => void | Promise<void>
   clearingCollisionLock?: boolean
 }
@@ -97,10 +100,34 @@ export function SystemLoopMiniHud({
   isEn = false,
   safetyLevel,
   loopMode = 'off',
+  onChangeSafetyLevel,
+  switchingSafetyLevel = false,
   onClearCollisionLock,
   clearingCollisionLock = false,
 }: SystemLoopMiniHudProps) {
   const [collapsed, setCollapsed] = useState<boolean>(false)
+  const [safetyMenuOpen, setSafetyMenuOpen] = useState<boolean>(false)
+  const safetyMenuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!safetyMenuOpen) return
+    const onPointerDown = (ev: MouseEvent) => {
+      if (safetyMenuRef.current && !safetyMenuRef.current.contains(ev.target as Node)) {
+        setSafetyMenuOpen(false)
+      }
+    }
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setSafetyMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [safetyMenuOpen])
 
   const effSafetyLevel = safetyLevel ?? loopState.safetyLevel ?? 'balanced'
   const isArmActive = loopState.workerState === 'running_sort' || loopState.workerState === 'returning_rest'
@@ -217,12 +244,65 @@ export function SystemLoopMiniHud({
           )}
         </div>
         <div className="sys-loop-hd-right">
-          <span
-            className={`sys-loop-safety-chip lvl-${effSafetyLevel}`}
-            title={isEn ? `Safety level: ${effSafetyLevel}` : `当前安全监督等级：${formatSafetyLevelShort(effSafetyLevel, false)}`}
-          >
-            🛡 {formatSafetyLevelShort(effSafetyLevel, isEn)}
-          </span>
+          {onChangeSafetyLevel ? (
+            <div className="sys-loop-safety-wrap" ref={safetyMenuRef}>
+              <button
+                type="button"
+                className={`sys-loop-safety-chip is-interactive lvl-${effSafetyLevel}`}
+                aria-haspopup="menu"
+                aria-expanded={safetyMenuOpen}
+                aria-label={isEn ? 'Switch safety supervision level' : '切换安全监督等级'}
+                disabled={switchingSafetyLevel}
+                onClick={() => setSafetyMenuOpen((v) => !v)}
+                title={
+                  isEn
+                    ? `Safety level: ${effSafetyLevel} (click to switch)`
+                    : `当前安全监督等级：${formatSafetyLevelShort(effSafetyLevel, false)}（点击切换 4 档）`
+                }
+              >
+                🛡 {formatSafetyLevelShort(effSafetyLevel, isEn)} ▾
+              </button>
+              {safetyMenuOpen && (
+                <div
+                  className={`sys-loop-safety-popover ${variant === 'naive-main-tl' ? 'dir-down' : 'dir-up'}`}
+                  role="menu"
+                  aria-label={isEn ? 'Safety supervision level options' : '安全监督等级选项'}
+                >
+                  {SAFETY_LEVEL_OPTIONS.map((opt) => {
+                    const selected = opt.id === effSafetyLevel
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        className={`sys-loop-safety-opt lvl-${opt.id} ${selected ? 'is-selected' : ''}`}
+                        onClick={() => {
+                          setSafetyMenuOpen(false)
+                          if (opt.id !== effSafetyLevel) {
+                            void onChangeSafetyLevel(opt.id)
+                          }
+                        }}
+                      >
+                        <span className="sys-loop-safety-opt-top">
+                          <strong>{isEn ? opt.labelEn : opt.labelZh}</strong>
+                          {selected && <span className="sys-loop-safety-check">✓</span>}
+                        </span>
+                        <small>{isEn ? opt.descEn : opt.descZh}</small>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <span
+              className={`sys-loop-safety-chip lvl-${effSafetyLevel}`}
+              title={isEn ? `Safety level: ${effSafetyLevel}` : `当前安全监督等级：${formatSafetyLevelShort(effSafetyLevel, false)}`}
+            >
+              🛡 {formatSafetyLevelShort(effSafetyLevel, isEn)}
+            </span>
+          )}
           {loopState.worldVersion > 0 && <span className="sys-loop-ver">v{loopState.worldVersion}</span>}
           <button
             type="button"

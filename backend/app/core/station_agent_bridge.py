@@ -108,6 +108,11 @@ class StationAgentBridge:
         if self._event_bus is not None:
             await self._event_bus.publish(event)
 
+    @staticmethod
+    def _autosort_session_id(sid: str) -> str:
+        clean = (sid or "default").strip() or "default"
+        return clean if clean.endswith(":autosort") else f"{clean}:autosort"
+
     async def dispatch_task(
         self,
         *,
@@ -131,6 +136,18 @@ class StationAgentBridge:
         # Preempt any in-flight VLM task for this session (<35 ms)
         if self.is_busy(sid):
             await self.cancel_task(sid, reason="preempted_by_new_goal")
+
+        # Dual-lane concurrency guard: if the paired background Auto-Sort lane
+        # (`${sid}:autosort`) is active, yield it immediately before dispatching
+        # an explicit operator physical task so SO-101 hardware never collides.
+        autosort_sid = self._autosort_session_id(sid)
+        if autosort_sid != sid:
+            is_hub_busy = getattr(self._hub, "is_session_busy", None)
+            hub_preempt = getattr(self._hub, "preempt_session", None)
+            if self.is_busy(autosort_sid):
+                await self.cancel_task(autosort_sid, reason="preempted_by_operator_task")
+            elif callable(is_hub_busy) and is_hub_busy(autosort_sid) and callable(hub_preempt):
+                await hub_preempt(autosort_sid, reason="preempted_by_operator_task")
 
         settings = self._settings_store.get()
         vlm_provider, vlm_model, _ = resolve_vlm_orchestrator_for_settings(settings)
@@ -398,9 +415,33 @@ class StationAgentBridge:
             active.async_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await asyncio.wait_for(asyncio.shield(active.async_task), timeout=1.0)
+
+        # Also preempt paired background Auto-Sort lane (`${sid}:autosort`) when operator cancels
+        autosort_preempted = False
+        autosort_sid = self._autosort_session_id(sid)
+        if autosort_sid != sid:
+            auto_active = self._active.get(autosort_sid)
+            is_hub_busy = getattr(self._hub, "is_session_busy", None)
+            hub_preempt = getattr(self._hub, "preempt_session", None)
+            auto_busy = bool(
+                (auto_active is not None and auto_active.async_task is not None and not auto_active.async_task.done())
+                or (callable(is_hub_busy) and is_hub_busy(autosort_sid))
+            )
+            if auto_active is not None:
+                auto_active.cancel_event.set()
+            if auto_busy:
+                autosort_preempted = True
+                if callable(hub_preempt):
+                    await hub_preempt(autosort_sid, reason=reason)
+                if auto_active is not None and auto_active.async_task is not None and not auto_active.async_task.done():
+                    auto_active.async_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await asyncio.wait_for(asyncio.shield(auto_active.async_task), timeout=1.0)
+
         return {
             "ok": True,
-            "cancelled": was_running,
+            "cancelled": was_running or autosort_preempted,
+            "autosort_preempted": autosort_preempted,
             "session_id": sid,
             "reason": reason,
             **preempt_res,

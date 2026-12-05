@@ -6,6 +6,11 @@ import { StepThoughtDetails, type HarnessStepRecord } from '../console/Interacti
 import { AI_VLM_MODEL_PRESETS } from '../console/EngineeringConsole'
 import { INITIAL_PASSIVE_DISCONNECT, computeConnectionGuardState } from '../console/estopGateState'
 import { VLM_PROVIDER_CATALOG } from '../core/pipelineSummary'
+import { LipSyncEngine } from '../core/audio/LipSyncEngine'
+import { autoSortSessionIdFor, isPhysicalRobotTool } from '../hooks/useAutoSortLoop'
+import { FactoryQuickControlDrawer } from '../ui/stage/FactoryQuickControlDrawer'
+import { FactorySubtitleBar } from '../ui/stage/FactorySubtitleBar'
+import type { StationSnapshot } from '../types/factory'
 
 describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
   const activeState: ReactLoopHudState = {
@@ -289,5 +294,147 @@ describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
       },
     })
     expect(guardDismissed).toEqual({ isOffline: true, showDisconnectModal: false, isTrulyOnline: false })
+  })
+
+  it('keeps 3D Factory Mode zero-clutter with inline HUD safety switcher, compact Auto-Sort pill, and dual-lane helpers', () => {
+    // 1. Dual-lane session ID & physical tool classification
+    expect(autoSortSessionIdFor('station-01')).toBe('station-01:autosort')
+    expect(autoSortSessionIdFor('station-01:autosort')).toBe('station-01:autosort')
+    expect(isPhysicalRobotTool('dispatch_station_task')).toBe(true)
+    expect(isPhysicalRobotTool('cancel_station_task')).toBe(true)
+    expect(isPhysicalRobotTool('execute_vla_pick_and_place')).toBe(true)
+    expect(isPhysicalRobotTool('return_arm_to_rest')).toBe(true)
+    expect(isPhysicalRobotTool('pause_arm_hold')).toBe(true)
+    expect(isPhysicalRobotTool('trigger_estop')).toBe(true)
+    expect(isPhysicalRobotTool('set_avatar_expression')).toBe(false)
+    expect(isPhysicalRobotTool('query_run_logs')).toBe(false)
+    expect(isPhysicalRobotTool('get_station_status')).toBe(false)
+
+    // 2. 3D SystemLoopMiniHud activates rotating beam in loopMode & turns existing shield chip into interactive menu button
+    const html3dInteractive = renderToStaticMarkup(
+      createElement(SystemLoopMiniHud, {
+        loopState: { ...activeState, workerState: 'ready_holding' },
+        activePolicyLabel: 'SmolVLA V2',
+        activeVlmLabel: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        variant: '3d-left-bl',
+        safetyLevel: 'balanced',
+        loopMode: 'watching',
+        onChangeSafetyLevel: () => undefined,
+      }),
+    )
+    expect(html3dInteractive).toContain('variant-3d-left-bl')
+    expect(html3dInteractive).toContain('is-loop-mode loop-watching')
+    expect(html3dInteractive).toContain('sys-loop-safety-chip is-interactive lvl-balanced')
+    expect(html3dInteractive).toContain('aria-haspopup="menu"')
+
+    // 3. FactorySubtitleBar renders ONLY 1 compact Auto-Sort pill in header (zero extra rows or Rest button)
+    const lipSync = new LipSyncEngine()
+    const baseSubProps = {
+      subtitleText: '你好，我在值守中。',
+      userTranscript: '',
+      speechState: 'idle' as const,
+      voiceState: 'connected' as const,
+      voiceTransport: 'openai_webrtc' as const,
+      voiceMuted: false,
+      fullDuplex: true,
+      interactionMode: 'voice' as const,
+      estopLatched: false,
+      sending: false,
+      chatInput: '',
+      lipSyncEngine: lipSync,
+      onToggleAutoSort: () => undefined,
+      onChatInputChange: () => undefined,
+      onSubmitChat: () => undefined,
+      onToggleVoiceOrMute: () => undefined,
+      onInterrupt: () => undefined,
+    }
+    const subOff = renderToStaticMarkup(createElement(FactorySubtitleBar, { ...baseSubProps, autoSortMode: 'off' }))
+    expect(subOff).toContain('autosort-header-pill mode-off')
+    expect(subOff).toContain('🔄 循环分拣')
+    expect(subOff).not.toContain('回 Rest')
+
+    const subSorting = renderToStaticMarkup(
+      createElement(FactorySubtitleBar, { ...baseSubProps, autoSortMode: 'sorting', autoSortCycleCount: 2 }),
+    )
+    expect(subSorting).toContain('autosort-header-pill mode-sorting')
+    expect(subSorting).toContain('⏹ 分拣中 #2')
+
+    const subWatching = renderToStaticMarkup(
+      createElement(FactorySubtitleBar, { ...baseSubProps, autoSortMode: 'watching', autoSortCycleCount: 2 }),
+    )
+    expect(subWatching).toContain('autosort-header-pill mode-watching')
+    expect(subWatching).toContain('⏹ 值守中')
+
+    // 4. FactoryQuickControlDrawer upgrades existing Auto-Sort button in-place & reflects English mode
+    const mockSnap: StationSnapshot = {
+      backend: 'lerobot-rollout',
+      policy_id: 'smolvla-sort-en3-96ep-v2',
+      policy_family: 'smolvla',
+      worker_state: 'ready_holding',
+      worker_error: null,
+      estop_latched: false,
+      estop_reason: null,
+      avatar_mood: 'idle',
+      arm_pose: {
+        mode: 'idle',
+        layer: 'idle',
+        phase: 'rest',
+        retract_phase: null,
+        sim_phase: 'idle',
+        target_sku: null,
+        target_bin: null,
+        grasped_sku: null,
+        gripper_open: 0.02,
+        progress: 0,
+        estop_held: false,
+        joints_deg: {},
+        control_hz: 0,
+      },
+      inventory: {
+        guoren: 0,
+        nangua: 0,
+        mahua: 0,
+        bin_left: 0,
+        bin_middle: 0,
+        bin_right: 0,
+        unknown_objects: [],
+        source: 'vlm',
+        verification_state: 'verified',
+        confidence: 1,
+        notes: '',
+        observed_at_iso: '',
+      },
+      queue: [],
+    }
+    const drawerHtml = renderToStaticMarkup(
+      createElement(FactoryQuickControlDrawer, {
+        open: true,
+        isEn: true,
+        snapshot: mockSnap,
+        messages: [],
+        busyAction: null,
+        statusNotice: null,
+        hardwareConnected: true,
+        autoSortMode: 'watching',
+        autoSortCycleCount: 3,
+        autoSortWatchNote: 'Watching mat · clear',
+        policies: [],
+        activePolicyId: 'smolvla-sort-en3-96ep-v2',
+        switchingPolicyId: null,
+        policySwitchError: null,
+        onSwitchPolicy: () => undefined,
+        onOpenCompareModal: () => undefined,
+        onClose: () => undefined,
+        onSortSku: () => undefined,
+        onAutoSort: () => undefined,
+        onVlmInspect: () => undefined,
+        onPauseHold: () => undefined,
+        onReturnRest: () => undefined,
+        onDisconnectToGate: () => undefined,
+      }),
+    )
+    expect(drawerHtml).toContain('autosort-active mode-watching')
+    expect(drawerHtml).toContain('Stop Auto-Sort Watch')
+    expect(drawerHtml).toContain('Watching mat · clear')
   })
 })

@@ -4,7 +4,7 @@
 
 [English](../../../README.md) · 简体中文
 
-**面向桌面 SO-101 真机机械臂的开源 3D 具身智能分拣应用与异步 System-2 / System-1 / System-0 安全脚手架。** `v2.0.0` 将 Agent Harness 从旧版「同步串行 ReAct 接力」升级为**真正的异步具身 System-2 架构**：常驻 `WorldStateEngine` 世界状态单一事实源、`5 Hz` 确定性 CPU 哨兵 + `0.5–1.0 Hz` 在途 `TOP+WRIST` VLM 视觉监督、带 `world_version` 乐观并发锁的 `6` 原子工具 ReAct、**物理碰撞硬锁止（`COLLISION_HARD_LOCK`）**、**分区感知安全放物回位**，以及融合开源微调本地 4B Ollama 小 VLM（[`yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1`](https://huggingface.co/yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1)）与云端 Fast API（`deepseek-flash`、`gpt-5.4-mini`、`gemini-3.8-flash`）的四档部署画像。
+**面向桌面 SO-101 真机机械臂的开源 3D 具身智能分拣应用与异步 System-2 / System-1 / System-0 安全脚手架**。`v2.0.0` 起将 Agent Harness 升级为异步具身 System-2 架构：常驻 `WorldStateEngine` 世界状态单一事实源、`5 Hz` 确定性 CPU 哨兵与 `0.5–1.0 Hz` 在途 `TOP+WRIST` VLM 视觉监督、带 `world_version` 乐观并发锁的原子工具 ReAct、**物理碰撞硬锁止**（`COLLISION_HARD_LOCK`）、**分区感知安全放物回位**，以及融合开源微调本地 4B Ollama 小 VLM（[`yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1`](https://huggingface.co/yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1)）与云端 Fast API（`deepseek-flash`、`gpt-5.4-mini`、`gemini-3.8-flash`）的四档部署画像。
 
 **适用范围与验证边界**：面向 Linux（`x86_64`）+ SO-101 从臂 + `TOP`/`WRIST` 双 USB 相机 + NVIDIA CUDA 显卡（单张 `16 GB` RTX 5070 Ti 可按序运行全部三款 V2 VLA 策略，且支持 `SmolVLA V2 ~2.5 GB` 与本地 4B `Q4_K_M ~4.2 GB` 同卡并行）。完整支持 **SmolVLA V2**（默认，离线全门禁通过）、**π₀.₅ V2 Full-FT** 与 **GR00T N1.7 V2** 的 `IDLE` 零掉力矩热切与同帧对比。现已完成 SO-101 物理真机闭环分拣冒烟实测（`SmolVLA V2` 连续 `4/4` 抓全部 `early_stop_rest`、未知异物零误抓、以及 `ZONE_BIN_1` 持物中断 6 阶段 `carry_to_mat_and_release` 安全回垫实测）；正式 45 局三模型真机横向对照表仍单列待测；服务启动绝不自动打开串口或上电接管力矩。
 
@@ -18,14 +18,16 @@
 
 ---
 
-## v2.0.0 重大架构升级
+## v2.0.0 – v2.0.1+ 核心更新
 
-- **真正的异步具身 System 2（`WorldStateEngine` + `5 Hz` 哨兵 + `0.5–1.5 Hz` 在途 VLM 监督）**：彻底消除旧版“机械臂运动 20 秒期间大脑完全失明阻塞”的结构缺陷。`5 Hz` CPU `VisualAndKinematicSentinel`（`0` 显存，内置环境光防抖）持续检测绿垫变动与手部/异物触发，`VlmStationInspector.supervise_in_motion()` 在抓取途中持续监控 `TOP + WRIST`（Colab A100 离线 `0.78 Hz`；**桌面 RTX 5070 Ti 与 SmolVLA 同驻真机实测：在途监督中位 `674 ms / ~1.48 Hz`，双摄盘点中位 `809 ms / ~1.24 Hz`**）并可在 `<35 ms` 内抢占介入。
-- **6 个单职责原子 ReAct 工具 + `world_version` 乐观锁（CAS）**：收口为 `get_world_state`、`get_arm_pose_status`、`inspect_sorting_station`、`execute_vla_pick_and_place`（强制 CAS 校验）、`pause_arm_hold`（`<35 ms` 持位悬停）与 `return_arm_to_rest`（分区安全放物回位）。
-- **4 档安全监督、物理碰撞硬锁止与真机实测分区安全放物（System 0）**：顶栏实时可切 4 档 `system2.safety_level`（`relaxed` 宽松 / `balanced` 平衡 / `strict` 严格 / `paranoid` 急停级），兼顾空闲放料不死锁（`🖐 放料中`）与碰撞硬锁止（`COLLISION_HARD_LOCK` 严禁自动松爪/回位）。非碰撞异常融合三信号按 `WorkspaceZone` 安全释放——**已在 SO-101 物理真机实测通过**：`ZONE_BIN_1` 持物中断自动执行 6 阶段 `carry_to_mat_and_release`（`0.04 ms` 抢占、耗时 `8.553 s`、Rest 误差 `1.836°`、`0` 跨线程违规）。
-- **开源微调本地 4B Ollama 小 VLM × 云端 Fast API 四档路由**：公开发布 Apache-2.0 协议的 [`yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1`](https://huggingface.co/yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1)（`Q4_K_M` + `F16 mmproj`），内置四档部署画像（`local_first_hybrid` / `local_offline` / `cloud_api_edge` / `remote_lan_vlm`）与 `VramGovernor` `/api/ps` 常驻显存探测，杜绝 16 GB 单卡 `SmolVLA + 4B` 误判降级。
-- **连续自动分拣模式、4 行毛玻璃 HUD 与完整断连守卫**：新增无人值守连续自动分拣模式（聊天区折叠式值守巡检日志卡 + HUD 顺时针光束循环动效）；升级为 4 行单指标毛玻璃 `SystemLoopMiniHud`（`S2 大脑` / `S2 哨兵` / `S1 动作` / `S0 护栏`）、单行视觉分析子框与斜体引导提示词；补齐顶栏 **`⏏ 断开`** 手动卸力按钮与 `2.2 s` 防抖被动掉线弹窗及自动恢复。
-- **严守薄语音前端隔离红线（`INC-1130`）**：`gpt-realtime` / `gemini-3.8-live` 永久限定于 `allowed_scope="voice_front"`（听/说/打断/`<1 ms` 急停/`set_avatar_expression`/3 个薄桥接工具），绝不直接调用物理或 VLM 工具。
+- **无状态日志记忆与上下文面板**（`v2.0.1`）：`system2.memory_mode` 默认设为 `stateless_logs`（每轮跨轮历史 `0 tokens`，每步末尾动态注入实时 `WorldState` 与 1 句规则复核；需要追问历史时由 `query_run_logs` 按需检索 `RunRecorder` 归档）。`ollama.num_ctx` 支持 `2,048–262,144`（`256K`），并启用策略感知的 16 GB 显存自动护栏（`auto_clamp_num_ctx`）保护同卡 VLA 策略；朴素模式与 3D 模式均内置交互式 `ContextMemoryPanel` 环形占用面板。
+- **3D 持续循环分拣与语音双通道并行**：3D 模式现支持完整持续循环分拣（`5 Hz` 哨兵 + `6 s` 双摄巡检 + HUD 顺时针光束边框），并运行在独立会话通道 `${SESSION_ID}:autosort`（`stateless_history=true`）上。分拣期间和 Alice 语音或文字闲聊互不阻塞、不会打断分拣；只有发出明确的物理操控指令（`dispatch_station_task`、`cancel_station_task` 或直接控臂工具）、急停或碰撞硬锁时，循环分拣才会主动让位。点击 3D HUD 标题栏已有的 `🛡` 徽标即可直接切换 4 档安全监督等级，顶栏不新增按钮。
+- **异步具身 System 2**：机械臂运动 `20 s` 期间大脑不再失明阻塞。`5 Hz` CPU `VisualAndKinematicSentinel`（`0` 显存，带环境光防抖）持续监测绿垫变动与人手或异物，`VlmStationInspector.supervise_in_motion()` 在抓取途中持续查看 `TOP + WRIST`（Colab A100 离线 `0.78 Hz`；桌面 RTX 5070 Ti 与 SmolVLA 同驻真机实测在途监督中位 **`674 ms / ~1.48 Hz`**、双摄盘点中位 **`809 ms / ~1.24 Hz`**），异常时可在 `<35 ms` 内抢占。
+- **原子 ReAct 工具与 CAS 乐观锁**：核心物理与观测工具（`get_world_state`、`get_arm_pose_status`、`inspect_sorting_station`、带 `world_version` CAS 校验的 `execute_vla_pick_and_place`、`pause_arm_hold`、`return_arm_to_rest`）配合只读的 `query_run_logs` 历史日志检索工具。
+- **4 档安全监督与分区安全放物**（System 0）：可实时切换 `system2.safety_level`（`relaxed` 宽松 / `balanced` 平衡 / `strict` 严格 / `paranoid` 急停级），兼顾空闲放料不假死（`🖐 放料中`）与碰撞硬锁止（`COLLISION_HARD_LOCK`，锁止后禁止自动松爪或回位）。非碰撞异常融合三信号按 `WorkspaceZone` 安全释放，已在 SO-101 真机实测通过：`ZONE_BIN_1` 持物中断自动执行 6 阶段 `carry_to_mat_and_release`（`0.04 ms` 抢占、耗时 `8.553 s`、Rest 误差 `1.836°`、`0` 跨线程违规）。
+- **微调本地 4B VLM 与四档路由**：公开发布 Apache-2.0 协议的 [`yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1`](https://huggingface.co/yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1)（`Q4_K_M` + `F16 mmproj`），内置四档部署画像（`local_first_hybrid` / `local_offline` / `cloud_api_edge` / `remote_lan_vlm`）与 `VramGovernor` `/api/ps` 常驻显存探测，避免 16 GB 单卡运行 `SmolVLA + 4B` 时误切云端。
+- **4 行毛玻璃 HUD 与断连守卫**：双模式统一采用 4 行单指标毛玻璃 `SystemLoopMiniHud`（`S2 大脑` / `S2 哨兵` / `S1 动作` / `S0 护栏`），顶栏提供 **`⏏ 断开`** 主动安全卸力按钮，并内置 `2.2 s` 防抖被动掉线弹窗与链路恢复自动消隐。
+- **薄语音前端隔离红线**（`INC-1130`）：`gpt-realtime` 与 `gemini-3.8-live` 严格限定在 `allowed_scope="voice_front"`（听、说、打断、`<1 ms` 急停、`set_avatar_expression` 与 3 个薄桥接工具），不直接调用物理或 VLM 工具。
 
 ---
 
@@ -121,9 +123,9 @@ make audit-oss  # 扫描候选跟踪文件，阻断密钥、本机路径、USB �
 
 ## 物理安全与当前边界
 
-| 维度 | 当前状态（`v2.0.0`） | 边界与操作员须知 |
+| 维度 | 当前状态（`v2.0.1+`） | 边界与操作员须知 |
 |---|---|---|
-| **离线自动化验证** | 四层 **`125/125`** 纯 CPU 单测（`core-harness` 7 · `backend` 80 · `vla-runtime` 13 · `frontend` 25）+ 前端生产构建 + `audit-oss`（`0` 违规）全部通过 | 离线测试仅验证软件、CAS、碰撞硬锁、断连守卫与回位运动学逻辑，不替代真机标定 |
+| **离线自动化验证** | 四层 **`142`** 项纯 CPU 单测通过（`1` 项可选跳过：`core-harness` 13 · `backend` 87 · `vla-runtime` 13 · `frontend` 29）+ 前端生产构建 + `audit-oss`（`0` 违规） | 离线测试仅验证软件、CAS、双通道分拣抢占、碰撞硬锁、断连守卫与回位运动学逻辑，不替代真机标定 |
 | **System-2 与 VLA 基准** | 微调 `alice-sys2-qwen3vl-4b-instruct:v1`（`Alice-Sys2-Bench v1.1` 4/5 门通过：`100%` S1、`0%` 正常误报、`0` 碰撞违规；RTX 5070 Ti 实测 `~1.24–1.48 Hz`）与三款 V2 VLA 权重均已公开发布并完成 SHA-256 校验 | 离线零泄露评测全部完成；正式 45 局三模型真机横向对照（`SmolVLA` vs `π₀.₅` vs `GR00T N1.7`）单列待测 |
 | **SO-101 物理真机冒烟实测** | **已完成真机实测（`SmolVLA V2`）**：连续 `4/4` 抓闭环分拣（`27.1–28.3 Hz`、`early_stop_rest`）、`1/1` 未知异物拒抓，以及 `ZONE_BIN_1` 持物中断 6 阶段 `carry_to_mat_and_release`（`0.04 ms` 抢占、`8.553 s`、`1.836°` Rest 误差） | 请在伸手可及处保留物理断电开关；切勿悬空断连 `SOFollower`；触发 `COLLISION_HARD_LOCK` 必须人工解除；开启无人值守自动分拣前请查阅 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) |
 

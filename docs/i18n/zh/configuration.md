@@ -186,10 +186,12 @@ python3 scripts/pull_policy.py --policy-id groot-sort-en3-96ep-v2  # GR00T N1.7 
   - `rolling_compact`：每轮结束后自动把本轮折叠进防毒化摘要；
   - `full_with_auto_compact`：保留多轮上下文，达 `75%` / `88%` 自动摘要压缩，并支持面板一键手动 `Compact`。
 
-### `v2.0.1` 新增 Context & Memory 观测面板与安全增强
-- **对话框 Context & Memory 观测面板（`ContextMemoryPanel`）**：点击朴素模式聊天顶栏或 3D 车间字幕栏中的环形进度徽标，即可查看四色分段占用（系统提示词 / 工具定义 / 本轮观测 / 跨轮记忆）、显存同卡护栏状态、归档日志条数、每步末尾实时工位状态，并支持实时切换记忆模式与手动触发 `立即压缩`。
-- **4 档实时安全监督（`system2.safety_level`）**：可在顶栏即时切换 `relaxed`、`balanced`（平衡推荐：Rest 待机放料提示 `🖐 放料中` 不假死，运动中遇人手立刻 `pause_hold`，`WRONG_SKU_GRASPED` 启用连续 2 帧防抖）、`strict` 与 `paranoid`。
-- **连续自动分拣模式与值守巡检日志卡**：无人值守巡检自动走无跨轮记忆模式（`stateless_logs` + `stateless_history=True`），彻底消除本地 4B 多轮自动分拣复读死锁（`KI-20261205-01`）。
-- **4 行极简毛玻璃 HUD（`SystemLoopMiniHud`）**：固定于朴素模式 `MAIN` 左上角与 3D 车间左下角，每行一个清晰指标（`S2 大脑` / `S2 哨兵` / `S1 动作` / `S0 护栏`），搭配单行视觉分析子框与斜体半透明引导提示词。
-- **主动/被动断连守卫**：双模式顶栏均提供 **`⏏ 断开`** 主动安全断连；若后端或 WebSocket 意外失联超过 `2.2 s`，顶栏切红、相机叠离线遮罩并弹出可访问断连提示框（支持一键重连并在链路恢复后自动消隐）。
+### Context & Memory 观测面板、3D 双通道循环分拣与安全增强
+- **对话框 Context & Memory 观测面板（`ContextMemoryPanel`）**：点击朴素模式聊天顶栏或 3D 车间字幕栏中的环形进度徽标，即可查看四色分段占用（系统提示词、工具定义、本轮观测、跨轮记忆）、显存同卡护栏状态、归档日志条数与每步末尾实时工位状态，并支持实时切换记忆模式或手动触发压缩。3D 模式设置中心（`⚙ 设置 → 语音、音色与 VLM`）同步提供 `system2.memory_mode`、`ollama.num_ctx` 与 `auto_clamp_num_ctx` 配置项。
+- **4 档实时安全监督（`system2.safety_level`）**：可在朴素模式顶栏，或直接点击 3D 模式左下角 `SystemLoopMiniHud` 标题栏的 `🛡` 徽标即时切换 `relaxed`、`balanced`（平衡推荐：Rest 待机放料提示 `🖐 放料中` 不假死，运动中遇人手立刻 `pause_hold`，`WRONG_SKU_GRASPED` 启用连续 2 帧防抖）、`strict` 与 `paranoid`，3D 顶栏不新增按钮。
+- **持续循环分拣与语音闲聊双通道并行**：朴素模式（聊天动作条）与 3D 工厂模式（字幕栏顶部的紧凑 `🔄 循环分拣` 徽标与快捷抽屉内同步开关）均支持无人值守循环分拣与值守。3D 模式下循环分拣运行在独立会话通道 `${SESSION_ID}:autosort`（`stateless_history=True`），与主聊天会话 `${SESSION_ID}` 解耦：
+  - 使用云端实时语音（`cloud_realtime` / `gemini_live`）、`hybrid_balanced` 或文字闲聊时，对话与分拣完全并行，不会阻塞或中止循环分拣；使用 `local_offline` 单卡本地 Ollama 时两者会话锁同样独立、不打断 30 Hz 分拣，仅闲聊推理会在同一 GPU 上短暂排队。
+  - 一旦语音或文字下达明确的物理操控指令（`dispatch_station_task`、`cancel_station_task` 或直接控臂工具），或触发急停、碰撞硬锁、硬件断连，后端与前端会立刻抢占并停止循环分拣。
+- **4 行毛玻璃 HUD（`SystemLoopMiniHud`）**：固定于朴素模式 `MAIN` 左上角与 3D 车间左下角，每行一个指标（`S2 大脑` / `S2 哨兵` / `S1 动作` / `S0 护栏`），开启循环分拣时自动点亮顺时针旋转光束边框，并展示 `world_version`、可交互安全等级与碰撞或释放状态。
+- **主动与被动断连守卫**：双模式顶栏均提供 **`⏏ 断开`** 主动安全断连；若后端或 WebSocket 意外失联超过 `2.2 s`，顶栏切红、相机叠离线遮罩并弹出断连提示框，支持一键重连并在链路恢复后自动消隐。
 - **原地双向切换（`🧰 朴素模式` ↔ `🏭 3D 工厂模式`）**：共享同一 `station-01` 会话、`WorldStateEngine` 与硬件句柄，全程不断连、不掉力矩。

@@ -1,5 +1,10 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { LipSyncEngine } from '../../core/audio/LipSyncEngine'
+import {
+  GHOST_PROMPT_HINTS_EN,
+  GHOST_PROMPT_HINTS_ZH,
+  type AutoSortMode,
+} from '../../hooks/useAutoSortLoop'
 import type {
   ActiveVoiceTransport,
   CompanionSpeechState,
@@ -17,11 +22,17 @@ export interface FactorySubtitleBarProps {
   interactionMode: 'voice' | 'text'
   estopLatched: boolean
   sending: boolean
+  isEn?: boolean
   activeToolLabel?: string | null
   voiceNotice?: string | null
   chatInput: string
   lipSyncEngine: LipSyncEngine
   contextSlot?: ReactNode
+  autoSortMode?: AutoSortMode
+  autoSortCycleCount?: number
+  autoSortDisabled?: boolean
+  autoSortWatchNote?: string
+  onToggleAutoSort?: () => void
   onChatInputChange: (val: string) => void
   onSubmitChat: () => void
   onCancelChat?: () => void
@@ -42,11 +53,17 @@ export function FactorySubtitleBar({
   interactionMode,
   estopLatched,
   sending,
+  isEn = false,
   activeToolLabel,
   voiceNotice,
   chatInput,
   lipSyncEngine,
   contextSlot,
+  autoSortMode = 'off',
+  autoSortCycleCount = 0,
+  autoSortDisabled = false,
+  autoSortWatchNote,
+  onToggleAutoSort,
   onChatInputChange,
   onSubmitChat,
   onCancelChat,
@@ -58,6 +75,16 @@ export function FactorySubtitleBar({
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const speechStateRef = useRef<CompanionSpeechState>(speechState)
   speechStateRef.current = speechState
+  const [ghostIdx, setGhostIdx] = useState<number>(0)
+
+  useEffect(() => {
+    if (chatInput || estopLatched) return
+    const hints = isEn ? GHOST_PROMPT_HINTS_EN : GHOST_PROMPT_HINTS_ZH
+    const timer = window.setInterval(() => {
+      setGhostIdx((prev) => (prev + 1) % hints.length)
+    }, 5200)
+    return () => window.clearInterval(timer)
+  }, [chatInput, estopLatched, isEn])
 
   // Pure canvas waveform renderer: 0 React re-renders per frame!
   useEffect(() => {
@@ -118,9 +145,32 @@ export function FactorySubtitleBar({
             : '待命中'
 
   const showPtt = !fullDuplex && interactionMode === 'voice' && voiceState === 'connected' && !estopLatched
+  const ghostHints = isEn ? GHOST_PROMPT_HINTS_EN : GHOST_PROMPT_HINTS_ZH
+  const ghostHint = ghostHints[ghostIdx % ghostHints.length]
+  const autoSortPillLabel =
+    autoSortMode === 'sorting'
+      ? isEn
+        ? `⏹ Sorting #${Math.max(1, autoSortCycleCount)}`
+        : `⏹ 分拣中 #${Math.max(1, autoSortCycleCount)}`
+      : autoSortMode === 'watching'
+        ? isEn
+          ? '⏹ Watching'
+          : '⏹ 值守中'
+        : isEn
+          ? '🔄 Auto-Sort'
+          : '🔄 循环分拣'
+  const autoSortPillTitle =
+    autoSortWatchNote ||
+    (autoSortMode !== 'off'
+      ? isEn
+        ? 'Click to stop continuous Auto-Sort loop (small talk runs independently)'
+        : '点击停止持续循环分拣（期间语音闲聊互不干扰）'
+      : isEn
+        ? 'Start continuous Auto-Sort patrol loop (independent from voice small talk)'
+        : '开启持续循环分拣与值守（独立通道运行，期间可照常和 Alice 语音闲聊）')
 
   return (
-    <footer className="bottom-subtitle-hud" aria-label="Alice 字幕与对话输入栏">
+    <footer className="bottom-subtitle-hud" aria-label={isEn ? 'Alice Subtitle & Command Bar' : 'Alice 字幕与对话输入栏'}>
       <div className="alice-caption-header">
         <div className="alice-tag-group">
           <span className={`alice-status-dot state-${estopLatched ? 'estop' : speechState}`} />
@@ -139,7 +189,19 @@ export function FactorySubtitleBar({
           {activeToolLabel && <span className="alice-tool-chip">{activeToolLabel}</span>}
         </div>
 
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+        <div className="alice-caption-right">
+          {onToggleAutoSort && (
+            <button
+              type="button"
+              className={`autosort-header-pill mode-${autoSortMode}`}
+              disabled={autoSortMode === 'off' && (estopLatched || autoSortDisabled)}
+              aria-pressed={autoSortMode !== 'off'}
+              onClick={onToggleAutoSort}
+              title={autoSortPillTitle}
+            >
+              {autoSortPillLabel}
+            </button>
+          )}
           {contextSlot}
           <canvas
             ref={waveCanvasRef}
@@ -223,8 +285,12 @@ export function FactorySubtitleBar({
           onChange={(e) => onChatInputChange(e.target.value)}
           placeholder={
             estopLatched
-              ? '急停锁死中：请先点击顶部或弹窗中的「解除急停」恢复对话与调度'
-              : '对 Alice 下达指令：例如「开始分拣」「扫描工作台」「把小麻花放进右盒」…'
+              ? isEn
+                ? 'E-Stop latched: clear E-Stop first to resume conversation and control'
+                : '急停锁死中：请先点击顶部或弹窗中的「解除急停」恢复对话与调度'
+              : isEn
+                ? `Try: "${ghostHint}"`
+                : `对 Alice 下达指令或闲聊，例如：「${ghostHint}」`
           }
         />
 

@@ -24,6 +24,7 @@ from app.core.event_bus import EventBus
 from app.core.harness_runtime import FactoryHarnessRuntime
 from app.core.run_recorder import RunRecorder
 from app.core.skill_supervisor import SkillSupervisor
+from app.core.station_agent_bridge import StationAgentBridge
 from app.core.tool_executor import ToolExecutionContext, ToolExecutor
 from app.core.world_state import WorldStateEngine
 from app.domains.factory.domain import register_factory_tools
@@ -85,6 +86,7 @@ class _MinimalRobotWorker:
         self._ws = world_state
         self.retract_calls: list[tuple[str, str]] = []
         self.pause_calls: list[str] = []
+        self.abort_calls: list[str] = []
         self.pick_cancelled = asyncio.Event()
         self.pre_hold_stall = 16.0
         self.hold_loads: dict[str, dict[str, float]] = {"gripper.pos": {"load": 310.0, "current": 190.0}}
@@ -115,6 +117,11 @@ class _MinimalRobotWorker:
             "pre_hold_gripper_stall_deg": self.pre_hold_stall,
             "hold_joint_loads": self.hold_loads,
         }
+
+    async def abort_active_vla_task(self, reason: str = "abort") -> dict[str, Any]:
+        self.abort_calls.append(reason)
+        self.pick_cancelled.set()
+        return {"ok": True, "aborted": True, "reason": reason}
 
     async def trigger_return_to_rest(self, reason: str = "retract", *, release_mode: str = "auto") -> dict[str, Any]:
         self.retract_calls.append((reason, release_mode))
@@ -682,3 +689,111 @@ def test_context_and_compact_http_endpoints(tmp_path: Path) -> None:
         insp = tc.get("/api/harness/inspect").json()
         assert insp["context_memory"]["memory_mode"] == "full_with_auto_compact"
         assert insp["context_memory"]["max_ollama_num_ctx"] == 262144
+
+
+@pytest.mark.asyncio
+async def test_dual_lane_autosort_concurrency_and_operator_preemption(tmp_path: Path) -> None:
+    """Verify dual-lane isolation (`station-01` small talk vs `station-01:autosort` sorting)
+    and immediate preemption when an operator dispatches or cancels a physical task."""
+    store = SettingsStore(tmp_path / "settings.json")
+    store.update({"ai_provider": "ollama"})
+    bus = EventBus()
+    ws = WorldStateEngine(event_bus=bus)
+    worker = _MinimalRobotWorker(ws)
+    executor = ToolExecutor()
+    register_factory_tools(executor, {"robot_worker": worker, "vlm_service": None, "world_state": ws})
+
+    autosort_entered = asyncio.Event()
+    autosort_cancelled = asyncio.Event()
+
+    class _DualLaneLLMProvider:
+        def supports_streaming(self) -> bool:
+            return True
+
+        async def stream_chat(
+            self,
+            messages: list[dict[str, Any]],
+            settings: AppRuntimeSettings,
+            *,
+            cancel_event: asyncio.Event | None = None,
+            **_kwargs: Any,
+        ) -> AsyncIterator[StreamDelta]:
+            user_content = str(messages[-1].get("content") or "")
+            if "自动分拣巡检" in user_content:
+                autosort_entered.set()
+                yield StreamDelta(kind="text", text="开始巡检")
+                # Hold open until preempted by operator physical task or cancel
+                for _ in range(100):
+                    if cancel_event is not None and cancel_event.is_set():
+                        autosort_cancelled.set()
+                        return
+                    await asyncio.sleep(0.01)
+                yield StreamDelta(kind="done", meta={"provider": "ollama_native", "model": settings.ollama.chat_model})
+                return
+            yield StreamDelta(kind="text", text="我在呢，今天状态不错！")
+            yield StreamDelta(kind="done", meta={"provider": "ollama_native", "model": settings.ollama.chat_model})
+
+    hub = UnifiedConversationHub(
+        settings_store=store,
+        harness=FactoryHarnessRuntime(),
+        tool_executor=executor,
+        robot_worker=worker,
+        world_state=ws,
+        llm_provider=_DualLaneLLMProvider(),
+    )
+    bridge = StationAgentBridge(
+        settings_store=store,
+        conversation_hub=hub,
+        robot_worker=worker,
+        event_bus=bus,
+    )
+
+    # 1. Start continuous Auto-Sort turn on isolated `:autosort` lane
+    autosort_task = asyncio.create_task(
+        hub.stream_turn(
+            "s-dual:autosort",
+            "自动分拣巡检：请先双摄盘点",
+            source="autosort_3d",
+            stateless_history=True,
+        )
+    )
+    await asyncio.wait_for(autosort_entered.wait(), timeout=2.0)
+    assert hub.is_session_busy("s-dual:autosort") is True
+
+    # 2. Small talk on `s-dual` runs concurrently WITHOUT blocking or cancelling `s-dual:autosort`!
+    chat_res = await asyncio.wait_for(
+        hub.stream_turn("s-dual", "Alice 你今天开心吗？", source="text_chat"),
+        timeout=2.0,
+    )
+    assert "今天状态不错" in chat_res["reply"]
+    assert hub.is_session_busy("s-dual:autosort") is True
+    assert autosort_cancelled.is_set() is False
+
+    # 3. Operator dispatches an explicit physical goal on `s-dual` -> MUST preempt `s-dual:autosort`!
+    disp = await bridge.dispatch_task(session_id="s-dual", goal="只把果仁酥放到 1 号左仓", source="voice_front")
+    assert disp["ok"] is True
+    await asyncio.wait_for(autosort_cancelled.wait(), timeout=2.0)
+    await asyncio.wait_for(autosort_task, timeout=2.0)
+    assert "preempted_by_operator_task" in worker.abort_calls
+
+    # Clean up active operator task
+    await bridge.cancel_task("s-dual", reason="test_cleanup")
+
+    # 4. Restart `:autosort` and verify `bridge.cancel_task("s-dual")` also preempts `:autosort`!
+    autosort_entered.clear()
+    autosort_cancelled.clear()
+    autosort_task2 = asyncio.create_task(
+        hub.stream_turn(
+            "s-dual:autosort",
+            "自动分拣巡检：第二轮",
+            source="autosort_3d",
+            stateless_history=True,
+        )
+    )
+    await asyncio.wait_for(autosort_entered.wait(), timeout=2.0)
+    cancel_res = await bridge.cancel_task("s-dual", reason="voice_stop")
+    assert cancel_res["ok"] is True
+    assert cancel_res["cancelled"] is True
+    assert cancel_res["autosort_preempted"] is True
+    await asyncio.wait_for(autosort_cancelled.wait(), timeout=2.0)
+    await asyncio.wait_for(autosort_task2, timeout=2.0)

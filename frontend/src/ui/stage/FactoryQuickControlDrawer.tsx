@@ -7,6 +7,7 @@ import {
 } from '../../types/factory'
 import { getPolicyColor, getPolicyShortName } from '../../console/PolicyCompareView'
 import { StepThoughtDetails, type HarnessStepRecord } from '../../console/InteractionTraceView'
+import type { AutoSortMode } from '../../hooks/useAutoSortLoop'
 
 const JOINT_ORDER: Array<{ key: string; label: string }> = [
   { key: 'shoulder_pan.pos', label: 'PAN' },
@@ -19,11 +20,15 @@ const JOINT_ORDER: Array<{ key: string; label: string }> = [
 
 export interface FactoryQuickControlDrawerProps {
   open: boolean
+  isEn?: boolean
   snapshot: StationSnapshot
   messages: ChatBubble[]
   busyAction: string | null
   statusNotice: string | null
   hardwareConnected: boolean
+  autoSortMode?: AutoSortMode
+  autoSortCycleCount?: number
+  autoSortWatchNote?: string
   policies: ManifestPolicyInfo[]
   activePolicyId: string
   switchingPolicyId: string | null
@@ -41,11 +46,15 @@ export interface FactoryQuickControlDrawerProps {
 
 export function FactoryQuickControlDrawer({
   open,
+  isEn = false,
   snapshot,
   messages,
   busyAction,
   statusNotice,
   hardwareConnected,
+  autoSortMode = 'off',
+  autoSortCycleCount = 0,
+  autoSortWatchNote,
   policies,
   activePolicyId,
   switchingPolicyId,
@@ -153,12 +162,24 @@ export function FactoryQuickControlDrawer({
 
         <button
           type="button"
-          className="primary-cyber-btn compact"
-          disabled={disabledOps}
+          className={`primary-cyber-btn compact ${autoSortMode !== 'off' ? `autosort-active mode-${autoSortMode}` : ''}`}
+          disabled={autoSortMode === 'off' ? disabledOps : false}
+          aria-pressed={autoSortMode !== 'off'}
           onClick={onAutoSort}
         >
-          🚀 全自动分拣（双摄盘点 → VLA 逐包归位）
+          {autoSortMode === 'sorting'
+            ? isEn
+              ? `⏹ Stop Auto-Sort Loop (Cycle #${Math.max(1, autoSortCycleCount)})`
+              : `⏹ 停止循环分拣（第 ${Math.max(1, autoSortCycleCount)} 轮运行中）`
+            : autoSortMode === 'watching'
+              ? isEn
+                ? '⏹ Stop Auto-Sort Watch (5 Hz Sentinel + 6s Scan)'
+                : '⏹ 停止循环值守（5 Hz 哨兵 + 6s 双摄值守中）'
+              : isEn
+                ? '🔄 Start Continuous Auto-Sort (Dual-Cam Patrol + Chat Independent)'
+                : '🔄 开启循环自动分拣（双摄值守 · 边聊边分拣）'}
         </button>
+        {autoSortMode !== 'off' && autoSortWatchNote && <p className="drawer-hint">{autoSortWatchNote}</p>}
 
         <div className="drawer-action-row">
           <button type="button" className="mini-toggle-btn" disabled={disabledOps} onClick={onPauseHold}>
@@ -245,7 +266,7 @@ export function FactoryQuickControlDrawer({
                               </strong>
                               <span>{st.latency_ms} ms</span>
                             </div>
-                            <StepThoughtDetails step={st} isEn={false} />
+                            <StepThoughtDetails step={st} isEn={Boolean(isEn)} />
                           </div>
                         ))}
                       </div>

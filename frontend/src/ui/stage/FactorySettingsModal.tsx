@@ -16,6 +16,7 @@ import type {
   LanguageMode,
   LocalTtsEngine,
   ManifestPolicyInfo,
+  MemoryMode,
   ProactiveMode,
   RealtimeBillingSummary,
   RealtimeTransport,
@@ -75,6 +76,7 @@ function cloneSettings(s: AppRuntimeSettings): AppRuntimeSettings {
     startup: { ...s.startup },
     ollama: { ...s.ollama },
     vlm: { ...s.vlm },
+    system2: { ...(s.system2 ?? {}) },
     cameras: { ...s.cameras },
     robot: { ...s.robot },
     recording: { ...DEFAULT_RECORDING, ...(s.recording ?? {}) },
@@ -572,6 +574,72 @@ export function FactorySettingsModal({
                         <option value="paranoid">最高警觉 · 急停级（人手/异常即硬件急停锁位）</option>
                       </select>
                     </div>
+
+                    <div className="settings-field">
+                      <label>上下文记忆模式（v2.0.1 无状态日志检索默认）</label>
+                      <select
+                        className="settings-select"
+                        value={draft.system2?.memory_mode ?? 'stateless_logs'}
+                        onChange={(e) => {
+                          const nextMode = e.target.value as MemoryMode
+                          setDraft((p) => ({
+                            ...p,
+                            system2: {
+                              ...(p.system2 ?? {}),
+                              memory_mode: nextMode,
+                            },
+                          }))
+                        }}
+                      >
+                        <option value="stateless_logs">无状态 + 按需查日志（默认推荐 · 最低显存/最高规则服从）</option>
+                        <option value="rolling_compact">滚动压缩摘要（保留近期 2 轮 + 确定性摘要）</option>
+                        <option value="full_with_auto_compact">完整历史 + 阈值自动压缩（75% 软阈值 / 88% 硬阈值）</option>
+                      </select>
+                    </div>
+
+                    {draft.vlm.backend === 'ollama' && (
+                      <>
+                        <div className="settings-field">
+                          <label>Ollama 上下文窗口 (num_ctx)</label>
+                          <select
+                            className="settings-select"
+                            value={String(draft.ollama.num_ctx ?? 8192)}
+                            onChange={(e) =>
+                              setDraft((p) => ({
+                                ...p,
+                                ollama: {
+                                  ...p.ollama,
+                                  num_ctx: Number.parseInt(e.target.value, 10) || 8192,
+                                },
+                              }))
+                            }
+                          >
+                            <option value="4096">4K (4096 · 极省显存)</option>
+                            <option value="8192">8K (8192 · 16 GB 推荐)</option>
+                            <option value="16384">16K (16384 · 16 GB 安全上限)</option>
+                            <option value="32768">32K (32768 · 需 ≥24 GB VRAM)</option>
+                            <option value="65536">64K (65536 · 大显存)</option>
+                            <option value="131072">128K (131072 · 超大显存)</option>
+                            <option value="262144">256K (262144 · 满窗模式)</option>
+                          </select>
+                        </div>
+                        <div className="settings-field">
+                          <label className="settings-check-label">
+                            <input
+                              type="checkbox"
+                              checked={draft.ollama.auto_clamp_num_ctx !== false}
+                              onChange={(e) =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  ollama: { ...p.ollama, auto_clamp_num_ctx: e.target.checked },
+                                }))
+                              }
+                            />
+                            <span>启用 16 GB 显存自动护栏（防 KV Cache 挤爆 Pi0.5/VLA）</span>
+                          </label>
+                        </div>
+                      </>
+                    )}
 
                     {draft.vlm.backend === 'openai' && (
                       <>

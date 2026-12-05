@@ -37,6 +37,10 @@ import {
   inferFactoryExpressionFromText,
   VoiceSessionClient,
 } from '../core/voice/VoiceSessionClient'
+import {
+  isPhysicalRobotTool,
+  useAutoSortLoop,
+} from '../hooks/useAutoSortLoop'
 import { useCameraStreamCanvas } from '../hooks/useCameraStreamCanvas'
 import {
   SKU_META,
@@ -60,6 +64,7 @@ import {
   type MemoryMode,
   type MicroLifeCue,
   type RealtimeBillingSummary,
+  type SafetySupervisionLevel,
   type SkuSlotId,
   type StationInventory,
   type StationSnapshot,
@@ -179,6 +184,10 @@ const DEFAULT_SETTINGS: AppRuntimeSettings = {
     detail: 'high',
     timeout_s: 45,
     max_image_dim: 768,
+  },
+  system2: {
+    memory_mode: 'stateless_logs',
+    safety_level: 'balanced',
   },
   cameras: {
     tabletop_source: 'camera',
@@ -397,6 +406,7 @@ export default function CyberFactoryApp({
     queue: [],
   })
   const [clearingCollisionLock, setClearingCollisionLock] = useState<boolean>(false)
+  const [switchingSafetyLevel, setSwitchingSafetyLevel] = useState<boolean>(false)
   const [reactLoopHud, setReactLoopHud] = useState<ReactLoopHudState>({
     active: false,
     stage: 'idle',
@@ -667,7 +677,66 @@ export default function CyberFactoryApp({
   seatStateRef.current = seatState
   const langRef = useRef(settings.language)
   langRef.current = settings.language
+  const speechStateRef = useRef<CompanionSpeechState>(speechState)
+  speechStateRef.current = speechState
+  const userSpeakingRef = useRef<boolean>(userSpeaking)
+  userSpeakingRef.current = userSpeaking
   const lastReportedTaskIdRef = useRef<string | null>(null)
+
+  // Dual-lane continuous Auto-Sort patrol loop on `${SESSION_ID}:autosort` (stateless_history=true).
+  // Runs completely independently of voice/text small talk on `SESSION_ID`; yields only on explicit
+  // physical robot commands, E-Stop, collision hard-lock, or hardware disconnect.
+  const autoSort = useAutoSortLoop({
+    baseSessionId: SESSION_ID,
+    isEn: settings.language === 'en-US',
+    snapshot,
+    handPresent: reactLoopHud.handPresent,
+    collisionHardLocked: Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked,
+    onCycleStart: (cycleIdx) => {
+      setLastActivityEndMs(Date.now())
+      setStatusNotice(
+        langRef.current === 'en-US'
+          ? `🔄 Auto-sort cycle #${cycleIdx} running (chat stays independent)`
+          : `🔄 循环分拣第 ${cycleIdx} 轮启动（期间可随时语音闲聊）`,
+      )
+    },
+    onCycleTool: (toolName, status) => {
+      if (status === 'running') {
+        setActiveToolLabel(formatToolActivityChip(toolName, 'running'))
+      } else {
+        setActiveToolLabel(null)
+      }
+    },
+    onCycleComplete: ({ reply, steps, cancelled }) => {
+      setActiveToolLabel(null)
+      setLastActivityEndMs(Date.now())
+      if (cancelled) return
+      if (reply) {
+        appendMessage('alice', reply, steps as unknown as ChatBubble['harnessSteps'])
+        if (speechStateRef.current === 'idle' && !userSpeakingRef.current) {
+          setSubtitleText(reply)
+        }
+        setStatusNotice(reply.slice(0, 88))
+      }
+    },
+    onWatchEvent: (ev) => {
+      setStatusNotice(`${ev.icon} ${ev.text}`)
+    },
+    onVlmRateMeasured: (hz, modelLabel) => {
+      setReactLoopHud((prev) => ({
+        ...prev,
+        model: modelLabel || prev.model,
+        rates: { ...prev.rates, s2VlmHz: Number(hz.toFixed(2)) },
+      }))
+    },
+    onModeChange: (nextMode) => {
+      if (nextMode === 'off') {
+        setActiveToolLabel(null)
+      }
+    },
+  })
+  const autoSortRef = useRef(autoSort)
+  autoSortRef.current = autoSort
 
   const refreshRunStatus = useCallback(async () => {
     try {
@@ -711,14 +780,18 @@ export default function CyberFactoryApp({
             const validStage: ReactLoopStage =
               st === 'observe' || st === 'think' || st === 'act' || st === 'supervise' ? st : 'idle'
             const rObj = (msg.rates && typeof msg.rates === 'object' ? msg.rates : {}) as Record<string, unknown>
+            const msgSid = typeof msg.session_id === 'string' ? msg.session_id : ''
+            const autoRunning = autoSortRef.current.mode !== 'off'
+            const isSmallTalkIdleReset =
+              autoRunning && Boolean(msgSid) && msgSid !== autoSortRef.current.autoSortSessionId && !msg.active
             setReactLoopHud((prev) => ({
               ...prev,
-              active: Boolean(msg.active),
-              stage: validStage,
+              active: isSmallTalkIdleReset ? prev.active : Boolean(msg.active),
+              stage: isSmallTalkIdleReset ? prev.stage : validStage,
               roundIdx: typeof msg.round_idx === 'number' ? msg.round_idx : prev.roundIdx,
               provider: typeof msg.provider === 'string' && msg.provider ? msg.provider : prev.provider,
               model: typeof msg.model === 'string' && msg.model ? msg.model : prev.model,
-              note: typeof msg.note === 'string' ? msg.note : prev.note,
+              note: isSmallTalkIdleReset ? prev.note : typeof msg.note === 'string' ? msg.note : prev.note,
               safetyLevel:
                 msg.safety_level === 'relaxed' ||
                 msg.safety_level === 'balanced' ||
@@ -745,6 +818,7 @@ export default function CyberFactoryApp({
             return
           }
           if (msg.type === 'human_help_required') {
+            autoSortRef.current.stop('collision_hard_lock', { cancelTurn: false, silent: true })
             setReactLoopHud((prev) => ({ ...prev, collisionHardLocked: true }))
             const isEn = langRef.current === 'en-US'
             const alertMsg =
@@ -791,6 +865,14 @@ export default function CyberFactoryApp({
               string,
               unknown
             > | null
+            const handNow = typeof ws?.hand_present === 'boolean' ? ws.hand_present : undefined
+            const lockedNow = typeof ws?.collision_hard_locked === 'boolean' ? ws.collision_hard_locked : undefined
+            const matDiffScore =
+              typeof sentinel?.mat_diff_score === 'number'
+                ? sentinel.mat_diff_score
+                : typeof msg.mat_diff_score === 'number'
+                  ? msg.mat_diff_score
+                  : null
             setReactLoopHud((prev) => ({
               ...prev,
               worldVersion:
@@ -800,15 +882,17 @@ export default function CyberFactoryApp({
                     ? ws.world_version
                     : prev.worldVersion,
               workspaceZone: typeof ws?.workspace_zone === 'string' ? ws.workspace_zone : prev.workspaceZone,
-              handPresent: typeof ws?.hand_present === 'boolean' ? ws.hand_present : prev.handPresent,
-              collisionHardLocked:
-                typeof ws?.collision_hard_locked === 'boolean' ? ws.collision_hard_locked : prev.collisionHardLocked,
+              handPresent: typeof handNow === 'boolean' ? handNow : prev.handPresent,
+              collisionHardLocked: typeof lockedNow === 'boolean' ? lockedNow : prev.collisionHardLocked,
               rates: {
                 ...prev.rates,
                 s2SentinelHz:
                   typeof sentinel?.sentinel_hz === 'number' ? sentinel.sentinel_hz : prev.rates.s2SentinelHz,
               },
             }))
+            if (typeof msg.event_type === 'string' && msg.event_type) {
+              autoSortRef.current.handleWorldEvent(msg.event_type, { handNow, lockedNow, matDiffScore })
+            }
             return
           }
           if (msg.type === 'snapshot') {
@@ -879,6 +963,7 @@ export default function CyberFactoryApp({
             }
             voiceClientRef.current?.refreshWebRtcInstructions()
           } else if (msg.type === 'estop_latched') {
+            autoSortRef.current.stop('estop_latched', { cancelTurn: false, silent: true })
             setSnapshot((prev) => applyEstopLatchSnapshot(prev, String(msg.reason ?? 'E-Stop')))
             setStationAgentBusy(false)
             setActiveToolLabel(null)
@@ -1157,6 +1242,10 @@ export default function CyberFactoryApp({
       },
       onToolActivity: (toolName, status) => {
         setActiveToolLabel(formatToolActivityChip(toolName, status))
+        // Dual-lane rule: small talk never stops Auto-Sort; only explicit physical robot commands yield it.
+        if (status === 'running' && isPhysicalRobotTool(toolName) && autoSortRef.current.mode !== 'off') {
+          autoSortRef.current.stop('operator_voice_command', { cancelTurn: true })
+        }
       },
       onTelemetry: (t) => {
         setVoiceTelemetry(t)
@@ -1617,7 +1706,7 @@ export default function CyberFactoryApp({
     busy: settingsOpen || keyModalOpen,
     estopLatched: snapshot.estop_latched,
     conversationActive,
-    stationAgentBusy,
+    stationAgentBusy: stationAgentBusy || autoSort.mode !== 'off',
     robotMoving: robotBusy,
     hasInteractedOnce,
     lastInteractionMs,
@@ -1793,6 +1882,9 @@ export default function CyberFactoryApp({
           } else if (evType === 'tool_call') {
             const tname = String(ev.name ?? '')
             setActiveToolLabel(formatToolActivityChip(tname, 'running'))
+            if (isPhysicalRobotTool(tname) && autoSortRef.current.mode !== 'off') {
+              autoSortRef.current.stop('operator_chat_command', { cancelTurn: true })
+            }
             if (tname === 'inspect_sorting_station') triggerAvatarCue('curious', 'point_monitors')
             else if (tname === 'execute_vla_pick_and_place') triggerAvatarCue('focused_serving', 'dispatch')
           } else if (evType === 'tool_result') {
@@ -1801,8 +1893,11 @@ export default function CyberFactoryApp({
             const emo = String(ev.emotion ?? 'warm_smile') as CompanionEmotion
             const gest = String(ev.gesture ?? 'none') as CompanionGesture
             triggerAvatarCue(emo, gest)
-          } else if (evType === 'harness_step' && ev.step && typeof ev.step === 'object') {
-            collectedSteps.push(ev.step as NonNullable<ChatBubble['harnessSteps']>[number])
+          } else if (evType === 'harness_step') {
+            const stepObj = (ev.step_data ?? ev.step) as NonNullable<ChatBubble['harnessSteps']>[number] | undefined
+            if (stepObj && typeof stepObj === 'object') {
+              collectedSteps.push(stepObj)
+            }
           } else if (evType === 'done') {
             const llmMeta =
               ev.llm_meta && typeof ev.llm_meta === 'object' ? (ev.llm_meta as Record<string, unknown>) : null
@@ -1949,6 +2044,49 @@ export default function CyberFactoryApp({
     }
   }, [])
 
+  const handleSwitchSafetyLevel = useCallback(
+    async (nextLevel: SafetySupervisionLevel) => {
+      setSwitchingSafetyLevel(true)
+      const handAct = nextLevel === 'relaxed' ? 'warn_only' : nextLevel === 'paranoid' ? 'estop' : 'pause_hold'
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            system2: {
+              safety_level: nextLevel,
+              human_intrusion_action: handAct,
+            },
+          }),
+        })
+        if (r.ok) {
+          const unwrapped = unwrapSettingsPayload(await r.json())
+          setSettings((prev) => mergeRuntimeSettings(prev, unwrapped))
+          setReactLoopHud((prev) => ({ ...prev, safetyLevel: nextLevel }))
+          const labelZh =
+            nextLevel === 'relaxed'
+              ? '宽松（仅告警）'
+              : nextLevel === 'strict'
+                ? '严格（高灵敏）'
+                : nextLevel === 'paranoid'
+                  ? '急停级（最高）'
+                  : '平衡（推荐）'
+          setStatusNotice(
+            langRef.current === 'en-US'
+              ? `🛡 Safety level switched to ${nextLevel}`
+              : `🛡 安全监督等级已切换为：${labelZh}`,
+          )
+          void refreshSystemState()
+        }
+      } catch {
+        /* ignore transient fetch error */
+      } finally {
+        setSwitchingSafetyLevel(false)
+      }
+    },
+    [refreshSystemState],
+  )
+
   const handleSaveSettings = useCallback(
     async (nextDraft: AppRuntimeSettings): Promise<string | null> => {
       const prev = settings
@@ -1966,6 +2104,7 @@ export default function CyberFactoryApp({
         const saved = mergeRuntimeSettings(prev, unwrapped)
         setSettings(saved)
         void refreshSystemState()
+        void refreshContextState()
 
         // Hot-apply or cleanly reconnect active voice session in Workshop
         if (seatState === 'workshop') {
@@ -1997,7 +2136,7 @@ export default function CyberFactoryApp({
         return `保存请求异常：${String(err)}`
       }
     },
-    [settings, refreshSystemState, seatState, startVoiceIfNeeded],
+    [settings, refreshSystemState, refreshContextState, seatState, startVoiceIfNeeded],
   )
 
   const handleToggleLiveVideo = useCallback(async (enabled: boolean) => {
@@ -2117,6 +2256,7 @@ export default function CyberFactoryApp({
   )
 
   const handleSwitchNaiveMode = useCallback(() => {
+    autoSortRef.current.stop('switch_to_naive', { cancelTurn: true, silent: true })
     voiceClientRef.current?.stop()
     if (onSwitchToNaive) {
       onSwitchToNaive()
@@ -2147,6 +2287,7 @@ export default function CyberFactoryApp({
   const handleSortSku = useCallback(
     (sku: SkuSlotId) =>
       void runRobotOp(sku, async () => {
+        autoSortRef.current.stop('manual_sku_sort', { cancelTurn: true })
         triggerAvatarCue('focused_serving', 'dispatch')
         const r = await fetch('/api/vla/sort', {
           method: 'POST',
@@ -2159,20 +2300,10 @@ export default function CyberFactoryApp({
     [runRobotOp, triggerAvatarCue],
   )
 
-  const handleAutoSort = useCallback(
-    () =>
-      void runRobotOp('auto_sort', async () => {
-        triggerAvatarCue('focused_serving', 'dispatch')
-        const r = await fetch('/api/vla/auto-sort', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: SESSION_ID }),
-        })
-        const d = (await r.json()) as { ok?: boolean; reason?: string }
-        setStatusNotice(d.reason ?? (d.ok ? '已启动全自动双摄盘点与分拣队列' : '无法启动分拣'))
-      }),
-    [runRobotOp, triggerAvatarCue],
-  )
+  const handleAutoSort = useCallback(() => {
+    markOperatorInteraction()
+    autoSort.toggle()
+  }, [autoSort, markOperatorInteraction])
 
   const handleVlmInspect = useCallback(
     () =>
@@ -2192,6 +2323,7 @@ export default function CyberFactoryApp({
   const handlePauseHold = useCallback(
     () =>
       void runRobotOp('pause', async () => {
+        autoSortRef.current.stop('manual_pause', { cancelTurn: true })
         const r = await fetch('/api/vla/cancel', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2205,6 +2337,7 @@ export default function CyberFactoryApp({
   const handleReturnRest = useCallback(
     () =>
       void runRobotOp('rest', async () => {
+        autoSortRef.current.stop('manual_return_rest', { cancelTurn: true })
         const r = await fetch('/api/vla/return-to-rest', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2218,6 +2351,7 @@ export default function CyberFactoryApp({
   const handleDisconnectToGate = useCallback(
     () =>
       void runRobotOp('disconnect', async () => {
+        autoSortRef.current.stop('disconnect_to_gate', { cancelTurn: true, silent: true })
         voiceClientRef.current?.stop()
         await fetch('/api/vla/disconnect', {
           method: 'POST',
@@ -2417,11 +2551,15 @@ export default function CyberFactoryApp({
             <>
               <FactoryQuickControlDrawer
                 open={drawerOpen}
+                isEn={settings.language === 'en-US'}
                 snapshot={snapshot}
                 messages={messages}
                 busyAction={busyAction}
                 statusNotice={statusNotice}
                 hardwareConnected={hardwareConnected}
+                autoSortMode={autoSort.mode}
+                autoSortCycleCount={autoSort.cycleCount}
+                autoSortWatchNote={autoSort.watchNote}
                 policies={manifestPolicies}
                 activePolicyId={snapshot.policy_id || settings.robot.policy_id}
                 switchingPolicyId={switchingPolicyId}
@@ -2448,10 +2586,16 @@ export default function CyberFactoryApp({
                 interactionMode={settings.interaction_mode}
                 estopLatched={snapshot.estop_latched}
                 sending={sendingChat}
+                isEn={settings.language === 'en-US'}
                 activeToolLabel={activeToolLabel}
                 voiceNotice={voiceNotice}
                 chatInput={chatInput}
                 lipSyncEngine={lipSyncEngine}
+                autoSortMode={autoSort.mode}
+                autoSortCycleCount={autoSort.cycleCount}
+                autoSortDisabled={!hardwareConnected || Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked}
+                autoSortWatchNote={autoSort.watchNote}
+                onToggleAutoSort={handleAutoSort}
                 contextSlot={
                   <ContextMemoryPanel
                     sessionId={SESSION_ID}
@@ -2487,7 +2631,7 @@ export default function CyberFactoryApp({
               <SystemLoopMiniHud
                 loopState={{
                   ...reactLoopHud,
-                  active: reactLoopHud.active || sendingChat || stationAgentBusy,
+                  active: reactLoopHud.active || sendingChat || stationAgentBusy || autoSort.mode === 'sorting',
                   estopLatched: snapshot.estop_latched || reactLoopHud.estopLatched,
                   collisionHardLocked: Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked,
                   workerState: snapshot.worker_state,
@@ -2507,6 +2651,9 @@ export default function CyberFactoryApp({
                 variant="3d-left-bl"
                 isEn={settings.language === 'en-US'}
                 safetyLevel={settings.system2?.safety_level ?? reactLoopHud.safetyLevel ?? 'balanced'}
+                loopMode={autoSort.mode}
+                onChangeSafetyLevel={handleSwitchSafetyLevel}
+                switchingSafetyLevel={switchingSafetyLevel}
                 onClearCollisionLock={handleClearCollisionLock}
                 clearingCollisionLock={clearingCollisionLock}
               />
