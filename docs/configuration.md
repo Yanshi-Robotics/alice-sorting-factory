@@ -1,4 +1,4 @@
-# Configuration, Hardware Setup & Operation Guide (`v2.0.1`)
+# Configuration, Hardware Setup & Operation Guide (`v2.0.2`)
 
 [English](configuration.md) · [简体中文](i18n/zh/configuration.md) · [← Back to README](../README.md)
 

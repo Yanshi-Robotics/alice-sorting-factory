@@ -1,4 +1,4 @@
-# 配置、硬件接入与操作指南（`v2.0.1`）
+# 配置、硬件接入与操作指南（`v2.0.2`）
 
 [English](../../configuration.md) · [简体中文](configuration.md) · [← 返回首页](README.md)
 

@@ -1,6 +1,6 @@
 # Alice Sorting Factory
 
-[![Release](https://img.shields.io/badge/Release-v2.0.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v2.0.1) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](docs/architecture.md) [![UI](https://img.shields.io/badge/UI-3D%20Factory%20%2B%20Naive%20Mode-7c3aed?style=flat-square)](docs/configuration.md)
+[![Release](https://img.shields.io/badge/Release-v2.0.2-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v2.0.2) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](docs/architecture.md) [![UI](https://img.shields.io/badge/UI-3D%20Factory%20%2B%20Naive%20Mode-7c3aed?style=flat-square)](docs/configuration.md)
 
 English · [简体中文](docs/i18n/zh/README.md)
 
@@ -18,7 +18,7 @@ English · [简体中文](docs/i18n/zh/README.md)
 
 ---
 
-## What's New in v2.0.0 – v2.0.1+
+## What's New in v2.0.0 – v2.0.2
 
 - **Stateless-Log Memory Default, `query_run_logs` & Context/Memory Inspector (`v2.0.1`)**: `system2.memory_mode` defaults to `stateless_logs` (`0` cross-turn history tokens per turn, tail-injected live `WorldState` + 1-line rule reminder on every step, and on-demand `query_run_logs` lookup over `RunRecorder` archives). `ollama.num_ctx` unlocks `2,048–262,144` (`256K`) with policy-aware `16 GB` VRAM auto-clamping (`auto_clamp_num_ctx`) to protect co-resident VLA policies, and both modes embed an interactive `ContextMemoryPanel` ring meter.
 - **3D Factory Mode Continuous Auto-Sort & Dual-Lane Voice Concurrency**: 3D Factory Mode runs continuous Auto-Sort patrol (`5 Hz` sentinel + `6 s` dual-cam scan + clockwise light-beam HUD frame) on an isolated `${SESSION_ID}:autosort` session lane (`stateless_history=true`). Voice or text small talk runs concurrently without blocking or stopping sorting; explicit physical commands (`dispatch_station_task`, `cancel_station_task`, or direct arm tools), E-Stop, or collision hard-lock immediately preempt Auto-Sort. Clicking the existing `🛡` badge inside the 3D HUD switches the 4-level safety supervision live with zero top-bar clutter.
@@ -125,7 +125,7 @@ make audit-oss  # Scan candidate files for secret leaks, host paths, USB serials
 
 ## Safety & Current Limits
 
-| Area | Current Status (`v2.0.1+`) | Boundary / Operator Requirement |
+| Area | Current Status (`v2.0.2`) | Boundary / Operator Requirement |
 |---|---|---|
 | **Offline Verification** | **`142`** automated CPU tests passed (`1` optional skipped) across all 4 layers (`core-harness` 13 · `backend` 87 · `vla-runtime` 13 · `frontend` 29) + `tsc`/`vite build` + `audit-oss` (`0` violations) | Offline checks verify software, CAS, collision hard-lock, dual-lane autosort preemption, disconnect guard, and retract kinematics; they do not replace physical calibration |
 | **System-2 VLM & VLA Benchmarks** | Fine-tuned `alice-sys2-qwen3vl-4b-instruct:v1` (`4/5` gates PASS on `Alice-Sys2-Bench v1.1`, `100%` S1, `0%` S2 FP, `0` col-lock viol; RTX 5070 Ti live `~1.24–1.48 Hz`) + all 3 V2 VLA policies published & SHA-256 verified | Offline zero-leakage benchmarks complete; formal 45-trial 3-model comparative hardware benchmark (`SmolVLA` vs `π₀.₅` vs `GR00T N1.7`) remains scheduled separately |

@@ -13,7 +13,7 @@ FRONTEND_PORT ?= 8178
 MODE ?= 3d-factory
 
 help:
-	@echo "alice-sorting-factory v2.0.1 — Cyber Sorting Factory (3D Factory Mode & Naive Mode)"
+	@echo "alice-sorting-factory v2.0.2 — Cyber Sorting Factory (3D Factory Mode & Naive Mode)"
 	@echo ""
 	@echo "  make setup              Create backend/.venv, install gateway + core-harness + frontend deps"
 	@echo "  make setup-vla          Create isolated vla-runtime/.venv (LeRobot 0.6.1 + PyTorch CUDA)"

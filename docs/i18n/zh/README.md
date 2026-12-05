@@ -1,6 +1,6 @@
 # Alice Sorting Factory
 
-[![Release](https://img.shields.io/badge/Release-v2.0.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v2.0.1) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](../../../LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](architecture.md) [![UI](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-3D%20Factory%20%2B%20Naive%20Mode-7c3aed?style=flat-square)](configuration.md)
+[![Release](https://img.shields.io/badge/Release-v2.0.2-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v2.0.2) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](../../../LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](architecture.md) [![UI](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-3D%20Factory%20%2B%20Naive%20Mode-7c3aed?style=flat-square)](configuration.md)
 
 [English](../../../README.md) · 简体中文
 
@@ -18,7 +18,7 @@
 
 ---
 
-## v2.0.0 – v2.0.1+ 核心更新
+## v2.0.0 – v2.0.2 核心更新
 
 - **无状态日志记忆与上下文面板**（`v2.0.1`）：`system2.memory_mode` 默认设为 `stateless_logs`（每轮跨轮历史 `0 tokens`，每步末尾动态注入实时 `WorldState` 与 1 句规则复核；需要追问历史时由 `query_run_logs` 按需检索 `RunRecorder` 归档）。`ollama.num_ctx` 支持 `2,048–262,144`（`256K`），并启用策略感知的 16 GB 显存自动护栏（`auto_clamp_num_ctx`）保护同卡 VLA 策略；朴素模式与 3D 模式均内置交互式 `ContextMemoryPanel` 环形占用面板。
 - **3D 持续循环分拣与语音双通道并行**：3D 模式现支持完整持续循环分拣（`5 Hz` 哨兵 + `6 s` 双摄巡检 + HUD 顺时针光束边框），并运行在独立会话通道 `${SESSION_ID}:autosort`（`stateless_history=true`）上。分拣期间和 Alice 语音或文字闲聊互不阻塞、不会打断分拣；只有发出明确的物理操控指令（`dispatch_station_task`、`cancel_station_task` 或直接控臂工具）、急停或碰撞硬锁时，循环分拣才会主动让位。点击 3D HUD 标题栏已有的 `🛡` 徽标即可直接切换 4 档安全监督等级，顶栏不新增按钮。
@@ -123,7 +123,7 @@ make audit-oss  # 扫描候选跟踪文件，阻断密钥、本机路径、USB �
 
 ## 物理安全与当前边界
 
-| 维度 | 当前状态（`v2.0.1+`） | 边界与操作员须知 |
+| 维度 | 当前状态（`v2.0.2`） | 边界与操作员须知 |
 |---|---|---|
 | **离线自动化验证** | 四层 **`142`** 项纯 CPU 单测通过（`1` 项可选跳过：`core-harness` 13 · `backend` 87 · `vla-runtime` 13 · `frontend` 29）+ 前端生产构建 + `audit-oss`（`0` 违规） | 离线测试仅验证软件、CAS、双通道分拣抢占、碰撞硬锁、断连守卫与回位运动学逻辑，不替代真机标定 |
 | **System-2 与 VLA 基准** | 微调 `alice-sys2-qwen3vl-4b-instruct:v1`（`Alice-Sys2-Bench v1.1` 4/5 门通过：`100%` S1、`0%` 正常误报、`0` 碰撞违规；RTX 5070 Ti 实测 `~1.24–1.48 Hz`）与三款 V2 VLA 权重均已公开发布并完成 SHA-256 校验 | 离线零泄露评测全部完成；正式 45 局三模型真机横向对照（`SmolVLA` vs `π₀.₅` vs `GR00T N1.7`）单列待测 |

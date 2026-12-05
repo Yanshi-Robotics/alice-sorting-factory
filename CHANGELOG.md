@@ -7,6 +7,32 @@ For known non-blocking issues tracked for upcoming patch releases, see [`KNOWN_I
 
 ---
 
+## [2.0.2] - 2026-12-06
+
+### Added
+
+- **3D Factory Mode Parity & Continuous Auto-Sorting Loop (`useAutoSortLoop`)**
+  - Brought the full continuous Auto-Sort patrol loop (`5 Hz` CPU sentinel + `6 s` quiet dual-camera watch + clockwise rotating light-beam HUD frame) to **3D Factory Mode** (`CyberFactoryApp`), matching Naive Mode's operational parity.
+  - Added a single compact Auto-Sort toggle pill (`🔄 循环分拣` / `⏹ 分拣中 #N` / `⏹ 值守中`) tucked inside the existing `FactorySubtitleBar` header next to `ContextMemoryPanel`, upgraded the existing Auto-Sort button inside `FactoryQuickControlDrawer` in-place, and rotated bilingual ghost prompt hints (`GHOST_PROMPT_HINTS_ZH/EN`).
+- **Dual-Lane Concurrency: Independent Voice/Text Small Talk × Continuous Auto-Sort**
+  - Isolated continuous Auto-Sort onto a dedicated session lane `${SESSION_ID}:autosort` (`stateless_history=true`), completely decoupled from the operator's voice/text chat session `${SESSION_ID}` so small talk runs concurrently without lock contention or aborting sorting.
+  - Added immediate cross-lane preemption in `StationAgentBridge.dispatch_task()` and `cancel_task()` plus front-end physical tool classification (`isPhysicalRobotTool`) so explicit physical commands (`dispatch_station_task`, `cancel_station_task`, direct arm tools), E-Stop, collision hard-lock, or hardware disconnect cleanly halt Auto-Sort.
+- **Zero-Clutter 3D Safety Switcher & Settings Parity**
+  - Turned the existing `🛡` safety chip inside `SystemLoopMiniHud` into an interactive 4-level popover (`relaxed` / `balanced` / `strict` / `paranoid`) with zero extra top-bar buttons.
+  - Exposed `system2.memory_mode`, `ollama.num_ctx` (`4K`–`256K`), and `ollama.auto_clamp_num_ctx` inside `FactorySettingsModal` (Section B) and refreshed live context state immediately on save.
+
+### Fixed
+
+- **3D Mode SSE `harness_step` Payload & Drawer Language Sync**: Fixed `CyberFactoryApp.handleSubmitChat` reading `ev.step` instead of `ev.step_data ?? ev.step` on streaming `harness_step` events, and passed live `isEn` into `FactoryQuickControlDrawer`'s `StepThoughtDetails`.
+- **3D HUD Flicker & Voice Subtitle Protection**: Guarded `react_loop_state` in `CyberFactoryApp` so small-talk turns ending on `${SESSION_ID}` never reset the active Auto-Sort HUD border/stage, and prevented background patrol summaries from overwriting subtitles during active voice speech.
+- **Settings Draft Cloning**: Included `system2` in `FactorySettingsModal.cloneSettings()` so memory/safety changes accurately set `isDirty`.
+
+### Verification
+
+- **Automated offline suite**: `142` passing CPU tests (`1` optional hardware skip) across all 4 layers (`core-harness` 13, `backend` 87 + 1 skip, `vla-runtime` 13, `frontend` Vitest 29), strict `tsc --noEmit` + Vite production build, and `make audit-oss` (`262` tracked files, `0` violations).
+
+---
+
 ## [2.0.1] - 2026-12-05
 
 ### Added

@@ -1,5 +1,5 @@
 """Public API for alice-sorting-factory System-2 core-harness."""
-__version__ = "2.0.1"
+__version__ = "2.0.2"
 
 from .context_manager import (
     ContextBreakdown,
