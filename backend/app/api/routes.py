@@ -15,7 +15,12 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from factory_harness import DEFAULT_SKU_REGISTRY, OPENING_GREETINGS, is_asr_hallucination
+from factory_harness import (
+    DEFAULT_SKU_REGISTRY,
+    OPENING_GREETINGS,
+    __version__ as HARNESS_VERSION,
+    is_asr_hallucination,
+)
 from app.core.conversation_hub import (
     MAX_REACT_ROUNDS,
     TurnCancelledError,
@@ -61,6 +66,7 @@ from app.infra.settings import (
     active_ai_provider_and_model,
     active_vlm_provider_and_model,
     active_voice_provider_and_model,
+    effective_ollama_num_ctx,
     effective_ollama_num_gpu,
     list_manifest_policies,
 )
@@ -147,6 +153,14 @@ class ChatRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     session_id: str | None = None
     speak: bool | None = None
+    stateless_history: bool = False
+
+
+class CompactSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    force: bool = True
+    keep_recent_messages: int | None = Field(default=None, ge=0, le=20)
+    reason: str = Field(default="manual_ui", max_length=64)
 
 
 class ToolExecuteRequest(BaseModel):
@@ -288,7 +302,7 @@ async def get_health(request: Request) -> dict[str, Any]:
     return {
         **base,
         "app": "alice-sorting-factory",
-        "version": "2.0.0",
+        "version": HARNESS_VERSION,
         "default_ui_mode": getattr(request.app.state, "default_ui_mode", "3d-factory"),
         "worker_state": mgr.worker_state,
         "config_status": store.get_config_status(),
@@ -1031,7 +1045,13 @@ async def post_chat(request: Request, payload: ChatRequest) -> dict[str, Any]:
         except Exception as exc:
             return None, None, None, str(exc)
 
-    return await hub.run_turn(payload.session_id or "default", payload.text, speak=eff_speak, speech_synthesizer=_synth)
+    return await hub.run_turn(
+        payload.session_id or "default",
+        payload.text,
+        speak=eff_speak,
+        stateless_history=bool(payload.stateless_history),
+        speech_synthesizer=_synth,
+    )
 
 
 @router.post("/api/chat/stream")
@@ -1057,6 +1077,7 @@ async def post_chat_stream(request: Request, payload: ChatRequest) -> StreamingR
                     on_tool_call=lambda tc: q.put({"type": "tool_call", **tc}),
                     on_tool_event=lambda t: q.put({"type": "tool_result", **t}),
                     allow_offline_fallback=True,
+                    stateless_history=bool(payload.stateless_history),
                 )
                 await q.put({"type": "done", **res})
             except Exception as exc:
@@ -1088,6 +1109,26 @@ async def post_chat_stream(request: Request, payload: ChatRequest) -> StreamingR
 @router.get("/api/conversation/{session_id}")
 async def get_conversation(session_id: str, request: Request) -> dict[str, Any]:
     return request.app.state.conversation_hub.get_session_summary(session_id)
+
+
+@router.get("/api/conversation/{session_id}/context")
+async def get_conversation_context(session_id: str, request: Request) -> dict[str, Any]:
+    return request.app.state.conversation_hub.get_context_state(session_id)
+
+
+@router.post("/api/conversation/{session_id}/compact")
+async def post_conversation_compact(
+    session_id: str,
+    request: Request,
+    payload: CompactSessionRequest | None = None,
+) -> dict[str, Any]:
+    body = payload or CompactSessionRequest()
+    return request.app.state.conversation_hub.compact_session(
+        session_id,
+        force=bool(body.force),
+        reason=body.reason,
+        keep_recent=body.keep_recent_messages,
+    )
 
 
 @router.get("/api/harness/inspect")
@@ -1254,12 +1295,22 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
             "recorder_video_hz": sup_rates.get("recorder_video_hz", float(settings.recording.video_fps or 10)),
         },
     }
+    eff_ol_ctx, eff_ol_ctx_clamped, eff_ol_ctx_reason = effective_ollama_num_ctx(
+        settings, model=settings.ollama.chat_model
+    )
     return {
         "ok": True,
         "fingerprint": bundle.fingerprint,
         "target": bundle.target,
         "language": bundle.language,
+        "memory_mode": settings.system2.memory_mode,
+        "effective_ollama_num_ctx": eff_ol_ctx,
+        "ollama_num_ctx_clamped": eff_ol_ctx_clamped,
+        "ollama_num_ctx_clamp_reason": eff_ol_ctx_reason,
         "system_prompt": bundle.instructions,
+        "static_system_prompt": bundle.static_instructions,
+        "live_state_block": bundle.live_state_block,
+        "rule_reminder": bundle.rule_reminder,
         "system_prompt_chars": len(bundle.instructions),
         "tools": tools_detail,
         "voice_frontend_tools": voice_tools_detail,
@@ -1281,7 +1332,7 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
         },
         "canonical_tasks": canonical_tasks,
         "safety_contracts": {
-            "version": "2.0.0",
+            "version": HARNESS_VERSION,
             "architecture": "Unified VLM System-2 ReAct Brain + Thin Voice Front-End + Native LeRobot 0.6.1 Passthrough",
             "actor_model": "single_owner_thread (so101-control-actor · 4 states: IDLE / VLA_RUN / GO_REST / ESTOP_HOLD)",
             "vla_passthrough": "Native SOFollower.send_action (zero software slew clipping; hardware gripper torque protection via SOFollower.configure)",
@@ -1326,6 +1377,15 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
             "plaintext_never_returned": True,
             "trace_auto_redaction": True,
             "keys": sanitize_for_debug_trace(keys),
+        },
+        "context_memory": {
+            "memory_mode": settings.system2.memory_mode,
+            "ollama_num_ctx": settings.ollama.num_ctx,
+            "auto_clamp_num_ctx": settings.ollama.auto_clamp_num_ctx,
+            "max_ollama_num_ctx": 262144,
+            "context_compact_soft_ratio": settings.system2.context_compact_soft_ratio,
+            "context_compact_hard_ratio": settings.system2.context_compact_hard_ratio,
+            "context_keep_recent_messages": settings.system2.context_keep_recent_messages,
         },
     }
 

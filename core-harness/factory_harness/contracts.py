@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 LanguageMode = Literal["zh-CN", "en-US", "auto"]
 EffectiveLanguage = Literal["zh-CN", "en-US"]
 LanguageDriftPolicy = Literal["soft", "hard"]
+MemoryMode = Literal["stateless_logs", "rolling_compact", "full_with_auto_compact"]
 PromptTarget = Literal["openai_realtime", "gemini_live", "chat_sse", "chat_json"]
 SkuSlotId = str
 BinId = str
@@ -239,6 +240,9 @@ class CompiledPromptBundle:
     asr_language: str
     asr_prompt: str
     fingerprint: str
+    static_instructions: str = ""
+    live_state_block: str = ""
+    rule_reminder: str = ""
 
 
 # ---------------------------------------------------------------------------

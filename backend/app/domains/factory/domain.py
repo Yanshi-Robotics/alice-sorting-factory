@@ -135,6 +135,13 @@ class WaitForWorkspaceEventArgs(BaseModel):
     reason: str | None = None
 
 
+class QueryRunLogsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: str = Field(default="recent_turns")
+    limit: int = Field(default=5, ge=1, le=10)
+    keyword: str | None = Field(default=None, max_length=100)
+
+
 class ExecuteVlaPickArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sku_id: SkuSlotId
@@ -167,6 +174,7 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
     skill_supervisor = deps.get("skill_supervisor")
     adaptive_supervisor = deps.get("adaptive_supervisor")
     conversation_hub = deps.get("conversation_hub")
+    run_recorder = deps.get("run_recorder")
     profile: StationProfileSpec = deps.get("station_profile") or DEFAULT_STATION_PROFILE
 
     async def handle_get_world_state(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
@@ -679,6 +687,49 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
             requires_estop_clear=True,
         )
     )
+    async def handle_query_run_logs(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
+        scope = str(args.get("scope") or "recent_turns").strip()
+        limit = max(1, min(10, int(args.get("limit") or 5)))
+        keyword = str(args.get("keyword") or "").strip()
+
+        log_res: dict[str, Any] = {"ok": True, "scope": scope, "count": 0, "entries": []}
+        if run_recorder is not None and hasattr(run_recorder, "query_recent_logs"):
+            log_res = run_recorder.query_recent_logs(scope=scope, limit=limit, keyword=keyword)
+
+        # Fallback to active in-memory session events when no run JSONL entries exist yet
+        if int(log_res.get("count") or 0) == 0 and scope == "recent_turns" and conversation_hub is not None:
+            summary = conversation_hub.get_session_summary(ctx.session_id)
+            kw_low = keyword.lower()
+            mem_entries: list[dict[str, Any]] = []
+            for ev in summary.get("events") or []:
+                if ev.get("role") not in ("user", "assistant") or ev.get("event_type") != "message":
+                    continue
+                txt = str(ev.get("text") or "").strip()
+                if not txt:
+                    continue
+                if kw_low and kw_low not in txt.lower():
+                    continue
+                mem_entries.append(
+                    {
+                        "source": "session_log",
+                        "ts": str(ev.get("timestamp_iso") or "")[:19],
+                        "role": ev.get("role"),
+                        "text": txt[:160],
+                        "action": (ev.get("payload") or {}).get("action"),
+                    }
+                )
+            tail = mem_entries[-(limit * 2) :]
+            log_res = {
+                "ok": True,
+                "scope": scope,
+                "source": "session_memory_log",
+                "count": len(tail),
+                "entries": tail,
+            }
+
+        log_res["_expression"] = ("curious", "scan_console")
+        return log_res
+
     executor.register(
         ToolSpec(
             name="wait_for_workspace_event",
@@ -686,6 +737,18 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
             parameters=react_defs["wait_for_workspace_event"]["parameters"],
             handler=handle_wait_for_workspace_event,
             args_model=WaitForWorkspaceEventArgs,
+            scopes=("react",),
+            mutating=False,
+            requires_estop_clear=False,
+        )
+    )
+    executor.register(
+        ToolSpec(
+            name="query_run_logs",
+            description=react_defs["query_run_logs"]["description"],
+            parameters=react_defs["query_run_logs"]["parameters"],
+            handler=handle_query_run_logs,
+            args_model=QueryRunLogsArgs,
             scopes=("react",),
             mutating=False,
             requires_estop_clear=False,

@@ -35,29 +35,30 @@ class ModelCapability:
     supports_no_think: bool
     est_vram_gb: float = 0.0
     is_local: bool = False
+    max_context_tokens: int = 262_144
 
 
 MODEL_CAPABILITY_TABLE: dict[str, ModelCapability] = {
-    "ollama:qwen3-vl:2b-instruct": ModelCapability("ollama", "qwen3-vl:2b-instruct", True, True, True, est_vram_gb=2.6, is_local=True),
-    "ollama:qwen3-vl:4b-instruct": ModelCapability("ollama", "qwen3-vl:4b-instruct", True, True, True, est_vram_gb=4.2, is_local=True),
-    "ollama:qwen3-vl:8b-instruct": ModelCapability("ollama", "qwen3-vl:8b-instruct", True, True, True, est_vram_gb=7.4, is_local=True),
-    "ollama:qwen3-vl:2b": ModelCapability("ollama", "qwen3-vl:2b", True, True, False, est_vram_gb=2.8, is_local=True),
-    "ollama:qwen3-vl:4b": ModelCapability("ollama", "qwen3-vl:4b", True, True, False, est_vram_gb=4.2, is_local=True),
-    "ollama:qwen3-vl:8b": ModelCapability("ollama", "qwen3-vl:8b", True, True, False, est_vram_gb=7.6, is_local=True),
-    "ollama:alice-sys2-qwen3vl-4b-instruct:v1": ModelCapability("ollama", "alice-sys2-qwen3vl-4b-instruct:v1", True, True, True, est_vram_gb=4.2, is_local=True),
-    "ollama:alice-qwen3-vl-4b-sys2:v1": ModelCapability("ollama", "alice-qwen3-vl-4b-sys2:v1", True, True, True, est_vram_gb=4.2, is_local=True),
-    "ollama:alice-sys2-vlm:2b": ModelCapability("ollama", "alice-sys2-vlm:2b", True, True, True, est_vram_gb=2.8, is_local=True),
-    "ollama:alice-sys2-vlm:4b": ModelCapability("ollama", "alice-sys2-vlm:4b", True, True, True, est_vram_gb=4.2, is_local=True),
-    "ollama:qwen3:4b": ModelCapability("ollama", "qwen3:4b", False, True, True, est_vram_gb=3.0, is_local=True),
-    "openai:gpt-5.4-mini": ModelCapability("openai", "gpt-5.4-mini", True, True, True, est_vram_gb=0.0, is_local=False),
-    "openai:gpt-5.4": ModelCapability("openai", "gpt-5.4", True, True, True, est_vram_gb=0.0, is_local=False),
-    "openai:gpt-4.1-mini": ModelCapability("openai", "gpt-4.1-mini", True, True, True, est_vram_gb=0.0, is_local=False),
-    "openai:gpt-6.2-astra": ModelCapability("openai", "gpt-6.2-astra", True, True, False, est_vram_gb=0.0, is_local=False),
-    "openai:gpt-6.2-sol": ModelCapability("openai", "gpt-6.2-sol", True, True, False, est_vram_gb=0.0, is_local=False),
-    "deepseek:deepseek-flash": ModelCapability("deepseek", "deepseek-flash", True, True, True, est_vram_gb=0.0, is_local=False),
-    "deepseek:deepseek-v4-pro": ModelCapability("deepseek", "deepseek-v4-pro", False, True, False, est_vram_gb=0.0, is_local=False),
-    "gemini:gemini-3.8-flash": ModelCapability("gemini", "gemini-3.8-flash", True, True, True, est_vram_gb=0.0, is_local=False),
-    "gemini:gemini-3.8-pro": ModelCapability("gemini", "gemini-3.8-pro", True, True, False, est_vram_gb=0.0, is_local=False),
+    "ollama:qwen3-vl:2b-instruct": ModelCapability("ollama", "qwen3-vl:2b-instruct", True, True, True, est_vram_gb=2.6, is_local=True, max_context_tokens=262_144),
+    "ollama:qwen3-vl:4b-instruct": ModelCapability("ollama", "qwen3-vl:4b-instruct", True, True, True, est_vram_gb=4.2, is_local=True, max_context_tokens=262_144),
+    "ollama:qwen3-vl:8b-instruct": ModelCapability("ollama", "qwen3-vl:8b-instruct", True, True, True, est_vram_gb=7.4, is_local=True, max_context_tokens=262_144),
+    "ollama:qwen3-vl:2b": ModelCapability("ollama", "qwen3-vl:2b", True, True, False, est_vram_gb=2.8, is_local=True, max_context_tokens=262_144),
+    "ollama:qwen3-vl:4b": ModelCapability("ollama", "qwen3-vl:4b", True, True, False, est_vram_gb=4.2, is_local=True, max_context_tokens=262_144),
+    "ollama:qwen3-vl:8b": ModelCapability("ollama", "qwen3-vl:8b", True, True, False, est_vram_gb=7.6, is_local=True, max_context_tokens=262_144),
+    "ollama:alice-sys2-qwen3vl-4b-instruct:v1": ModelCapability("ollama", "alice-sys2-qwen3vl-4b-instruct:v1", True, True, True, est_vram_gb=4.2, is_local=True, max_context_tokens=262_144),
+    "ollama:alice-qwen3-vl-4b-sys2:v1": ModelCapability("ollama", "alice-qwen3-vl-4b-sys2:v1", True, True, True, est_vram_gb=4.2, is_local=True, max_context_tokens=262_144),
+    "ollama:alice-sys2-vlm:2b": ModelCapability("ollama", "alice-sys2-vlm:2b", True, True, True, est_vram_gb=2.8, is_local=True, max_context_tokens=262_144),
+    "ollama:alice-sys2-vlm:4b": ModelCapability("ollama", "alice-sys2-vlm:4b", True, True, True, est_vram_gb=4.2, is_local=True, max_context_tokens=262_144),
+    "ollama:qwen3:4b": ModelCapability("ollama", "qwen3:4b", False, True, True, est_vram_gb=3.0, is_local=True, max_context_tokens=40_960),
+    "openai:gpt-5.4-mini": ModelCapability("openai", "gpt-5.4-mini", True, True, True, est_vram_gb=0.0, is_local=False, max_context_tokens=262_144),
+    "openai:gpt-5.4": ModelCapability("openai", "gpt-5.4", True, True, True, est_vram_gb=0.0, is_local=False, max_context_tokens=262_144),
+    "openai:gpt-4.1-mini": ModelCapability("openai", "gpt-4.1-mini", True, True, True, est_vram_gb=0.0, is_local=False, max_context_tokens=1_048_576),
+    "openai:gpt-6.2-astra": ModelCapability("openai", "gpt-6.2-astra", True, True, False, est_vram_gb=0.0, is_local=False, max_context_tokens=262_144),
+    "openai:gpt-6.2-sol": ModelCapability("openai", "gpt-6.2-sol", True, True, False, est_vram_gb=0.0, is_local=False, max_context_tokens=262_144),
+    "deepseek:deepseek-flash": ModelCapability("deepseek", "deepseek-flash", True, True, True, est_vram_gb=0.0, is_local=False, max_context_tokens=131_072),
+    "deepseek:deepseek-v4-pro": ModelCapability("deepseek", "deepseek-v4-pro", False, True, False, est_vram_gb=0.0, is_local=False, max_context_tokens=131_072),
+    "gemini:gemini-3.8-flash": ModelCapability("gemini", "gemini-3.8-flash", True, True, True, est_vram_gb=0.0, is_local=False, max_context_tokens=1_048_576),
+    "gemini:gemini-3.8-pro": ModelCapability("gemini", "gemini-3.8-pro", True, True, False, est_vram_gb=0.0, is_local=False, max_context_tokens=1_048_576),
 }
 
 POLICY_VRAM_GB: dict[str, float] = {
@@ -87,7 +88,17 @@ def lookup_model_capability(provider: str, model: str) -> ModelCapability:
         else:
             est_vram = 5.0
     vis = ("vl" in low) or ("vision" in low) or (prov in ("openai", "gemini")) or ("flash" in low)
-    return ModelCapability(prov, model, supports_vision=vis, supports_tools=True, supports_no_think=not low.startswith("gpt-6"), est_vram_gb=est_vram, is_local=is_local)
+    max_ctx = 1_048_576 if prov == "gemini" else (131_072 if prov == "deepseek" else 262_144)
+    return ModelCapability(
+        prov,
+        model,
+        supports_vision=vis,
+        supports_tools=True,
+        supports_no_think=not low.startswith("gpt-6"),
+        est_vram_gb=est_vram,
+        is_local=is_local,
+        max_context_tokens=max_ctx,
+    )
 
 
 def query_nvidia_free_vram_gb() -> tuple[float | None, float | None]:

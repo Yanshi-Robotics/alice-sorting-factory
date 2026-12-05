@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiKeyManagerModal } from '../components/ApiKeyManagerModal'
+import { ContextMemoryPanel } from '../components/ContextMemoryPanel'
 import {
   SystemLoopMiniHud,
   type ReactLoopHudState,
@@ -10,7 +11,10 @@ import {
   type ArmPoseState,
   type CamerasListResponse,
   type ConfigCheckResponse,
+  type ContextBudgetSnapshot,
+  type ConversationContextState,
   type ManifestPolicyInfo,
+  type MemoryMode,
   type PolicySwitchResponse,
   type SafetySupervisionLevel,
   type StationInventory,
@@ -542,6 +546,11 @@ function formatToolSummary(name: string, result: Record<string, unknown>): strin
     }
     return String(result.reason ?? result.error ?? `${label} 结束 (${sr || 'stopped'}${dur})`)
   }
+  if (name === 'query_run_logs') {
+    const scope = String(result.scope ?? 'recent_turns')
+    const count = typeof result.count === 'number' ? result.count : Array.isArray(result.entries) ? result.entries.length : 0
+    return `检索历史日志 (${scope}) · 命中 ${count} 条`
+  }
   if (name === 'trigger_estop') return '持位急停已锁死'
   if (name === 'reset_estop') return '急停已解除'
   return String(result.reason ?? result.message ?? (result.ok ? '执行成功' : result.error ?? '执行失败'))
@@ -667,6 +676,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
 
   // Right-side Chatbot -> Harness -> ReAct state (per-session ID shared with 3D GUI via sessionStorage!)
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateActiveSessionId())
+  const [contextState, setContextState] = useState<ConversationContextState | null>(null)
   const [chatInput, setChatInput] = useState<string>('')
   const [isStreaming, setIsStreaming] = useState<boolean>(false)
   const [expandedCot, setExpandedCot] = useState<Record<string, boolean>>({})
@@ -1480,6 +1490,74 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     }
   }, [pushLog])
 
+  const refreshContextState = useCallback(
+    async (sid?: string) => {
+      const targetSid = sid || sessionId
+      if (!targetSid) return
+      try {
+        const r = await fetch(`/api/conversation/${encodeURIComponent(targetSid)}/context`)
+        if (!r.ok) return
+        const data = (await r.json()) as ConversationContextState
+        if (data && data.ok) {
+          setContextState(data)
+        }
+      } catch {
+        /* ignore transient poll error */
+      }
+    },
+    [sessionId],
+  )
+
+  useEffect(() => {
+    void refreshContextState(sessionId)
+  }, [langSyncRev, refreshContextState, sessionId])
+
+  const handleCompactContext = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/conversation/${encodeURIComponent(sessionId)}/compact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keep_recent_messages: 2, reason: 'manual_ui_panel' }),
+      })
+      if (!r.ok) return
+      const data = await r.json()
+      if (data?.context_state) {
+        setContextState(data.context_state as ConversationContextState)
+      } else {
+        await refreshContextState(sessionId)
+      }
+      pushLog(
+        'ok',
+        data?.compacted
+          ? `[Context] 已压缩跨轮记忆（折叠 ${data.dropped_messages ?? 0} 条）`
+          : '[Context] 当前无需压缩或处于无记忆模式',
+      )
+    } catch (err) {
+      pushLog('err', `手动压缩上下文失败：${String(err)}`)
+    }
+  }, [pushLog, refreshContextState, sessionId])
+
+  const handleChangeMemoryMode = useCallback(
+    async (nextMode: MemoryMode) => {
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ system2: { memory_mode: nextMode } }),
+        })
+        if (!r.ok) {
+          pushLog('err', `切换记忆模式失败 (HTTP ${r.status})`)
+          return
+        }
+        await refreshContextState(sessionId)
+        pushLog('ok', `[Context] 记忆模式已切换 → ${nextMode} (已写入 config.yaml)`)
+      } catch (err) {
+        pushLog('err', `切换记忆模式异常：${String(err)}`)
+      }
+    },
+    [pushLog, refreshContextState, sessionId],
+  )
+
   const switchAiVlmModel = useCallback(
     async (presetId: string, opts?: { recheckGate?: boolean }) => {
       const preset = AI_VLM_MODEL_PRESETS.find((p) => p.id === presetId)
@@ -1513,6 +1591,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               : prev,
           )
           await refreshMeta()
+          void refreshContextState(sessionId)
           pushChatEvent('info', `已切换大脑 & 双摄 VLM 模型：${preset.provider} · ${preset.model}`)
         }
       } catch (err) {
@@ -1521,7 +1600,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         setSwitchingModel(false)
       }
     },
-    [pushChatEvent, pushLog, refreshMeta, runStartupConfigCheck],
+    [pushChatEvent, pushLog, refreshContextState, refreshMeta, runStartupConfigCheck, sessionId],
   )
 
   const switchReasoningEffort = useCallback(
@@ -1915,7 +1994,12 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         const res = await fetch('/api/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, session_id: sessionId, speak: false }),
+          body: JSON.stringify({
+            text,
+            session_id: sessionId,
+            speak: false,
+            stateless_history: Boolean(opts?.fromAutoSort),
+          }),
           signal: ctrl.signal,
         })
         if (!res.ok || !res.body) {
@@ -1950,6 +2034,14 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               const evDegraded = Boolean(ev.route_degraded)
               const evDegReason =
                 typeof ev.route_degradation_reason === 'string' ? ev.route_degradation_reason : undefined
+              if (ev.context_budget && typeof ev.context_budget === 'object') {
+                const liveBudget = ev.context_budget as ContextBudgetSnapshot
+                setContextState((prev) =>
+                  prev
+                    ? { ...prev, memory_mode: liveBudget.memory_mode, context_budget: liveBudget }
+                    : prev,
+                )
+              }
               setReactLoopHud((prev) => ({
                 ...prev,
                 provider: typeof ev.provider === 'string' && ev.provider ? ev.provider : prev.provider,
@@ -2018,6 +2110,14 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               const routeDegraded = Boolean(llmMeta.route_degraded)
               const routeDegradationReason =
                 typeof llmMeta.route_degradation_reason === 'string' ? llmMeta.route_degradation_reason : undefined
+              if (llmMeta.context_budget && typeof llmMeta.context_budget === 'object') {
+                const finalBudget = llmMeta.context_budget as ContextBudgetSnapshot
+                setContextState((prev) =>
+                  prev
+                    ? { ...prev, memory_mode: finalBudget.memory_mode, context_budget: finalBudget }
+                    : prev,
+                )
+              }
               setReactLoopHud((prev) => ({
                 ...prev,
                 degraded: routeDegraded,
@@ -2075,9 +2175,10 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
           setIsStreaming(false)
           abortRef.current = null
         }
+        void refreshContextState(sessionId)
       }
     },
-    [isStreaming, pushLog, sessionId, snapshot.estop_latched],
+    [isStreaming, pushLog, refreshContextState, sessionId, snapshot.estop_latched],
   )
 
   const appendWatchLog = useCallback(
@@ -2616,13 +2717,13 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             onClick={() => setActiveTab('cockpit')}
             title={
               isEn
-                ? 'Back to Hardware Cockpit (Alice Sorting Factory Harness v2.0.0)'
-                : '返回真机主控台 (Alice Sorting Factory Harness v2.0.0)'
+                ? 'Back to Hardware Cockpit (Alice Sorting Factory Harness v2.0.1)'
+                : '返回真机主控台 (Alice Sorting Factory Harness v2.0.1)'
             }
           >
             <span className="eng-brand-dot" />
             <span>Alice Sorting Factory</span>
-            <span className="eng-version-chip">{isEn ? 'Naive Mode · v2.0.0' : '朴素模式 · v2.0.0'}</span>
+            <span className="eng-version-chip">{isEn ? 'Naive Mode · v2.0.1' : '朴素模式 · v2.0.1'}</span>
           </button>
 
           <nav className="eng-tabs" role="tablist" aria-label={isEn ? 'Console navigation' : '调试台主导航'}>
@@ -3260,6 +3361,17 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                 <strong>{isEn ? 'Alice Chatbot · ReAct Loop' : 'Alice Chatbot · ReAct 闭环'}</strong>
               </div>
               <div className="eng-chat-header-actions">
+                <ContextMemoryPanel
+                  sessionId={sessionId}
+                  contextState={contextState}
+                  isEn={isEn}
+                  theme={theme}
+                  placement="down"
+                  disabled={isChatFrozen}
+                  onRefresh={() => refreshContextState(sessionId)}
+                  onCompact={handleCompactContext}
+                  onChangeMemoryMode={handleChangeMemoryMode}
+                />
                 <button
                   type="button"
                   className={`eng-mini-btn ${logsOpen ? 'active' : ''}`}
@@ -3791,8 +3903,8 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               <div className="eng-node-modal-title-wrap">
                 <span className="eng-node-layer-pill layer-tool">
                   {isEn
-                    ? `CONFIG GATE · Startup Connectivity Check (v2.0.0 · ${configFileLabel})`
-                    : `CONFIG GATE · 参数配置连通性门禁 (v2.0.0 · ${configFileLabel})`}
+                    ? `CONFIG GATE · Startup Connectivity Check (v2.0.1 · ${configFileLabel})`
+                    : `CONFIG GATE · 参数配置连通性门禁 (v2.0.1 · ${configFileLabel})`}
                 </span>
                 <h3>
                   {isEn

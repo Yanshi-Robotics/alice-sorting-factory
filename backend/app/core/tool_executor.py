@@ -224,7 +224,29 @@ class ToolExecutor:
         eff_ctx = ctx or ToolExecutionContext()
         spec = self._specs.get(name)
         if spec is None:
-            return {"ok": False, "error": f"Unknown tool: {name}"}
+            eff_scope = eff_ctx.allowed_scope or "react"
+            valid_tools = [s.name for s in self.list_specs(eff_scope) if not s.silent]
+            unknown_res: dict[str, Any] = {
+                "ok": False,
+                "reason": "unknown_tool",
+                "requested_tool": name,
+                "valid_tools": valid_tools,
+                "error": (
+                    f"Unknown tool: {name}. Do NOT invent tool names; choose from valid tools: "
+                    f"[{', '.join(valid_tools)}]."
+                ),
+            }
+            if self._run_recorder is not None:
+                self._run_recorder.record_event(
+                    category="guard",
+                    event_type="unknown_tool",
+                    turn_id=eff_ctx.turn_id,
+                    task_id=eff_ctx.task_id,
+                    call_id=eff_ctx.call_id,
+                    summary=f"Rejected unknown tool '{name}' (valid: {', '.join(valid_tools[:5])})",
+                    payload=unknown_res,
+                )
+            return unknown_res
 
         # Dragon-Level Kernel Scope Firewall: Voice Front-End can NEVER directly invoke physical/VLM tools.
         if eff_ctx.allowed_scope is not None and eff_ctx.allowed_scope not in spec.scopes:

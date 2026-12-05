@@ -1234,3 +1234,167 @@ class RunRecorder:
         except ValueError:
             return None
         return candidate if candidate.is_file() else None
+
+    def get_archive_counts(self) -> dict[str, Any]:
+        """Fast counter snapshot for the UI Context & Memory panel (0 disk scan when run is active)."""
+        with self._lock:
+            run = self._active
+            if run is not None:
+                c = dict(run.counters)
+                return {
+                    "run_id": run.run_id,
+                    "active": True,
+                    "turns": int(c.get("react_turns", 0)),
+                    "rollouts": int(c.get("robot_rollouts", 0)),
+                    "inspections": int(c.get("vlm_inspections", 0)),
+                    "events": int(c.get("timeline_events", 0)),
+                }
+        run_dirs = self._iter_run_dirs()
+        if not run_dirs:
+            return {"run_id": None, "active": False, "turns": 0, "rollouts": 0, "inspections": 0, "events": 0}
+        latest_dir = run_dirs[-1]
+        try:
+            manifest = json.loads((latest_dir / "manifest.json").read_text(encoding="utf-8"))
+            c = manifest.get("counters") or {}
+            return {
+                "run_id": manifest.get("run_id") or latest_dir.name,
+                "active": False,
+                "turns": int(c.get("react_turns", 0)),
+                "rollouts": int(c.get("robot_rollouts", 0)),
+                "inspections": int(c.get("vlm_inspections", 0)),
+                "events": int(c.get("timeline_events", 0)),
+            }
+        except Exception:
+            return {"run_id": latest_dir.name, "active": False, "turns": 0, "rollouts": 0, "inspections": 0, "events": 0}
+
+    def query_recent_logs(
+        self,
+        *,
+        scope: str = "recent_turns",
+        limit: int = 5,
+        keyword: str = "",
+        max_chars: int = 1800,
+    ) -> dict[str, Any]:
+        """Bounded, <5 ms on-demand log reader for the `query_run_logs` System-2 tool."""
+        eff_limit = max(1, min(10, int(limit or 5)))
+        kw = (keyword or "").strip().lower()
+        rel_map = {
+            "recent_turns": "react/turns.jsonl",
+            "rollouts": "robot/rollouts.jsonl",
+            "inspections": "vlm/inspections.jsonl",
+            "events": "timeline.jsonl",
+        }
+        eff_scope = scope if scope in rel_map else "recent_turns"
+        rel_path = rel_map[eff_scope]
+
+        with self._lock:
+            active_dir = self._active.run_dir if self._active is not None else None
+            active_run_id = self._active.run_id if self._active is not None else None
+
+        candidate_dirs: list[Path] = []
+        if active_dir is not None and active_dir.is_dir():
+            candidate_dirs.append(active_dir)
+        for rdir in reversed(self._iter_run_dirs()[-3:]):
+            if rdir not in candidate_dirs:
+                candidate_dirs.append(rdir)
+
+        entries: list[dict[str, Any]] = []
+        scanned_run_ids: list[str] = []
+        for rdir in candidate_dirs:
+            fpath = rdir / rel_path
+            if not fpath.is_file():
+                continue
+            scanned_run_ids.append(rdir.name)
+            try:
+                raw_lines = fpath.read_text(encoding="utf-8").splitlines()[-60:]
+            except Exception:
+                continue
+            for ln in reversed(raw_lines):
+                if not ln.strip():
+                    continue
+                try:
+                    rec = json.loads(ln)
+                except Exception:
+                    continue
+                if kw and kw not in json.dumps(rec, ensure_ascii=False).lower():
+                    continue
+                compact_rec = self._compact_log_entry(eff_scope, rec, run_id=rdir.name)
+                entries.append(compact_rec)
+                if len(entries) >= eff_limit:
+                    break
+            if len(entries) >= eff_limit:
+                break
+
+        entries.reverse()
+        # Enforce strict total JSON size bound so log queries never bloat context
+        bounded: list[dict[str, Any]] = []
+        used_chars = 0
+        for item in reversed(entries):
+            item_s = json.dumps(item, ensure_ascii=False)
+            if used_chars + len(item_s) > max_chars and bounded:
+                break
+            bounded.append(item)
+            used_chars += len(item_s)
+        bounded.reverse()
+        return {
+            "ok": True,
+            "scope": eff_scope,
+            "active_run_id": active_run_id,
+            "scanned_runs": scanned_run_ids,
+            "count": len(bounded),
+            "entries": bounded,
+        }
+
+    @staticmethod
+    def _compact_log_entry(scope: str, rec: dict[str, Any], *, run_id: str) -> dict[str, Any]:
+        ts = str(rec.get("timestamp_iso") or "")[:19]
+        if scope == "recent_turns":
+            tools_used = [
+                f"{te.get('name')}({'ok' if (te.get('result') or {}).get('ok', True) else 'fail'})"
+                for te in (rec.get("tool_events") or [])[:4]
+                if isinstance(te, dict)
+            ]
+            return {
+                "run_id": run_id,
+                "ts": ts,
+                "user": str(sanitize_for_debug_trace(rec.get("user_text") or ""))[:100],
+                "reply": str(sanitize_for_debug_trace(rec.get("reply_text") or ""))[:140],
+                "action": rec.get("action") or "none",
+                "tools": tools_used,
+            }
+        if scope == "rollouts":
+            return {
+                "run_id": run_id,
+                "ts": ts,
+                "sku_id": rec.get("sku_id"),
+                "target_bin": rec.get("target_bin"),
+                "ok": rec.get("ok"),
+                "stop_reason": rec.get("stop_reason") or rec.get("reason"),
+                "duration_s": rec.get("duration_s"),
+                "policy_id": rec.get("policy_id"),
+            }
+        if scope == "inspections":
+            inv = rec.get("inventory") if isinstance(rec.get("inventory"), dict) else {}
+            return {
+                "run_id": run_id,
+                "ts": ts,
+                "mat": {
+                    "guoren": inv.get("guoren", 0),
+                    "nangua": inv.get("nangua", 0),
+                    "mahua": inv.get("mahua", 0),
+                },
+                "bins": {
+                    "left": inv.get("bin_left", 0),
+                    "middle": inv.get("bin_middle", 0),
+                    "right": inv.get("bin_right", 0),
+                },
+                "unknown": list(inv.get("unknown_objects") or []),
+                "notes": str(sanitize_for_debug_trace(inv.get("notes") or ""))[:100],
+            }
+        return {
+            "run_id": run_id,
+            "ts": ts,
+            "category": rec.get("category"),
+            "event_type": rec.get("event_type"),
+            "summary": str(sanitize_for_debug_trace(rec.get("summary") or ""))[:140],
+        }

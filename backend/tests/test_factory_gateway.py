@@ -33,7 +33,7 @@ def test_health_zero_mock_defaults_and_opening_greeting(client: TestClient) -> N
     assert r.status_code == 200
     body = r.json()
     assert body["app"] == "alice-sorting-factory"
-    assert body["version"] == "2.0.0"
+    assert body["version"] == "2.0.1"
     assert body["worker_state"] == "disconnected"
     assert any(p["id"] == "smolvla-sort-en3-96ep-v2" and p["weights_present"] for p in body["policies"])
 
@@ -221,7 +221,9 @@ def test_standard_tool_calling_loop_zero_hidden_vlm_and_rollout_log_isolation(
             r = llm_round["n"]
             req_json = kwargs.get("json") or {}
             if r == 1:
-                assert "偏离 Rest 包络" in req_json["messages"][0]["content"]
+                # v2.0.1 static-prefix / tail-state contract: live Rest status lives at tail, not static messages[0]
+                assert "偏离 Rest 包络" not in req_json["messages"][0]["content"]
+                assert "偏离 Rest 包络" in req_json["messages"][-1]["content"]
                 c = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "return_arm_to_rest", "arguments": '{"reason":"pre_scan_clear"}'}}]}}]}
                 return _FakeSSEResp([f"data: {json.dumps(c)}", "data: [DONE]"])
             if r == 2:
@@ -448,7 +450,7 @@ def test_harness_inspect_cot_trace_and_secret_redaction(
         assert insp["ok"] is True
         assert insp["active_api"]["model"] == "gpt-6.2-astra"
         assert insp["active_api"]["role"] == "system2_vlm_react_orchestrator"
-        assert insp["safety_contracts"]["version"] == "2.0.0"
+        assert insp["safety_contracts"]["version"] == "2.0.1"
         assert insp["safety_contracts"]["max_duration_s"] == 20.0
         assert insp["safety_contracts"]["stop_on_rest"] is True
         assert "exit_conditions" not in insp["safety_contracts"]["react_engine"]
@@ -461,6 +463,7 @@ def test_harness_inspect_cot_trace_and_secret_redaction(
             "pause_arm_hold",
             "return_arm_to_rest",
             "wait_for_workspace_event",
+            "query_run_logs",
             "set_avatar_expression",
         ]
         voice_tool_names = [t["name"] for t in insp["voice_frontend_tools"]]
@@ -1800,7 +1803,7 @@ def test_dual_boot_mode_html_injection_and_health(tmp_path: Path, monkeypatch: p
             assert root_resp.headers.get("cache-control") == "no-store"
 
             health = tc.get("/api/health").json()
-            assert health["version"] == "2.0.0"
+            assert health["version"] == "2.0.1"
             assert health["default_ui_mode"] == mode
 
 

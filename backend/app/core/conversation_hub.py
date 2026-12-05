@@ -16,7 +16,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
-from factory_harness import detect_language_drift, is_estop_intent, is_reset_estop_intent
+from factory_harness import (
+    build_context_budget_snapshot,
+    build_deterministic_compaction_summary,
+    compact_tool_result_for_llm,
+    compute_context_breakdown,
+    detect_language_drift,
+    estimate_messages_tokens,
+    is_estop_intent,
+    is_reset_estop_intent,
+    prune_in_turn_tool_messages,
+)
 from app.core.debug_tracer import sanitize_for_debug_trace
 from app.core.expression_tags import (
     build_expression_event,
@@ -28,7 +38,8 @@ from app.core.harness_runtime import FactoryHarnessRuntime
 from app.core.station_agent_bridge import resolve_vlm_orchestrator_for_settings
 from app.core.tool_executor import ToolExecutionContext, ToolExecutor
 from app.infra.secrets import check_key_readiness
-from app.infra.settings import AppRuntimeSettings, SettingsStore
+from app.infra.settings import AppRuntimeSettings, SettingsStore, effective_ollama_num_ctx
+from app.providers.system2_router import lookup_model_capability
 
 
 class TurnCancelledError(RuntimeError):
@@ -70,6 +81,8 @@ def _summarize_tool_result(tool_name: str, res: dict[str, Any]) -> str:
             return f"等待工作台事件超时（v{res.get('world_version', 0)}）"
         ev = res.get("event") or {}
         return f"收到工作台事件 {ev.get('event_type', 'event')}（v{res.get('world_version', 0)}）"
+    if tool_name == "query_run_logs":
+        return f"已按需检索运行日志（{res.get('scope', 'recent_turns')} · {res.get('count', 0)} 条）"
     if tool_name == "get_arm_pose_status":
         in_r = bool(res.get("in_rest_envelope", True))
         delta = res.get("max_rest_delta_deg", 0.0)
@@ -333,6 +346,10 @@ class UnifiedConversationHub:
         self._active_cancels: dict[str, asyncio.Event] = {}
         self._live_supervision_handlers: dict[str, Callable[[Any], Awaitable[None]]] = {}
         self._drift_sessions: set[str] = set()
+        self._session_summaries: dict[str, str] = {}
+        self._session_compacted_seq: dict[str, int] = {}
+        self._session_compaction_counts: dict[str, int] = {}
+        self._session_last_context_budget: dict[str, dict[str, Any]] = {}
         self._last_react_round_ms: float | None = None
         self._last_react_turn_ms: float | None = None
         self._tool_executor.set_event_recorder(self.record_event)
@@ -448,6 +465,10 @@ class UnifiedConversationHub:
         existed = sid in self._sessions
         self._sessions.pop(sid, None)
         self._drift_sessions.discard(sid)
+        self._session_summaries.pop(sid, None)
+        self._session_compacted_seq.pop(sid, None)
+        self._session_compaction_counts.pop(sid, None)
+        self._session_last_context_budget.pop(sid, None)
         self.cancel_turn(sid)
         self._tool_executor.clear_session(sid)
         return existed
@@ -526,6 +547,253 @@ class UnifiedConversationHub:
             if ev.role in ("user", "assistant") and ev.event_type in ("message", "proactive") and ev.text.strip():
                 msgs.append({"role": ev.role, "content": ev.text.strip()})
         return msgs
+
+    def _active_uncompacted_events(self, session_id: str) -> list[TimelineEvent]:
+        sid = (session_id or "default").strip() or "default"
+        floor_seq = self._session_compacted_seq.get(sid, 0)
+        out: list[TimelineEvent] = []
+        for ev in self._sessions.get(sid, []):
+            if ev.seq <= floor_seq:
+                continue
+            if ev.payload.get("stateless_history"):
+                continue
+            if ev.role in ("user", "assistant") and ev.event_type in ("message", "proactive") and ev.text.strip():
+                out.append(ev)
+        return out[-MAX_HISTORY_MESSAGES:]
+
+    @staticmethod
+    def _format_event_for_llm_history(ev: TimelineEvent) -> dict[str, str]:
+        content = ev.text.strip()
+        if ev.role == "assistant":
+            tool_sum = str(ev.payload.get("tool_summary") or "").strip()
+            if tool_sum:
+                content = f"[{tool_sum}]\n{content}"
+        return {"role": ev.role, "content": content}
+
+    def _build_llm_memory_messages(
+        self,
+        session_id: str,
+        settings: AppRuntimeSettings,
+        *,
+        stateless_history: bool = False,
+    ) -> list[dict[str, str]]:
+        sid = (session_id or "default").strip() or "default"
+        eff_mode = "stateless_logs" if stateless_history else str(getattr(settings.system2, "memory_mode", "stateless_logs"))
+        if eff_mode == "stateless_logs":
+            return []
+        msgs: list[dict[str, str]] = []
+        summary = self._session_summaries.get(sid, "").strip()
+        if summary:
+            msgs.append({"role": "user", "content": summary})
+        active_evs = self._active_uncompacted_events(sid)
+        if eff_mode == "rolling_compact":
+            keep_n = min(2, int(getattr(settings.system2, "context_keep_recent_messages", 4)))
+            active_evs = active_evs[-keep_n:]
+        for ev in active_evs:
+            msgs.append(self._format_event_for_llm_history(ev))
+        return msgs
+
+    def _resolve_effective_context_limit(
+        self,
+        settings: AppRuntimeSettings,
+        provider: str,
+        model: str,
+    ) -> tuple[int, bool, str, int]:
+        if provider == "ollama":
+            requested = int(settings.ollama.num_ctx)
+            is_lan = str(getattr(settings.system2, "profile", "")) == "remote_lan_vlm"
+            eff, clamped, reason = effective_ollama_num_ctx(settings, model=model, is_remote_lan=is_lan)
+            return eff, clamped, reason, requested
+        cap = lookup_model_capability(provider, model)
+        return int(cap.max_context_tokens), False, "", int(cap.max_context_tokens)
+
+    def compact_session(
+        self,
+        session_id: str,
+        *,
+        force: bool = True,
+        reason: str = "manual",
+        keep_recent: int | None = None,
+    ) -> dict[str, Any]:
+        """Compact active session memory into a structured poison-filtered summary (zero-latency deterministic)."""
+        sid = (session_id or "default").strip() or "default"
+        settings = self._settings_store.get()
+        bundle = self._harness.compile_prompt(self._settings_store, self._robot_worker, target="chat_sse")
+        provider, model, _ = resolve_vlm_orchestrator_for_settings(settings)
+        limit_tokens, clamped, clamp_reason, req_limit = self._resolve_effective_context_limit(settings, provider, model)
+        memory_mode = str(getattr(settings.system2, "memory_mode", "stateless_logs"))
+
+        before_msgs = self._build_llm_memory_messages(sid, settings, stateless_history=False)
+        before_tokens = estimate_messages_tokens(
+            [{"role": "system", "content": bundle.static_instructions or bundle.instructions}, *before_msgs],
+            bundle.tools,
+        )
+
+        active_evs = self._active_uncompacted_events(sid)
+        if memory_mode == "stateless_logs" and not active_evs and not self._session_summaries.get(sid):
+            ctx_state = self.get_context_state(sid)
+            return {
+                "ok": True,
+                "compacted": False,
+                "dropped_messages": 0,
+                "summary": "",
+                "reason": "stateless_logs_zero_memory",
+                "before_tokens": before_tokens,
+                "after_tokens": before_tokens,
+                "compaction_count": self._session_compaction_counts.get(sid, 0),
+                "context_state": ctx_state,
+                **ctx_state,
+            }
+
+        if keep_recent is not None:
+            keep_tail = max(0, int(keep_recent))
+        else:
+            keep_tail = 2 if force else max(2, int(getattr(settings.system2, "context_keep_recent_messages", 4)))
+        if keep_tail == 0:
+            drop_evs = list(active_evs)
+        elif force and len(active_evs) <= keep_tail:
+            drop_evs = list(active_evs)
+        elif len(active_evs) > keep_tail:
+            drop_evs = active_evs[:-keep_tail]
+        else:
+            drop_evs = []
+
+        compacted = False
+        if drop_evs:
+            dropped_dicts = [self._format_event_for_llm_history(e) for e in drop_evs]
+            new_summary = build_deterministic_compaction_summary(
+                dropped_dicts,
+                existing_summary=self._session_summaries.get(sid, ""),
+                language=bundle.language,
+            )
+            self._session_summaries[sid] = new_summary
+            self._session_compacted_seq[sid] = max(e.seq for e in drop_evs)
+            self._session_compaction_counts[sid] = self._session_compaction_counts.get(sid, 0) + 1
+            compacted = True
+            if self._run_recorder is not None:
+                self._run_recorder.record_event(
+                    category="react",
+                    event_type="context_compacted",
+                    summary=f"Compacted {len(drop_evs)} messages ({reason}) -> summary {len(new_summary)} chars",
+                    payload={
+                        "session_id": sid,
+                        "reason": reason,
+                        "dropped_count": len(drop_evs),
+                        "summary_chars": len(new_summary),
+                        "compaction_count": self._session_compaction_counts[sid],
+                    },
+                )
+
+        after_msgs = self._build_llm_memory_messages(sid, settings, stateless_history=False)
+        after_tokens = estimate_messages_tokens(
+            [{"role": "system", "content": bundle.static_instructions or bundle.instructions}, *after_msgs],
+            bundle.tools,
+        )
+        # Invalidate cached last_context_budget so get_context_state recomputes cleanly
+        self._session_last_context_budget.pop(sid, None)
+        ctx_state = self.get_context_state(sid)
+        return {
+            "ok": True,
+            "compacted": compacted,
+            "dropped_messages": len(drop_evs) if compacted else 0,
+            "summary": self._session_summaries.get(sid, ""),
+            "reason": reason,
+            "before_tokens": before_tokens,
+            "after_tokens": after_tokens,
+            "summary_chars": len(self._session_summaries.get(sid, "")),
+            "compaction_count": self._session_compaction_counts.get(sid, 0),
+            "limit_tokens": limit_tokens,
+            "clamped_for_vram": clamped,
+            "clamp_reason": clamp_reason,
+            "requested_limit_tokens": req_limit,
+            "context_state": ctx_state,
+            **ctx_state,
+        }
+
+    def get_context_state(self, session_id: str) -> dict[str, Any]:
+        """Return live DSH-style Context Occupancy + Memory & Log inspection state for the chat panel."""
+        sid = (session_id or "default").strip() or "default"
+        settings = self._settings_store.get()
+        bundle = self._harness.compile_prompt(self._settings_store, self._robot_worker, target="chat_sse")
+        provider, model, _ = resolve_vlm_orchestrator_for_settings(settings)
+        limit_tokens, clamped, clamp_reason, req_limit = self._resolve_effective_context_limit(settings, provider, model)
+        memory_mode: Any = str(getattr(settings.system2, "memory_mode", "stateless_logs"))
+        static_sys = bundle.static_instructions or bundle.instructions
+
+        mem_msgs = self._build_llm_memory_messages(sid, settings, stateless_history=False)
+        sample_turn_msgs = (
+            [{"role": "user", "content": f"{bundle.live_state_block}\n{bundle.rule_reminder}"}]
+            if bundle.live_state_block
+            else []
+        )
+        breakdown = compute_context_breakdown(
+            system_text=static_sys,
+            tools=bundle.tools,
+            memory_messages=mem_msgs,
+            turn_messages=sample_turn_msgs,
+        )
+
+        cached = self._session_last_context_budget.get(sid)
+        use_cached = (
+            isinstance(cached, dict)
+            and cached.get("provider") == provider
+            and cached.get("model") == model
+            and cached.get("memory_mode") == memory_mode
+            and int(cached.get("limit_tokens") or 0) == limit_tokens
+        )
+        if use_cached:
+            budget_dict = dict(cached)
+        else:
+            snap = build_context_budget_snapshot(
+                breakdown=breakdown,
+                limit_tokens=limit_tokens,
+                memory_mode=memory_mode,
+                soft_threshold_ratio=float(getattr(settings.system2, "context_compact_soft_ratio", 0.75)),
+                hard_threshold_ratio=float(getattr(settings.system2, "context_compact_hard_ratio", 0.88)),
+                compaction_count=self._session_compaction_counts.get(sid, 0),
+                requested_limit_tokens=req_limit,
+                clamped_for_vram=clamped,
+                clamp_reason=clamp_reason,
+                model=model,
+                provider=provider,
+            )
+            budget_dict = snap.to_dict()
+
+        active_evs = self._active_uncompacted_events(sid)
+        retained_items = (
+            []
+            if memory_mode == "stateless_logs"
+            else [
+                {
+                    "role": e.role,
+                    "preview": e.text.strip()[:120],
+                    "tool_summary": str(e.payload.get("tool_summary") or ""),
+                    "ts": e.timestamp_iso[:19],
+                }
+                for e in active_evs[-6:]
+            ]
+        )
+        archive_logs = (
+            self._run_recorder.get_archive_counts()
+            if self._run_recorder is not None and hasattr(self._run_recorder, "get_archive_counts")
+            else {"run_id": None, "active": False, "turns": 0, "rollouts": 0, "inspections": 0, "events": 0}
+        )
+        return {
+            "ok": True,
+            "session_id": sid,
+            "memory_mode": memory_mode,
+            "context_budget": budget_dict,
+            "memory_preview": {
+                "active_summary": "" if memory_mode == "stateless_logs" else self._session_summaries.get(sid, ""),
+                "active_history_messages": len(mem_msgs),
+                "total_session_messages": len(self._history_messages(sid)),
+                "compaction_count": self._session_compaction_counts.get(sid, 0),
+                "retained_items": retained_items,
+            },
+            "live_state_preview": bundle.live_state_block,
+            "rule_reminder": bundle.rule_reminder,
+            "archive_logs": archive_logs,
+        }
 
     def turn_count(self, session_id: str) -> int:
         sid = (session_id or "default").strip() or "default"
@@ -831,6 +1099,7 @@ class UnifiedConversationHub:
         on_expression: Callable[[dict[str, str]], Awaitable[None]] | None = None,
         on_meta: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         allow_offline_fallback: bool = True,
+        stateless_history: bool = False,
         send_client: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         sid = (session_id or "default").strip() or "default"
@@ -862,8 +1131,24 @@ class UnifiedConversationHub:
         async with self._get_lock(sid):
             self._active_cancels[sid] = cev
             self._busy_sessions.add(sid)
-            prior_history = self._history_messages(sid)
-            self.record_event(sid, source=source, role="user", event_type="message", text=clean_user, turn_id=tid)
+            settings_pre = self._settings_store.get()
+            eff_memory_mode: Any = (
+                "stateless_logs"
+                if stateless_history
+                else str(getattr(settings_pre.system2, "memory_mode", "stateless_logs"))
+            )
+            prior_history = self._build_llm_memory_messages(
+                sid, settings_pre, stateless_history=stateless_history
+            )
+            self.record_event(
+                sid,
+                source=source,
+                role="user",
+                event_type="message",
+                text=clean_user,
+                turn_id=tid,
+                payload={"stateless_history": True} if stateless_history else {},
+            )
             try:
                 settings = self._settings_store.get()
                 drift_flag = sid in self._drift_sessions
@@ -907,6 +1192,56 @@ class UnifiedConversationHub:
                 self._last_route_degraded = route_degraded
                 self._last_route_degradation_reason = route_degradation_reason
 
+                ctx_limit_tokens, ctx_clamped, ctx_clamp_reason, ctx_req_limit = self._resolve_effective_context_limit(
+                    settings, provider, configured_model
+                )
+                soft_ratio = float(getattr(settings.system2, "context_compact_soft_ratio", 0.75))
+                hard_ratio = float(getattr(settings.system2, "context_compact_hard_ratio", 0.88))
+                static_sys = bundle.static_instructions or bundle.instructions
+
+                # Auto-compact older cross-turn history if running in a stateful memory mode and >= soft_ratio
+                pre_turn_compacted = False
+                if eff_memory_mode != "stateless_logs" and prior_history:
+                    pre_est = estimate_messages_tokens(
+                        [{"role": "system", "content": static_sys}, *prior_history, {"role": "user", "content": clean_user}],
+                        bundle.tools,
+                    )
+                    if pre_est >= int(ctx_limit_tokens * soft_ratio):
+                        c_res = self.compact_session(sid, force=False, reason="auto_pressure_pre_turn")
+                        if c_res.get("compacted"):
+                            pre_turn_compacted = True
+                            prior_history = self._build_llm_memory_messages(
+                                sid, settings, stateless_history=stateless_history
+                            )
+
+                r1_user_content = clean_user
+                if bundle.live_state_block:
+                    tail_bits = [bundle.live_state_block]
+                    if bundle.rule_reminder:
+                        tail_bits.append(bundle.rule_reminder)
+                    r1_user_content = f"{clean_user}\n\n" + "\n".join(tail_bits)
+
+                init_breakdown = compute_context_breakdown(
+                    system_text=static_sys,
+                    tools=bundle.tools,
+                    memory_messages=prior_history,
+                    turn_messages=[{"role": "user", "content": r1_user_content}],
+                )
+                init_ctx_budget = build_context_budget_snapshot(
+                    breakdown=init_breakdown,
+                    limit_tokens=ctx_limit_tokens,
+                    memory_mode=eff_memory_mode,
+                    soft_threshold_ratio=soft_ratio,
+                    hard_threshold_ratio=hard_ratio,
+                    compacted=pre_turn_compacted,
+                    compaction_count=self._session_compaction_counts.get(sid, 0),
+                    requested_limit_tokens=ctx_req_limit,
+                    clamped_for_vram=ctx_clamped,
+                    clamp_reason=ctx_clamp_reason,
+                    model=configured_model,
+                    provider=provider,
+                ).to_dict()
+
                 if on_meta is not None:
                     await on_meta(
                         {
@@ -920,6 +1255,8 @@ class UnifiedConversationHub:
                             "harness_fingerprint": bundle.fingerprint,
                             "tools_count": len(bundle.tools),
                             "language": bundle.language,
+                            "memory_mode": eff_memory_mode,
+                            "context_budget": init_ctx_budget,
                             "turn_id": tid,
                             "task_id": task_id,
                         }
@@ -934,11 +1271,16 @@ class UnifiedConversationHub:
                         on_text_delta=on_text_delta, on_expression=on_expression, on_harness_step=on_harness_step,
                     )
 
+                # Static immutable messages[0] for KV Prefix Cache hits; dynamic live state & rule review at tail!
                 messages: list[dict[str, Any]] = [
-                    {"role": "system", "content": bundle.instructions},
+                    {"role": "system", "content": static_sys},
                     *prior_history,
-                    {"role": "user", "content": clean_user},
+                    {"role": "user", "content": r1_user_content},
                 ]
+                turn_msg_start_idx = 1 + len(prior_history)
+                in_turn_pruned = False
+                last_round_input_tokens: int | None = None
+                consecutive_silent_only_rounds = 0
                 t_turn0 = time.monotonic()
                 harness_steps: list[dict[str, Any]] = []
                 tool_events: list[dict[str, Any]] = []
@@ -1048,9 +1390,28 @@ class UnifiedConversationHub:
                             model=configured_model,
                             note=f"Round {round_idx} ReAct 推理规划",
                         )
+                        if round_idx == 1 and pre_turn_compacted:
+                            await _step(
+                                "context_compacted",
+                                "跨轮记忆自动压缩",
+                                f"上下文逼近 {int(soft_ratio * 100)}% 软阈值，已将较早历史折叠为结构化摘要（累计压缩 {self._session_compaction_counts.get(sid, 0)} 次）。",
+                            )
                         if round_idx >= 2:
-                            refreshed = self._harness.compile_prompt(self._settings_store, self._robot_worker, target="chat_sse")
-                            messages[0] = {"role": "system", "content": refreshed.instructions}
+                            # Keep messages[0] 100% static for KV Prefix Cache hits; fold older tool blobs if >= soft_ratio!
+                            messages, did_prune = prune_in_turn_tool_messages(
+                                messages,
+                                tools=bundle.tools,
+                                max_tokens=ctx_limit_tokens,
+                                soft_ratio=soft_ratio,
+                                keep_recent_tool_rounds=1,
+                            )
+                            if did_prune:
+                                in_turn_pruned = True
+                                await _step(
+                                    "context_compacted",
+                                    f"Round {round_idx} · 轮内上下文自动折叠",
+                                    f"单轮多步上下文接近 {int(soft_ratio * 100)}%（窗口 {ctx_limit_tokens} tok），已自动折叠较早工具返回并完整保留最新观测。",
+                                )
 
                         emitted_txt = False
 
@@ -1096,6 +1457,8 @@ class UnifiedConversationHub:
                         round_usage = pmeta.get("usage") if isinstance(pmeta.get("usage"), dict) else None
                         if round_usage:
                             has_usage = True
+                            if int(round_usage.get("input_tokens") or 0) > 0:
+                                last_round_input_tokens = int(round_usage["input_tokens"])
                             for uk in ("input_tokens", "output_tokens", "reasoning_tokens"):
                                 total_usage[uk] += int(round_usage.get(uk) or 0)
 
@@ -1111,10 +1474,13 @@ class UnifiedConversationHub:
                         if cur["text"] and not _is_raw_tool_json_echo(cur["text"], non_silent_tcs):
                             reply_segments.append(cur["text"])
 
+                        silent_results: list[tuple[dict[str, Any], dict[str, Any]]] = []
                         for stc in silent_tcs:
+                            s_call_id = str(stc.get("id") or f"tc_{uuid.uuid4().hex[:6]}")
+                            stc_norm = {**stc, "id": s_call_id}
                             s_ctx = ToolExecutionContext(
                                 session_id=sid,
-                                call_id=str(stc.get("id") or f"tc_{uuid.uuid4().hex[:6]}"),
+                                call_id=s_call_id,
                                 source=source,
                                 turn_id=tid,
                                 task_id=task_id,
@@ -1122,6 +1488,7 @@ class UnifiedConversationHub:
                                 send_client=send_client,
                             )
                             sres = await self._tool_executor.execute(str(stc.get("name") or ""), stc.get("arguments") or "{}", s_ctx)
+                            silent_results.append((stc_norm, sres))
                             if sres.get("ok"):
                                 emotion = str(sres.get("emotion") or emotion)
                                 gesture = str(sres.get("gesture") or gesture)
@@ -1176,7 +1543,37 @@ class UnifiedConversationHub:
                         )
 
                         if not non_silent_tcs:
+                            # Fix silent-tool-only premature exit (e.g. parallel_tool_calls=False emitting set_avatar_expression first)
+                            if silent_results and not cur["text"].strip() and consecutive_silent_only_rounds < 2:
+                                consecutive_silent_only_rounds += 1
+                                silent_assistant_msg: dict[str, Any] = {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "tool_calls": [
+                                        {
+                                            "id": stc_n["id"],
+                                            "type": "function",
+                                            "function": {
+                                                "name": str(stc_n.get("name") or ""),
+                                                "arguments": stc_n.get("arguments") or "{}",
+                                            },
+                                        }
+                                        for stc_n, _ in silent_results
+                                    ],
+                                }
+                                messages.append(silent_assistant_msg)
+                                for stc_n, sres_n in silent_results:
+                                    messages.append(
+                                        {
+                                            "role": "tool",
+                                            "tool_call_id": stc_n["id"],
+                                            "name": str(stc_n.get("name") or ""),
+                                            "content": json.dumps(sres_n, ensure_ascii=False, default=str),
+                                        }
+                                    )
+                                continue
                             break
+                        consecutive_silent_only_rounds = 0
 
                         assistant_msg: dict[str, Any] = {
                             "role": "assistant",
@@ -1360,8 +1757,23 @@ class UnifiedConversationHub:
                             if on_tool_event is not None:
                                 await on_tool_event(tc_ev)
 
-                            llm_obs = {k: v for k, v in res.items() if k != "_expression"}
-                            messages.append({"role": "tool", "tool_call_id": tc_id, "name": tname, "content": json.dumps(llm_obs, ensure_ascii=False, default=str)})
+                            refreshed_obs = self._harness.compile_prompt(
+                                self._settings_store, self._robot_worker, target="chat_sse"
+                            )
+                            llm_obs = compact_tool_result_for_llm(
+                                tname,
+                                res,
+                                live_state_block=refreshed_obs.live_state_block,
+                                rule_reminder=refreshed_obs.rule_reminder,
+                            )
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tc_id,
+                                    "name": tname,
+                                    "content": json.dumps(llm_obs, ensure_ascii=False, default=str),
+                                }
+                            )
                 except Exception as exc:
                     if not allow_offline_fallback:
                         raise
@@ -1405,10 +1817,63 @@ class UnifiedConversationHub:
                 llm_meta["react_rounds"] = round_idx
                 llm_meta["latency_ms"] = round((time.monotonic() - t_turn0) * 1000.0, 1)
                 llm_meta["total_latency_ms"] = llm_meta["latency_ms"]
+                llm_meta["memory_mode"] = eff_memory_mode
                 if interrupted_reason:
                     llm_meta["interrupted_reason"] = interrupted_reason
 
-                self.record_event(sid, source=source, role="assistant", event_type="message", text=reply_text, turn_id=tid, payload={"action": action, "react_rounds": round_idx, "reasoning": full_reasoning, "llm_meta": llm_meta})
+                final_breakdown = compute_context_breakdown(
+                    system_text=static_sys,
+                    tools=bundle.tools,
+                    memory_messages=prior_history,
+                    turn_messages=messages[turn_msg_start_idx:],
+                )
+                final_ctx_budget = build_context_budget_snapshot(
+                    breakdown=final_breakdown,
+                    limit_tokens=ctx_limit_tokens,
+                    memory_mode=eff_memory_mode,
+                    soft_threshold_ratio=soft_ratio,
+                    hard_threshold_ratio=hard_ratio,
+                    provider_input_tokens=last_round_input_tokens,
+                    in_turn_pruned=in_turn_pruned,
+                    compacted=pre_turn_compacted,
+                    compaction_count=self._session_compaction_counts.get(sid, 0),
+                    requested_limit_tokens=ctx_req_limit,
+                    clamped_for_vram=ctx_clamped,
+                    clamp_reason=ctx_clamp_reason,
+                    model=str(llm_meta.get("model") or configured_model),
+                    provider=provider,
+                ).to_dict()
+                llm_meta["context_budget"] = final_ctx_budget
+                self._session_last_context_budget[sid] = final_ctx_budget
+
+                tool_summary_bits = [
+                    f"{te['name']}({'ok' if (te.get('result') or {}).get('ok', True) else 'fail'})"
+                    for te in tool_events
+                    if isinstance(te, dict) and te.get("name")
+                ]
+                tool_summary_str = (
+                    ("工具记录: " if bundle.language != "en-US" else "Tools: ") + " → ".join(tool_summary_bits)
+                    if tool_summary_bits
+                    else ""
+                )
+                self.record_event(
+                    sid,
+                    source=source,
+                    role="assistant",
+                    event_type="message",
+                    text=reply_text,
+                    turn_id=tid,
+                    payload={
+                        "action": action,
+                        "react_rounds": round_idx,
+                        "reasoning": full_reasoning,
+                        "llm_meta": llm_meta,
+                        "tool_summary": tool_summary_str,
+                        **({"stateless_history": True} if stateless_history else {}),
+                    },
+                )
+                if eff_memory_mode == "rolling_compact" and not stateless_history:
+                    self.compact_session(sid, force=False, reason="rolling_post_turn")
                 if self._run_recorder is not None:
                     self._run_recorder.record_react_turn(
                         session_id=sid,
@@ -1537,9 +2002,16 @@ class UnifiedConversationHub:
         *,
         source: str = "text_chat",
         speak: bool = False,
+        stateless_history: bool = False,
         speech_synthesizer: Any | None = None,
     ) -> dict[str, Any]:
-        res = await self.stream_turn(session_id, user_text, source=source, allow_offline_fallback=True)
+        res = await self.stream_turn(
+            session_id,
+            user_text,
+            source=source,
+            allow_offline_fallback=True,
+            stateless_history=stateless_history,
+        )
         if speak and speech_synthesizer and res.get("reply"):
             audio_b64, eng, sr, err = await speech_synthesizer(res["reply"], self._settings_store.get())
             res["audio_wav_base64"] = audio_b64

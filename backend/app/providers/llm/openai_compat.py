@@ -24,7 +24,7 @@ from app.domains.factory.domain import ALICE_DIALOGUE_SCHEMA
 from app.domains.factory.domain import build_alice_realtime_instructions
 ALICE_LOCAL_SYSTEM_PROMPT = build_alice_realtime_instructions()
 from app.infra.secrets import load_key_in_memory, record_working_proxy, resolve_proxy_candidates
-from app.infra.settings import AppRuntimeSettings, effective_ollama_num_gpu
+from app.infra.settings import AppRuntimeSettings, effective_ollama_num_ctx, effective_ollama_num_gpu
 from .base import StreamDelta
 
 
@@ -353,6 +353,9 @@ class OpenAICompatLLMProvider:
         url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
         eff_model = (model_override or "").strip() or settings.ollama.chat_model
         eff_num_gpu, num_gpu_clamped = effective_ollama_num_gpu(settings)
+        eff_num_ctx, num_ctx_clamped, num_ctx_clamp_reason = effective_ollama_num_ctx(
+            settings, model=eff_model
+        )
         t0 = time.monotonic()
 
         try:
@@ -367,7 +370,7 @@ class OpenAICompatLLMProvider:
                 else _with_system_prompt(messages, json_system_prompt)
             )
             ol_options: dict[str, Any] = {
-                "num_ctx": settings.ollama.num_ctx,
+                "num_ctx": eff_num_ctx,
                 "temperature": settings.ollama.temperature,
             }
             if eff_num_gpu >= 0:
@@ -387,6 +390,8 @@ class OpenAICompatLLMProvider:
                 payload["format"] = json_schema
 
             if can_stream:
+                ollama_usage: dict[str, int] = {}
+
                 async def _run_ollama_stream(req_payload: dict[str, Any]):
                     async with client.stream("POST", url, json=req_payload) as resp:
                         if resp.status_code != 200:
@@ -433,6 +438,12 @@ class OpenAICompatLLMProvider:
                                     None,
                                 )
                             if chunk.get("done"):
+                                p_cnt = chunk.get("prompt_eval_count")
+                                e_cnt = chunk.get("eval_count")
+                                if isinstance(p_cnt, (int, float)) or isinstance(e_cnt, (int, float)):
+                                    ollama_usage["input_tokens"] = int(p_cnt or 0)
+                                    ollama_usage["output_tokens"] = int(e_cnt or 0)
+                                    ollama_usage["reasoning_tokens"] = 0
                                 break
 
                 retry_without_tools = False
@@ -460,19 +471,22 @@ class OpenAICompatLLMProvider:
                             )
                         yield a
 
-                yield StreamDelta(
-                    kind="done",
-                    meta={
-                        "provider": "ollama_native",
-                        "model": eff_model,
-                        "streamed": True,
-                        "tools_supported": not retry_without_tools,
-                        "num_gpu": eff_num_gpu,
-                        "num_gpu_clamped_for_vram": num_gpu_clamped,
-                        "keep_alive": settings.ollama.keep_alive,
-                        "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
-                    },
-                )
+                done_meta: dict[str, Any] = {
+                    "provider": "ollama_native",
+                    "model": eff_model,
+                    "streamed": True,
+                    "tools_supported": not retry_without_tools,
+                    "num_gpu": eff_num_gpu,
+                    "num_gpu_clamped_for_vram": num_gpu_clamped,
+                    "effective_num_ctx": eff_num_ctx,
+                    "num_ctx_clamped_for_vram": num_ctx_clamped,
+                    "num_ctx_clamp_reason": num_ctx_clamp_reason,
+                    "keep_alive": settings.ollama.keep_alive,
+                    "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                }
+                if ollama_usage:
+                    done_meta["usage"] = ollama_usage
+                yield StreamDelta(kind="done", meta=done_meta)
                 return
 
             # Non-streaming path (e.g., structured JSON mock tests)
@@ -484,15 +498,26 @@ class OpenAICompatLLMProvider:
             body = resp.json()
             msg = body.get("message") or {}
             raw_content = str(msg.get("content") or "")
-            meta = {
+            meta: dict[str, Any] = {
                 "provider": "ollama_native",
                 "model": eff_model,
                 "streamed": False,
                 "num_gpu": eff_num_gpu,
                 "num_gpu_clamped_for_vram": num_gpu_clamped,
+                "effective_num_ctx": eff_num_ctx,
+                "num_ctx_clamped_for_vram": num_ctx_clamped,
+                "num_ctx_clamp_reason": num_ctx_clamp_reason,
                 "keep_alive": settings.ollama.keep_alive,
                 "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
             }
+            if isinstance(body.get("prompt_eval_count"), (int, float)) or isinstance(
+                body.get("eval_count"), (int, float)
+            ):
+                meta["usage"] = {
+                    "input_tokens": int(body.get("prompt_eval_count") or 0),
+                    "output_tokens": int(body.get("eval_count") or 0),
+                    "reasoning_tokens": 0,
+                }
             if msg.get("tool_calls"):
                 if raw_content:
                     yield StreamDelta(kind="text", text=raw_content)
@@ -613,6 +638,7 @@ class OpenAICompatLLMProvider:
                                 fc_order: list[str] = []
                                 usage_meta: dict[str, int] = {}
                                 emitted_reasoning = False
+                                emitted_text = False
                                 async for raw_line in resp.aiter_lines():
                                     if cancel_event is not None and cancel_event.is_set():
                                         raise TurnCancelledError("OpenAI Responses stream cancelled")
@@ -641,7 +667,13 @@ class OpenAICompatLLMProvider:
                                     elif etype == "response.output_text.delta":
                                         t_delta = ev.get("delta")
                                         if t_delta:
+                                            emitted_text = True
                                             yield StreamDelta(kind="text", text=str(t_delta))
+                                    elif etype == "response.output_text.done":
+                                        t_done = ev.get("text")
+                                        if t_done and not emitted_text:
+                                            emitted_text = True
+                                            yield StreamDelta(kind="text", text=str(t_done))
                                     elif etype == "response.output_item.added":
                                         item = ev.get("item") or {}
                                         if item.get("type") == "function_call":
@@ -657,6 +689,15 @@ class OpenAICompatLLMProvider:
                                         iid = str(ev.get("item_id") or "")
                                         if iid in fc_acc and ev.get("delta"):
                                             fc_acc[iid]["arguments"] += str(ev["delta"])
+                                    elif etype == "response.function_call_arguments.done":
+                                        iid = str(ev.get("item_id") or ev.get("call_id") or "")
+                                        if iid and ev.get("arguments") is not None:
+                                            slot = fc_acc.setdefault(iid, {"id": iid, "name": "", "arguments": ""})
+                                            if iid not in fc_order:
+                                                fc_order.append(iid)
+                                            slot["arguments"] = str(ev.get("arguments") or "{}")
+                                            if ev.get("name"):
+                                                slot["name"] = str(ev["name"])
                                     elif etype == "response.output_item.done":
                                         item = ev.get("item") or {}
                                         if item.get("type") == "reasoning" and not emitted_reasoning:
@@ -687,6 +728,29 @@ class OpenAICompatLLMProvider:
                                                 (u.get("output_tokens_details") or {}).get("reasoning_tokens") or 0
                                             ),
                                         }
+                                        for out_item in r_obj.get("output") or []:
+                                            if not isinstance(out_item, dict):
+                                                continue
+                                            otype = out_item.get("type")
+                                            if otype == "function_call":
+                                                iid = str(out_item.get("id") or out_item.get("call_id") or f"fc_{len(fc_order)}")
+                                                if iid not in fc_acc:
+                                                    fc_acc[iid] = {
+                                                        "id": str(out_item.get("call_id") or iid),
+                                                        "name": str(out_item.get("name") or ""),
+                                                        "arguments": str(out_item.get("arguments") or "{}"),
+                                                    }
+                                                    fc_order.append(iid)
+                                                else:
+                                                    if not fc_acc[iid].get("arguments") and out_item.get("arguments"):
+                                                        fc_acc[iid]["arguments"] = str(out_item["arguments"])
+                                                    if not fc_acc[iid].get("name") and out_item.get("name"):
+                                                        fc_acc[iid]["name"] = str(out_item["name"])
+                                            elif otype == "message" and not emitted_text:
+                                                for part in out_item.get("content") or []:
+                                                    if isinstance(part, dict) and part.get("type") == "output_text" and part.get("text"):
+                                                        emitted_text = True
+                                                        yield StreamDelta(kind="text", text=str(part["text"]))
 
                                 for iid in fc_order:
                                     slot = fc_acc[iid]
@@ -936,6 +1000,7 @@ class OllamaNativeLLMPlugin:
         history: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         eff_num_gpu, _ = effective_ollama_num_gpu(settings)
+        eff_num_ctx, _, _ = effective_ollama_num_ctx(settings, model=settings.ollama.chat_model)
         messages: list[dict[str, str]] = [
             {
                 "role": "system",
@@ -946,7 +1011,7 @@ class OllamaNativeLLMPlugin:
             messages.extend(history[-MAX_HISTORY_MESSAGES:])
         messages.append({"role": "user", "content": user_text})
         ol_options: dict[str, Any] = {
-            "num_ctx": settings.ollama.num_ctx,
+            "num_ctx": eff_num_ctx,
             "temperature": settings.ollama.temperature,
         }
         if eff_num_gpu >= 0:

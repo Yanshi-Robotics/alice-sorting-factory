@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -296,7 +297,8 @@ class OllamaNativeConfig(BaseModel):
     chat_model: str = Field(default="qwen3-vl:4b-instruct")
     vlm_model: str = Field(default="qwen3-vl:4b-instruct")
     num_gpu: int | Literal["auto"] = Field(default="auto")
-    num_ctx: int = Field(default=4096, ge=512, le=32768)
+    num_ctx: int = Field(default=8192, ge=2048, le=262144)
+    auto_clamp_num_ctx: bool = Field(default=True)
     disable_thinking: bool = Field(default=True)
     keep_alive: str | int = Field(default="30m")
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
@@ -335,6 +337,7 @@ SAFETY_LEVEL_PRESETS: dict[SafetySupervisionLevel, dict[str, Any]] = {
         "collision_tracking_err_deg": 999.0,
         "collision_tracking_min_load_pct": 60.0,
         "collision_check_wrist_tracking": False,
+        "wrong_sku_confirm_frames": 2,
         "vlm_stop_anomalies": ("COLLISION_OR_JAM", "WRONG_SKU_GRASPED"),
     },
     "balanced": {
@@ -352,6 +355,7 @@ SAFETY_LEVEL_PRESETS: dict[SafetySupervisionLevel, dict[str, Any]] = {
         "collision_tracking_err_deg": 38.0,
         "collision_tracking_min_load_pct": 35.0,
         "collision_check_wrist_tracking": False,
+        "wrong_sku_confirm_frames": 2,
         "vlm_stop_anomalies": (
             "COLLISION_OR_JAM",
             "WRONG_SKU_GRASPED",
@@ -376,6 +380,7 @@ SAFETY_LEVEL_PRESETS: dict[SafetySupervisionLevel, dict[str, Any]] = {
         "collision_tracking_err_deg": 30.0,
         "collision_tracking_min_load_pct": 25.0,
         "collision_check_wrist_tracking": False,
+        "wrong_sku_confirm_frames": 1,
         "vlm_stop_anomalies": (
             "COLLISION_OR_JAM",
             "WRONG_SKU_GRASPED",
@@ -400,6 +405,7 @@ SAFETY_LEVEL_PRESETS: dict[SafetySupervisionLevel, dict[str, Any]] = {
         "collision_tracking_err_deg": 25.0,
         "collision_tracking_min_load_pct": 15.0,
         "collision_check_wrist_tracking": True,
+        "wrong_sku_confirm_frames": 1,
         "vlm_stop_anomalies": (
             "COLLISION_OR_JAM",
             "WRONG_SKU_GRASPED",
@@ -441,6 +447,12 @@ class System2Config(BaseModel):
     vlm_supervise_watch_hz: float = Field(default=0.5, ge=0.0, le=2.0)
     safety_level: SafetySupervisionLevel = Field(default="balanced")
     human_intrusion_action: Literal["pause_hold", "estop", "warn_only"] = Field(default="pause_hold")
+    memory_mode: Literal["stateless_logs", "rolling_compact", "full_with_auto_compact"] = Field(
+        default="stateless_logs"
+    )
+    context_compact_soft_ratio: float = Field(default=0.75, ge=0.4, le=0.95)
+    context_compact_hard_ratio: float = Field(default=0.88, ge=0.5, le=0.98)
+    context_keep_recent_messages: int = Field(default=4, ge=2, le=24)
 
 
 class VlmConfig(BaseModel):
@@ -638,6 +650,100 @@ def effective_ollama_num_gpu(settings: AppRuntimeSettings) -> tuple[int, bool]:
     return requested, False
 
 
+_GPU_TOTAL_VRAM_CACHE_LOCK = threading.Lock()
+_GPU_TOTAL_VRAM_CACHE: tuple[float, float | None] | None = None
+
+
+def _probe_cached_gpu_total_vram_gb() -> tuple[float | None, float | None]:
+    """Cached 30 s nvidia-smi probe for total GPU VRAM (0 ms overhead on steady-state calls)."""
+    global _GPU_TOTAL_VRAM_CACHE
+    now = time.monotonic()
+    with _GPU_TOTAL_VRAM_CACHE_LOCK:
+        if _GPU_TOTAL_VRAM_CACHE is not None and (now - _GPU_TOTAL_VRAM_CACHE[0]) <= 30.0:
+            return None, _GPU_TOTAL_VRAM_CACHE[1]
+    total_gb: float | None = None
+    try:
+        import subprocess
+
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=1.5,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if out:
+            total_gb = round(float(out.splitlines()[0].strip()) / 1024.0, 2)
+    except Exception:
+        total_gb = None
+    with _GPU_TOTAL_VRAM_CACHE_LOCK:
+        _GPU_TOTAL_VRAM_CACHE = (now, total_gb)
+    return None, total_gb
+
+
+def effective_ollama_num_ctx(
+    settings: AppRuntimeSettings,
+    *,
+    model: str | None = None,
+    vram_probe: Any | None = None,
+    is_remote_lan: bool = False,
+) -> tuple[int, bool, str]:
+    """Compute policy-aware VRAM-safe Ollama `num_ctx`, allowing up to 262,144 (256K) on large GPUs/LAN.
+
+    Co-resident math (FP16 KV cache):
+    - Qwen3-VL-4B (36 layers, 8 KV heads, 128 dim): 144 KiB/token (~1.125 GiB at 8K, 2.25 GiB at 16K, 36.0 GiB at 256K).
+    - Both ReAct planning (`openai_compat`) and dual-cam vision (`vlm_inspector`) call this helper so Ollama
+      NEVER reloads/reallocates KV cache between steps.
+    """
+    requested = max(2048, min(262144, int(settings.ollama.num_ctx)))
+    base_url_low = str(getattr(settings.ollama, "base_url", "") or "").strip().lower()
+    is_loopback = (
+        not base_url_low
+        or "127.0.0.1" in base_url_low
+        or "localhost" in base_url_low
+        or "[::1]" in base_url_low
+    )
+    if is_remote_lan or not is_loopback or settings.system2.profile == "remote_lan_vlm":
+        return requested, False, ""
+    if not getattr(settings.ollama, "auto_clamp_num_ctx", True):
+        return requested, False, ""
+    eff_num_gpu, _ = effective_ollama_num_gpu(settings)
+    if eff_num_gpu == 0:
+        return requested, False, ""
+
+    probe_fn = vram_probe or _probe_cached_gpu_total_vram_gb
+    try:
+        _free_gb, total_gb = probe_fn()
+    except Exception:
+        total_gb = None
+    if total_gb is None or total_gb <= 0:
+        return requested, False, ""
+
+    low_model = (model or settings.ollama.chat_model or "").strip().lower()
+    if "2b" in low_model:
+        weights_gb, kv_kib_per_tok = 2.6, 96.0
+    elif "8b" in low_model or "7b" in low_model:
+        weights_gb, kv_kib_per_tok = 6.8, 192.0
+    else:
+        weights_gb, kv_kib_per_tok = 3.8, 144.0
+
+    policy_family = str(getattr(settings.robot, "policy_family", "smolvla") or "smolvla").lower()
+    vla_gb = {"smolvla": 2.5, "pi05": 8.0, "groot": 8.5}.get(policy_family, 2.5)
+    margin_gb = 2.5 if policy_family in ("pi05", "groot") else 1.8
+    avail_kv_gb = max(0.56, float(total_gb) - vla_gb - weights_gb - margin_gb)
+    max_tokens_fit = int((avail_kv_gb * 1024.0 * 1024.0) / kv_kib_per_tok)
+
+    safe_ctx = 4096
+    for bucket in (262144, 131072, 65536, 32768, 16384, 8192, 4096):
+        if max_tokens_fit >= bucket:
+            safe_ctx = bucket
+            break
+
+    if requested <= safe_ctx:
+        return requested, False, ""
+    reason = f"vram_guard:{total_gb:.1f}GB+{policy_family}_clamped_{requested}->{safe_ctx}"
+    return safe_ctx, True, reason
+
+
 def resolve_repo_path(raw: str) -> Path:
     p = Path(raw).expanduser()
     return p if p.is_absolute() else (REPO_ROOT / p).resolve()
@@ -693,12 +799,13 @@ def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
         f"  chat_model: {_yaml_quote(settings.ollama.chat_model)}\n"
         f"  vlm_model: {_yaml_quote(settings.ollama.vlm_model)}\n"
         f"  num_gpu: {_yaml_quote('auto') if settings.ollama.num_gpu == 'auto' else int(settings.ollama.num_gpu)}  # auto (SmolVLA同卡安全) | 0 (纯CPU) | 99\n"
-        f"  num_ctx: {int(settings.ollama.num_ctx)}\n"
+        f"  num_ctx: {int(settings.ollama.num_ctx)}  # 2048-262144（16GB同卡推荐 8192 兼顾 π₀.₅/GR00T；大显存/LAN 可设 65536-262144）\n"
+        f"  auto_clamp_num_ctx: {'true' if settings.ollama.auto_clamp_num_ctx else 'false'}\n"
         f"  disable_thinking: {'true' if settings.ollama.disable_thinking else 'false'}\n"
         f"  keep_alive: {_yaml_quote(str(settings.ollama.keep_alive)) if isinstance(settings.ollama.keep_alive, str) else int(settings.ollama.keep_alive)}\n"
         f"  temperature: {float(settings.ollama.temperature)}\n\n"
         "system2:\n"
-        "  # v2.0.0 四档部署画像路由与异步视觉监督参数（local_first_hybrid | local_offline | cloud_api_edge | remote_lan_vlm）\n"
+        "  # v2.0.1 四档部署画像路由、无跨轮记忆（按需查日志）与异步视觉监督参数\n"
         f"  profile: {_yaml_quote(settings.system2.profile)}\n"
         f"  local_runtime: {_yaml_quote(settings.system2.local_runtime)}\n"
         f"  fast_provider: {_yaml_quote(settings.system2.fast_provider)}\n"
@@ -717,7 +824,11 @@ def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
         f"  vlm_supervise_active_hz: {float(settings.system2.vlm_supervise_active_hz)}\n"
         f"  vlm_supervise_watch_hz: {float(settings.system2.vlm_supervise_watch_hz)}\n"
         f"  safety_level: {_yaml_quote(settings.system2.safety_level)}  # relaxed | balanced | strict | paranoid\n"
-        f"  human_intrusion_action: {_yaml_quote(settings.system2.human_intrusion_action)}\n\n"
+        f"  human_intrusion_action: {_yaml_quote(settings.system2.human_intrusion_action)}\n"
+        f"  memory_mode: {_yaml_quote(settings.system2.memory_mode)}  # stateless_logs | rolling_compact | full_with_auto_compact\n"
+        f"  context_compact_soft_ratio: {float(settings.system2.context_compact_soft_ratio)}\n"
+        f"  context_compact_hard_ratio: {float(settings.system2.context_compact_hard_ratio)}\n"
+        f"  context_keep_recent_messages: {int(settings.system2.context_keep_recent_messages)}\n\n"
         "vlm:\n"
         "  # TOP+WRIST 双摄视觉理解模型（完全独立于语音前厅，可自由混搭）\n"
         "  # 可选值: openai | gemini | deepseek | ollama\n"
@@ -811,6 +922,10 @@ _ALLOWED_SECTION_KEYS: dict[str, set[str]] = {
         "vlm_supervise_watch_hz",
         "safety_level",
         "human_intrusion_action",
+        "memory_mode",
+        "context_compact_soft_ratio",
+        "context_compact_hard_ratio",
+        "context_keep_recent_messages",
     },
     "ollama": {
         "base_url",
@@ -818,6 +933,7 @@ _ALLOWED_SECTION_KEYS: dict[str, set[str]] = {
         "vlm_model",
         "num_gpu",
         "num_ctx",
+        "auto_clamp_num_ctx",
         "disable_thinking",
         "keep_alive",
         "temperature",
@@ -1097,7 +1213,17 @@ def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> Ap
             merged["recording"][rec_num] = rec_sec[rec_num]
 
     ol_sec = parsed.get("ollama") or {}
-    for ol_k in ("base_url", "chat_model", "vlm_model", "num_gpu", "num_ctx", "disable_thinking", "keep_alive", "temperature"):
+    for ol_k in (
+        "base_url",
+        "chat_model",
+        "vlm_model",
+        "num_gpu",
+        "num_ctx",
+        "auto_clamp_num_ctx",
+        "disable_thinking",
+        "keep_alive",
+        "temperature",
+    ):
         if ol_k in ol_sec and ol_sec[ol_k] is not None:
             merged["ollama"][ol_k] = ol_sec[ol_k]
 

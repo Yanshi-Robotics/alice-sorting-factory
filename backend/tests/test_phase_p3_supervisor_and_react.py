@@ -159,7 +159,7 @@ async def test_skill_supervisor_collision_hard_lock_and_wrong_bin_carry_to_mat(t
         robot_worker=worker,
         world_state=ws,
         settings_store=store,
-        adaptive_supervisor=AdaptiveVisualRateController(active_hz=2.0),
+        adaptive_supervisor=AdaptiveVisualRateController(active_hz=10.0),
         event_bus=bus,
         monitor_hz=25.0,
     )
@@ -213,7 +213,8 @@ async def test_skill_supervisor_collision_hard_lock_and_wrong_bin_carry_to_mat(t
     assert res_wrong["human_help_required"] is False
     assert res_wrong["gripper_estimate"]["loaded"] is True
     assert res_wrong["recommended_release_mode"] == "carry_to_mat_and_release"
-    assert len(seen_ticks) == 1
+    # v2.0.1 balanced preset requires 2 consecutive WRONG_SKU_GRASPED ticks to prevent single-frame false abort (KI-20261205-03)
+    assert len(seen_ticks) == 2
     assert worker.retract_calls == [("supervised_safe_release:WRONG_SKU_GRASPED", "carry_to_mat_and_release")]
 
     # Scenario B: Collision / Jam hard-lock -> NEVER opens jaws or auto-retracts, sets human_help_required=True!

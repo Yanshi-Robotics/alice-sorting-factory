@@ -40,7 +40,7 @@ from factory_harness import (
 
 
 def test_version_and_canonical_english_instructions_locked() -> None:
-    assert __version__ == "2.0.0"
+    assert __version__ == "2.0.1"
     assert DEFAULT_VLA_MAX_DURATION_S == 20.0
     assert CANONICAL_SORT_INSTRUCTIONS == {
         "guoren": "Put the brown macadamia snack into the left box.",

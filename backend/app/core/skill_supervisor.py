@@ -191,6 +191,7 @@ class SkillSupervisor:
         supervision_action: str = "none"
         human_help_required: bool = False
         last_vlm_grip: bool | None = None
+        wrong_sku_streak: int = 0
         hold_result: dict[str, Any] | None = None
         retract_result: dict[str, Any] | None = None
         gripper_est: GripperLoadEstimate | None = None
@@ -308,7 +309,22 @@ class SkillSupervisor:
                             continue  # Next 10 Hz iteration immediately enforces hard-lock!
 
                         allowed_vlm_stops = set(safety_preset.get("vlm_stop_anomalies") or ())
+                        if anom_norm == "WRONG_SKU_GRASPED":
+                            wrong_sku_streak += 1
+                        else:
+                            wrong_sku_streak = 0
+
                         if anom_norm in allowed_vlm_stops and anom_norm != "COLLISION_OR_JAM":
+                            if anom_norm == "WRONG_SKU_GRASPED":
+                                needed_frames = max(1, int(safety_preset.get("wrong_sku_confirm_frames", 2)))
+                                if wrong_sku_streak < needed_frames:
+                                    logger.info(
+                                        "[SkillSupervisor] Transient WRONG_SKU_GRASPED (%d/%d frames under %s) — awaiting confirmation",
+                                        wrong_sku_streak,
+                                        needed_frames,
+                                        safety_level,
+                                    )
+                                    continue
                             triggered_anomaly = anom_norm  # type: ignore[assignment]
                             if safety_level == "paranoid" and anom_norm == "HAND_INTRUSION" and hasattr(self._robot_worker, "trigger_estop"):
                                 supervision_action = "estop_latched"

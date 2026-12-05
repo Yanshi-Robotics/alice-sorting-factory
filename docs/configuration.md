@@ -1,8 +1,8 @@
-# Configuration, Hardware Setup & Operation Guide (`v2.0.0`)
+# Configuration, Hardware Setup & Operation Guide (`v2.0.1`)
 
 [English](configuration.md) · [简体中文](i18n/zh/configuration.md) · [← Back to README](../README.md)
 
-This guide covers full `config/config.yaml` setup, persistent Linux hardware paths, API key isolation, **v2.0.0 System-2 local Ollama / Cloud API deployment profiles**, VLA weight caching, 3-model hot-switching & direct comparison, and operating **3D Factory Mode** (`3d-factory`, default) & **Naive Mode** (`naive`).
+This guide covers full `config/config.yaml` setup, persistent Linux hardware paths, API key isolation, **v2.0.1 System-2 local Ollama / Cloud API deployment profiles, 256K / VRAM-aware context & stateless-log memory**, VLA weight caching, 3-model hot-switching & direct comparison, and operating **3D Factory Mode** (`3d-factory`, default) & **Naive Mode** (`naive`).
 
 ---
 
@@ -29,7 +29,7 @@ hardware/calibration/follower/so101-follower.json
 
 ---
 
-## 2. Full `config/config.yaml` Reference (`v2.0.0`)
+## 2. Full `config/config.yaml` Reference (`v2.0.1`)
 
 See [`config/config.example.yaml`](../config/config.example.yaml) for the complete commented template. Key sections:
 
@@ -47,7 +47,8 @@ ollama:
   chat_model: "qwen3-vl:4b-instruct" # Use -instruct tags (or fine-tuned alice-sys2-qwen3vl-4b-instruct:v1)
   vlm_model: "qwen3-vl:4b-instruct"
   num_gpu: "auto"                   # "auto" (co-resident with SmolVLA; auto-clamps CPU for π₀.₅/GR00T) | 0 | 99
-  num_ctx: 4096
+  num_ctx: 8192                     # Valid range 2048..262144 (256K); 8192 safe default on 16 GB co-resident GPUs
+  auto_clamp_num_ctx: true          # Policy-aware VRAM guard (clamps local 16 GB + π₀.₅/GR00T to 8192; LAN/48GB+ unclamped)
   disable_thinking: true
   keep_alive: "30m"
 
@@ -69,6 +70,10 @@ system2:
   vlm_supervise_watch_hz: 0.5       # Idle mat watch rate (adaptive backoff to 0 Hz when static)
   safety_level: "balanced"          # relaxed | balanced | strict | paranoid (live-switchable in topbar)
   human_intrusion_action: "pause_hold" # pause_hold | estop | warn_only
+  memory_mode: "stateless_logs"     # stateless_logs (default, 0 cross-turn tokens + query_run_logs) | rolling_compact | full_with_auto_compact
+  context_compact_soft_ratio: 0.75  # In-turn tool folding / stateful auto-compaction trigger (75%)
+  context_compact_hard_ratio: 0.88  # Hard compaction ceiling (88%)
+  context_keep_recent_messages: 4   # Recent messages retained after stateful compaction
 
 vlm:
   provider: "openai"                # Independent TOP+WRIST vision model (openai | gemini | deepseek | ollama)
@@ -174,9 +179,26 @@ python3 scripts/pull_policy.py --policy-id smolvla-sort-en3-96ep-v2 --verify-onl
 - **Default (`3d-factory`)**: `make start` / `make run` / `python3 scripts/launch.py` (`http://127.0.0.1:8178`).
 - **Naive Mode (`naive`)**: `make run-naive` / `python3 scripts/launch.py naive` (strictly zero Three.js / WebGL bundle via `React.lazy`).
 
-### New in `v2.0.0` UI, Safety Levels & Disconnect Guard
-- **4-Level Live Safety Supervision (`system2.safety_level`)**: Switchable in the top bar between `relaxed` (demo-friendly, soft hand warnings), `balanced` (recommended default; calm `🖐 Placing item` while idle at Rest, `pause_hold` on active hand intrusion), `strict` (tighter collision/hand bounds), and `paranoid` (immediate E-Stop on intrusion).
-- **Continuous Auto Sorting Mode & Watch-Loop Log**: Toggle unattended sorting in the chat action bar; a live collapsible watch-loop log card tracks every quiet mat scan, and the frosted HUD highlights active watching with a clockwise rotating light-beam border. (See [`KNOWN_ISSUES.md`](../KNOWN_ISSUES.md) `KI-20261205-01` for a 4B multi-turn workaround.)
+### Context Window, VRAM Budget & Memory Modes (`v2.0.1`)
+
+For `Qwen3-VL-4B` (`36` layers × `8` KV heads × `128` head dim × FP16 = `144 KiB/token`):
+
+| `ollama.num_ctx` | FP16 KV Cache | 4B Total VRAM (`Q4_K_M` + mmproj) | Co-Residency on `16 GB` GPU (`SmolVLA` `2.5 GB` / `π₀.₅` `8.0 GB` / `GR00T` `8.5 GB`) |
+|---|---|---|---|
+| `8,192` *(default)* | `1.13 GiB` | `~4.2 GiB` | Safe with `SmolVLA` (`~6.7 GiB`), `π₀.₅` (`~12.2 GiB`), and `GR00T` (`~12.7 GiB`) |
+| `16,384` | `2.25 GiB` | `~5.4 GiB` | Safe with `SmolVLA` (`~7.9 GiB`); auto-clamped to `8,192` when co-resident on GPU with `π₀.₅`/`GR00T` |
+| `32,768` | `4.50 GiB` | `~7.6 GiB` | Safe with `SmolVLA` (`~10.1 GiB`); auto-clamped on `16 GB` with heavier VLA policies |
+| `131,072` – `262,144` | `18.0 – 36.0 GiB` | `~21 – 39 GiB` | Supported for `48 GB+` servers, remote LAN Ollama (`remote_lan_vlm`), or cloud APIs (`128K–1M`) |
+
+- **`system2.memory_mode`**:
+  - `stateless_logs` *(default)*: Sends `0` cross-turn history tokens per request; live station state and a 1-line rule reminder are injected at the tail of every step, while full history stays archived in `RunRecorder` for on-demand `query_run_logs` lookup.
+  - `rolling_compact`: Automatically folds each turn into a concise poison-filtered summary at turn completion.
+  - `full_with_auto_compact`: Retains multi-turn chat history with automatic compaction at `75%` / `88%` occupancy and manual `POST /api/conversation/{session_id}/compact`.
+
+### New in `v2.0.1` Context & Memory Inspector Panel & Safety Guards
+- **Chat Context & Memory Inspector (`ContextMemoryPanel`)**: Click the SVG ring meter in the chat header (Naive Mode) or subtitle bar (3D Factory Mode) to inspect 4-segment context usage (`System Prompt` / `Tool Schemas` / `Turn Obs` / `Memory`), live VRAM clamp status, archived `RunRecorder` log counts, tail-injected `WorldState`, switch `memory_mode` live, or trigger `Compact`.
+- **4-Level Live Safety Supervision (`system2.safety_level`)**: Switchable in the top bar between `relaxed`, `balanced` (recommended default; calm `🖐 Placing item` while idle at Rest, `pause_hold` on active hand intrusion, and 2-frame confirmation on `WRONG_SKU_GRASPED`), `strict`, and `paranoid`.
+- **Continuous Auto Sorting Mode & Watch-Loop Log**: Toggle unattended sorting in the chat action bar; patrol turns run with stateless history (`stateless_logs` + `stateless_history=True`), eliminating multi-turn local 4B echo collapse (`KI-20261205-01`).
 - **4-Row Frosted `SystemLoopMiniHud`**: Anchored inside the `MAIN` feed top-left (Naive Mode) and lower-left workshop overlay (3D Factory Mode), showing one clear metric per row (`S2 Brain`, `S2 Sentinel`, `S1 Action`, `S0 Guard`) alongside `world_version`, active safety pill, and collision/release badges.
 - **Explicit & Passive Disconnect Guard**: Click **`⏏ Disconnect`** in either mode's top bar to safely park and release hardware; if the backend or WebSocket drops unexpectedly (`> 2.2 s` grace), the UI switches to a red status pill, applies an offline camera overlay, opens an accessible `alertdialog` modal with one-click reconnect, and auto-recovers when the link returns.
 - **Bidirectional In-Place Toggle (`🧰 Naive Mode` ↔ `🏭 3D Factory Mode`)**: Shares the exact same `station-01` session, `WorldStateEngine`, and hardware lease with `0 ms` torque drop.

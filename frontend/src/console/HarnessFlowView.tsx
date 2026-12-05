@@ -719,7 +719,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
     <div className="eng-subpage eng-flow-page">
       <div className="eng-flow-container">
         <header className="eng-flow-hero">
-          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v2.0.0 · 3D FACTORY MODE + NAIVE MODE + EMBODIED SYSTEM-2 REACT</div>
+          <div className="eng-flow-eyebrow">ALICE SORTING FACTORY v2.0.1 · 3D FACTORY MODE + NAIVE MODE + EMBODIED SYSTEM-2 REACT</div>
           <h2>
             {isEn
               ? 'Real-Time Hz & Sync/Async Topology, 3-Layer Embodied Architecture & ReAct Harness Map'
@@ -728,7 +728,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
           <p className="eng-flow-hero-desc">
             {isEn ? (
               <>
-                Aligned with Season 1 EP17 / EP25 / EP26 course diagrams and running live on v2.0.0:{' '}
+                Aligned with Season 1 EP17 / EP25 / EP26 course diagrams and running live on v2.0.1:{' '}
                 <strong>⓪ Real-Time Hz, Call-Flow &amp; Sync/Async Topology</strong> →{' '}
                 <strong>① Three-Layer Embodied Stack</strong> →{' '}
                 <strong>② Genuine ReAct Tool Loop</strong> →{' '}
@@ -736,7 +736,7 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
               </>
             ) : (
               <>
-                与课程 EP17 / EP25 / EP26 架构图谱保持同源并实时接入 v2.0.0 真机指标：<strong>⓪ 实时频率（Hz）· 调用流程 · 同步/异步边界总图</strong> →{' '}
+                与课程 EP17 / EP25 / EP26 架构图谱保持同源并实时接入 v2.0.1 真机指标：<strong>⓪ 实时频率（Hz）· 调用流程 · 同步/异步边界总图</strong> →{' '}
                 <strong>① 三层具身架构总览</strong> →{' '}
                 <strong>② 真具身 ReAct 工具闭环与 3 个具象零食分拣调用</strong> →{' '}
                 <strong>③ 完整 ①→⑥ Harness 工程编排总图</strong>。点击任意模块均可弹窗查看实时 Prompt、工具 Schema 与源码契约。
@@ -1250,10 +1250,10 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
               </g>
 
               {/* Right Companion Cards (Aligned with EP26 Full-Stack 3-Package Architecture & Live Status) */}
-              <g {...clickableProps('api_key_vault', isEn ? 'v2.0.0 3-Package Full-Stack Boundary' : 'v2.0.0 全栈三包架构边界', false)}>
+              <g {...clickableProps('api_key_vault', isEn ? 'v2.0.1 3-Package Full-Stack Boundary' : 'v2.0.1 全栈三包架构边界', false)}>
                 <rect x="738" y="118" width="276" height="306" rx="14" style={{ fill: 'var(--hd-slate-soft)', stroke: 'var(--hd-slate-border)' }} strokeWidth="1.8" strokeDasharray="6 4" />
                 <text x="756" y="146" fontSize="14.5" fontWeight="800" style={{ fill: 'var(--hd-text-strong)' }}>
-                  {isEn ? 'v2.0.0 3-Package Full-Stack' : 'v2.0.0 全栈三包工程边界'}
+                  {isEn ? 'v2.0.1 3-Package Full-Stack' : 'v2.0.1 全栈三包工程边界'}
                 </text>
                 <text x="756" y="178" fontSize="13.5" fontWeight="700" style={{ fill: 'var(--hd-indigo-title)' }}>
                   {isEn ? '1. frontend/ (:8178) Dual Mode' : '1. frontend/ (:8178) 双模前端'}
@@ -1834,8 +1834,8 @@ export function HarnessFlowView({ activeLayer, isStreaming, refreshKey, uiLang =
                   <rect x="48" y="798" width="944" height="26" rx="6" style={{ fill: 'var(--hd-card-bg)', stroke: 'var(--hd-canvas-stroke)' }} strokeWidth="1" />
                   <text x="60" y="815" className="hd-mono" fontSize="12" fontWeight="700" style={{ fill: 'var(--hd-teal-title)' }}>
                     {isEn
-                      ? 'Baseline: Alice Sorting Factory Harness v2.0.0 · 3D Factory Mode + Naive Mode + Embodied System-2 ReAct'
-                      : '基线版本：Alice Sorting Factory Harness v2.0.0 · 3D 车间 + 实时语音 + 具身 System-2 ReAct'}
+                      ? 'Baseline: Alice Sorting Factory Harness v2.0.1 · 3D Factory Mode + Naive Mode + Embodied System-2 ReAct'
+                      : '基线版本：Alice Sorting Factory Harness v2.0.1 · 3D 车间 + 实时语音 + 具身 System-2 ReAct'}
                   </text>
                 </svg>
               </div>

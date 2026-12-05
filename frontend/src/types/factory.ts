@@ -257,6 +257,65 @@ export interface RunDetailResponse {
 }
 
 export type SafetySupervisionLevel = 'relaxed' | 'balanced' | 'strict' | 'paranoid'
+export type MemoryMode = 'stateless_logs' | 'rolling_compact' | 'full_with_auto_compact'
+
+export interface ContextBreakdown {
+  system_tokens: number
+  tools_tokens: number
+  memory_tokens: number
+  message_tokens: number
+  total_tokens: number
+}
+
+export interface ContextBudgetSnapshot {
+  used_tokens: number
+  limit_tokens: number
+  usage_ratio: number
+  percent: number
+  memory_mode: MemoryMode
+  breakdown: ContextBreakdown
+  soft_threshold_ratio: number
+  hard_threshold_ratio: number
+  usage_source: 'provider' | 'estimated'
+  provider_input_tokens?: number | null
+  in_turn_pruned: boolean
+  compacted: boolean
+  compaction_count: number
+  requested_limit_tokens?: number | null
+  clamped_for_vram: boolean
+  clamp_reason: string
+  model: string
+  provider: string
+}
+
+export interface ConversationContextState {
+  ok: boolean
+  session_id: string
+  memory_mode: MemoryMode
+  context_budget: ContextBudgetSnapshot
+  memory_preview: {
+    active_summary: string
+    active_history_messages: number
+    total_session_messages: number
+    compaction_count: number
+    retained_items: Array<{
+      role: string
+      preview: string
+      tool_summary?: string
+      ts: string
+    }>
+  }
+  live_state_preview: string
+  rule_reminder: string
+  archive_logs: {
+    run_id: string | null
+    active: boolean
+    turns: number
+    rollouts: number
+    inspections: number
+    events: number
+  }
+}
 
 export interface System2RuntimeSettings {
   profile?: 'local_first_hybrid' | 'local_offline' | 'cloud_api_edge' | 'remote_lan_vlm'
@@ -267,6 +326,10 @@ export interface System2RuntimeSettings {
   sentinel_hz?: number
   vlm_supervise_active_hz?: number
   vlm_supervise_watch_hz?: number
+  memory_mode?: MemoryMode
+  context_compact_soft_ratio?: number
+  context_compact_hard_ratio?: number
+  context_keep_recent_messages?: number
 }
 
 export interface AppRuntimeSettings {
@@ -313,6 +376,7 @@ export interface AppRuntimeSettings {
     vlm_model: string
     num_gpu: number | 'auto'
     num_ctx: number
+    auto_clamp_num_ctx?: boolean
     disable_thinking: boolean
     keep_alive: string | number
     temperature: number

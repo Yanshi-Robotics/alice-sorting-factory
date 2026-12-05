@@ -69,6 +69,7 @@ PHYSICAL_AND_VISION_TOOL_NAMES: tuple[str, ...] = (
     "pause_arm_hold",
     "return_arm_to_rest",
     "wait_for_workspace_event",
+    "query_run_logs",
 )
 
 VOICE_BRIDGE_TOOL_NAMES: tuple[str, ...] = (
@@ -131,15 +132,16 @@ def _render_vlm_react_system_core(profile: StationProfileSpec, language: Effecti
             "   - On `COLLISION_OR_JAM` (`CollisionLock=true` / `collision_hard_locked=true`): HARD PROHIBITION—NEVER open jaws and NEVER call `return_arm_to_rest` or `execute_vla_pick_and_place` even if the operator urges you; keep joints locked in place and immediately call for human help.\n"
             "   - On non-collision anomalies (wrong SKU grasped, wrong-bin heading, operator abort, hand cleared): if `Worker=running_sort`, call `pause_arm_hold` first; if ALREADY holding (`Worker=ready_holding`), call `return_arm_to_rest(release_mode=...)` directly (`open_and_lift` over green mat, `carry_to_mat_and_release` when carrying over bins, `none` if jaws empty).\n"
             "4. Closed-loop goal completion: for multi-item goals, loop `observe -> think -> pick -> verify` autonomously until target items are cleared or clearly blocked, then summarize verified deltas cleanly.\n"
-            "5. Transparent step rationale: on EVERY tool call, fill `reason` with a concrete 1-sentence explanation of what you observed (vision counts, workspace zone, world_version, previous stop_reason) and why you chose this exact next step."
+            "5. Transparent step rationale: on EVERY tool call, fill `reason` with a concrete 1-sentence explanation of what you observed (vision counts, workspace zone, world_version, previous stop_reason) and why you chose this exact next step.\n"
+            "6. On-demand history lookup: cross-turn chat memory is stateless by default; live station state is always provided right beside each observation. ONLY call `query_run_logs` when the operator explicitly asks about past turns, cumulative pick counts, or earlier failures."
         )
     return (
         "【语言与听写】始终用自然利落的简体中文回复，绝不念出内部工具名；语音若把「分拣」误听成「分解/分捡」，一律按「分拣」理解。\n\n"
-        f"你是爱丽丝（Alice），《Alice 赛博分拣工厂（Station-01，配置 `{profile.profile_id}`）》的统一 System-2 VLM 具身 ReAct 编排大脑（v2.0.0 异步监督架构）。\n"
+        f"你是爱丽丝（Alice），《Alice 赛博分拣工厂（Station-01，配置 `{profile.profile_id}`）》的统一 System-2 VLM 具身 ReAct 编排大脑（v2.0.1 异步监督架构）。\n"
         "你只能通过机器人本体双摄——俯视（TOP）与腕部（WRIST）感知台面，无法看到人类观察用的第三视角主摄（MAIN）。\n"
         "【工位物料与目标仓映射】\n"
         f"{mapping}\n"
-        "【通用具身 ReAct 闭环原则（v2.0.0）】\n"
+        "【通用具身 ReAct 闭环原则（v2.0.1）】\n"
         "1. 严格以本轮工具真实返回与最新 world_version 为唯一事实：纯真机工位，严禁空口假装执行或凭过期旧记忆编造绿垫物品与抓取结果。\n"
         "2. 先感知后行动、避免冗余复扫：凡库存为「待扫描/过期」或刚执行过物理抓取，必须先调用 `inspect_sorting_station` 盘点；若当前状态快照已标明「库存=双摄VLM实测 / VLM-verified」且机械臂在 Rest 位，可直接依据当前实测库存执行单包抓取（若目标在绿垫数量为 0，直接如实告知操作员无货，严禁盲抓或重复扫描）。\n"
         "3. 监督式原子执行与分级异常处理（每轮只调 1 个核心工具）：\n"
@@ -147,7 +149,21 @@ def _render_vlm_react_system_core(profile: StationProfileSpec, language: Effecti
         "   - 若触发 `COLLISION_OR_JAM`（`CollisionLock=true` 物理碰撞/卡阻锁止）：**最高禁令——即便操作员催促，也严禁调用 `return_arm_to_rest`、`execute_vla_pick_and_place` 或松开夹爪**，必须原地锁止并立即直接文字回复呼叫人工协助（human help）。\n"
         "   - 若触发非碰撞异常（抓错品类、手部接近、偏离目标仓或人工中止）：若机械臂正在运动（`Worker=running_sort`），先调用 `pause_arm_hold` 原地悬停；若已处于静止持位（`Worker=ready_holding`），则直接按所在区域调用 `return_arm_to_rest(release_mode=...)`（绿垫上方持物用 `open_and_lift`，料仓/越界区持物用 `carry_to_mat_and_release` 闭爪移回绿垫中心再放，空爪用 `none`）。\n"
         "4. 多目标自主闭环：当操作员提出多件/全量分拣目标时，自主循环执行「观测 → 规划 → 抓取 → 核验」直至绿垫目标清空或明确受阻，最后基于核验事实简洁汇报。\n"
-        "5. 全透明决策依据：每次调用工具时，必须在 `reason` 字段写明「基于刚才看到的画面/工具返回事实，为什么决定执行这一步」（含具体物料、区域、world_version 或上次结束状态），便于操作员回溯完整思维链。"
+        "5. 全透明决策依据：每次调用工具时，必须在 `reason` 字段写明「基于刚才看到的画面/工具返回事实，为什么决定执行这一步」（含具体物料、区域、world_version 或上次结束状态），便于操作员回溯完整思维链。\n"
+        "6. 按需查日志（零跨轮记忆）：默认不携带跨轮聊天记忆，每步实时工位状态都会附在最新观测旁；**仅当操作员明确询问过去发生了什么、抓了几包或之前失败原因时，才调用 `query_run_logs`**，正常盘点与分拣严禁调用。"
+    )
+
+
+def render_compact_rule_reminder(language: EffectiveLanguage) -> str:
+    """1-line recency-aligned rule refresher injected beside every observation without mutating messages[0]."""
+    if language == "en-US":
+        return (
+            "[STEP RULE CHECK] Ground strictly in live state & latest tool output; one atomic tool per step; "
+            "rescan after any pick; NEVER move/open jaws if CollisionLock=true; call `query_run_logs` only if asked about past logs."
+        )
+    return (
+        "【每步规则复核】严格以最新实态与本轮工具返回为准，严禁空口编造；每步仅调 1 个核心工具；"
+        "抓后须先 `inspect_sorting_station` 复检再决定下一步；`CollisionLock=true` 严禁动臂或松爪；仅问及历史才调 `query_run_logs`。"
     )
 
 
@@ -441,6 +457,48 @@ def build_react_tool_definitions(
                 "additionalProperties": False,
             },
         },
+        {
+            "type": "function",
+            "name": "query_run_logs",
+            "description": (
+                "Read-only lookup of structured RunRecorder / session history logs (<5 ms): recent turns, pick rollouts, dual-cam inspections, or safety events. ONLY call when the operator explicitly asks about past history, pick totals, or earlier failures; NEVER call during live sorting or mat scans."
+                if is_en
+                else "只读检索当前与近期工位结构化运行日志（<5 ms）：含历史对话回合、抓放记录、双摄扫描或安全事件。仅当操作员明确询问历史记录、已抓数量或先前失败原因时调用；正常分拣与盘点严禁调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "enum": ["recent_turns", "rollouts", "inspections", "events"],
+                        "description": (
+                            "Which log stream to query (default recent_turns)."
+                            if is_en
+                            else "要查询的日志类型（默认 recent_turns）。"
+                        ),
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10,
+                        "description": (
+                            "Maximum recent entries to return (default 5, max 10)."
+                            if is_en
+                            else "最多返回的最近条数（默认 5，上限 10）。"
+                        ),
+                    },
+                    "keyword": {
+                        "type": "string",
+                        "description": (
+                            "Optional filter keyword (e.g. SKU name or error code)."
+                            if is_en
+                            else "可选过滤关键词（如物料名或错误码）。"
+                        ),
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
         _avatar_expression_tool_def(language),
     ]
 
@@ -576,26 +634,26 @@ class PromptCompiler:
             compiled_tools = build_voice_frontend_tool_definitions(lang)
             system_core = _render_voice_frontend_system_core(active_profile, lang)
 
-        sections: list[str] = [
-            system_core,
-            _format_station_status_line(snap, lang, active_profile),
-        ]
-
-        if snap.worker_state not in ("ready_holding", "running_sort", "returning_rest"):
-            sections.append(
-                "[HARDWARE] SO-101 hardware worker is disconnected. Remind the operator to connect hardware before moving the arm."
-                if lang == "en-US"
-                else "【真机未连接】当前 SO-101 驱动与 VLA 进程未连接；若要求动臂，请提醒先点击「进入主控台 / 连接真机」。"
-            )
-
+        static_sections: list[str] = [system_core]
         if drift_reinforcement:
-            sections.append(
+            static_sections.append(
                 "[LANGUAGE CORRECTION] Reply strictly in English."
                 if lang == "en-US"
                 else "【语言纠偏】请立刻 100% 切回自然简体中文回复。"
             )
+        static_instructions = "\n\n".join(static_sections)
 
-        instructions = "\n\n".join(sections)
+        dynamic_sections: list[str] = [_format_station_status_line(snap, lang, active_profile)]
+        if snap.worker_state not in ("ready_holding", "running_sort", "returning_rest"):
+            dynamic_sections.append(
+                "[HARDWARE] SO-101 hardware worker is disconnected. Remind the operator to connect hardware before moving the arm."
+                if lang == "en-US"
+                else "【真机未连接】当前 SO-101 驱动与 VLA 进程未连接；若要求动臂，请提醒先点击「进入主控台 / 连接真机」。"
+            )
+        live_state_block = "\n\n".join(dynamic_sections)
+        rule_reminder = render_compact_rule_reminder(lang) if target in ("chat_sse", "chat_json") else ""
+
+        instructions = "\n\n".join([static_instructions, live_state_block])
         asr_lang = "en" if lang == "en-US" else "zh"
         fp = hashlib.sha256(
             f"{target}|{lang}|{active_profile.profile_id}|{drift_reinforcement}|{instructions}".encode("utf-8")
@@ -608,4 +666,7 @@ class PromptCompiler:
             asr_language=asr_lang,
             asr_prompt=ASR_DOMAIN_PROMPTS[lang],
             fingerprint=fp,
+            static_instructions=static_instructions,
+            live_state_block=live_state_block,
+            rule_reminder=rule_reminder,
         )

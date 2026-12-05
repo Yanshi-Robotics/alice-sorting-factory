@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import type { LipSyncEngine } from '../../core/audio/LipSyncEngine'
 import type {
   ActiveVoiceTransport,
@@ -21,6 +21,7 @@ export interface FactorySubtitleBarProps {
   voiceNotice?: string | null
   chatInput: string
   lipSyncEngine: LipSyncEngine
+  contextSlot?: ReactNode
   onChatInputChange: (val: string) => void
   onSubmitChat: () => void
   onCancelChat?: () => void
@@ -45,6 +46,7 @@ export function FactorySubtitleBar({
   voiceNotice,
   chatInput,
   lipSyncEngine,
+  contextSlot,
   onChatInputChange,
   onSubmitChat,
   onCancelChat,
@@ -137,13 +139,16 @@ export function FactorySubtitleBar({
           {activeToolLabel && <span className="alice-tool-chip">{activeToolLabel}</span>}
         </div>
 
-        <canvas
-          ref={waveCanvasRef}
-          className="alice-waveform-canvas"
-          width={92}
-          height={20}
-          aria-hidden="true"
-        />
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          {contextSlot}
+          <canvas
+            ref={waveCanvasRef}
+            className="alice-waveform-canvas"
+            width={92}
+            height={20}
+            aria-hidden="true"
+          />
+        </div>
       </div>
 
       <div className="alice-caption-body">

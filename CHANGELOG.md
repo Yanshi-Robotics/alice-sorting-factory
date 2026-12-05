@@ -7,6 +7,38 @@ For known non-blocking issues tracked for upcoming patch releases, see [`KNOWN_I
 
 ---
 
+## [2.0.1] - 2026-12-05
+
+### Added
+
+- **Stateless-Log Markovian Memory Architecture (`system2.memory_mode = "stateless_logs"`) & `query_run_logs` Tool**
+  - Made zero cross-turn LLM history (`stateless_logs`) the default memory policy: live ground truth comes directly from `WorldStateEngine` while historical events remain archived in `RunRecorder`, cutting cross-turn history tokens to `0` and permanently eliminating tool-stripped echo loops (`KI-20261205-01`).
+  - Added read-only `<5 ms` ReAct tool **`query_run_logs`** (`recent_turns` / `rollouts` / `inspections` / `events` scopes with keyword filter and strict output size cap) strictly isolated to `allowed_scope="react"` (never exposed to `openai_realtime` / `gemini_live` voice front-ends, preserving `INC-1130`).
+  - Added optional stateful modes (`rolling_compact`, `full_with_auto_compact`), deterministic poison-filtered compaction (`POST /api/conversation/{session_id}/compact`), and `GET /api/conversation/{session_id}/context` telemetry.
+- **Static Prefix / Tail-State Prompt Split & 75% In-Turn Tool Pruning (`core-harness/factory_harness/context_manager.py`)**
+  - Separated immutable `static_instructions` (`messages[0]`, maximizing Ollama/cloud KV prefix cache hit rate) from dynamic `live_state_block` and a compact 1-line `rule_reminder` injected at the tail of Round 1 and inside every compacted `role="tool"` observation.
+  - Pruned UI/telemetry-only fields (`meta`, `supervision_ticks[]`, `frame_urls`, `saved_frames`, `raw_response_text`) from `role="tool"` JSON sent to the LLM (`>= 75%` reduction on 11-tick picks while preserving 100% full fidelity in `RunRecorder` and UI traces), plus automatic 75% soft-threshold folding of older tool rounds inside long multi-step turns.
+- **256K Context Ceiling & Policy-Aware VRAM Guard (`effective_ollama_num_ctx`)**
+  - Lifted `ollama.num_ctx` schema ceiling from `32,768` to **`262,144` (256K)** while raising local default to **`8,192`** with `auto_clamp_num_ctx: true` (`effective_ollama_num_ctx()` calculates FP16 KV cache budgets across `SmolVLA`, `π₀.₅`, and `GR00T N1.7` on `16 GB` GPUs while leaving LAN / large-VRAM servers unclamped).
+  - Shared `effective_ollama_num_ctx()` between ReAct planning (`openai_compat.py`) and dual-camera vision (`vlm_inspector.py`) so Ollama never reallocates/reloads KV cache between steps.
+- **Chat Context & Memory Inspector Panel (`ContextMemoryPanel`)**
+  - Added a compact SVG ring occupancy trigger (`14×14px` + percentage + mode chip) and floating inspector popover inside both Naive Mode (`EngineeringConsole` chat header) and 3D Factory Mode (`FactorySubtitleBar`), showing 4-segment token composition (`System Prompt` / `Tool Schemas` / `Current Turn & Obs` / `Memory`), live VRAM guard status, memory mode switcher, archived log counts, tail-injected WorldState preview, and one-click `Compact` / `Refresh`.
+
+### Fixed
+
+- **`KI-20261205-01`**: Eliminated multi-turn local 4B Auto-Sort echo collapse via `stateless_logs` default, `stateless_history=True` on Auto-Sort patrols, `-80%` tool-JSON pruning, and poison-filtered deterministic compaction.
+- **`KI-20261205-03`**: Added 2-frame consecutive confirmation for `WRONG_SKU_GRASPED` in `SkillSupervisor` under `balanced` / `relaxed` presets (`wrong_sku_confirm_frames: 2`), preventing single-frame warm-light glare aborts while preserving immediate 1-frame preemption for `HAND_INTRUSION` and `COLLISION_OR_JAM` (and 1-frame `WRONG_SKU_GRASPED` under `strict` / `paranoid`).
+- **Ollama Streaming Token Accounting**: Extracted `prompt_eval_count` and `eval_count` from Ollama native `done: true` streaming chunks so the Context Inspector displays exact provider token counts when available.
+- **Silent-Tool-Only ReAct Continuation**: Fixed `UnifiedConversationHub` terminating early with a generic fallback reply when a round emits only silent `set_avatar_expression` without text (`parallel_tool_calls=False`); now writes back the tool result and continues cleanly (bounded to 2 consecutive silent rounds).
+- **OpenAI Responses API Stream Hardening**: Handled `response.function_call_arguments.done` (`item_id` or `call_id`) and `response.completed.response.output` fallback so tool calls and final text are never dropped when intermediate deltas are omitted.
+- **Unknown-Tool Self-Correction**: `ToolExecutor` now returns active-scope `valid_tools` and records `guard/unknown_tool` events in `RunRecorder` whenever a model hallucinates an unregistered tool name.
+
+### Verification
+
+- **Automated offline suite**: `140/140` passing CPU tests (`core-harness` 13, `backend` 86 + 1 hardware skip, `vla-runtime` 13, `frontend` Vitest 28), strict `tsc --noEmit` + Vite production build (`2.43 s`), and `make audit-oss` (`261` tracked files, `0` violations).
+
+---
+
 ## [2.0.0] - 2026-12-05
 
 ### Added

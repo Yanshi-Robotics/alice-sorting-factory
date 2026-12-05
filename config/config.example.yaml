@@ -36,17 +36,18 @@ ai:
   ollama_base_url: "http://127.0.0.1:11434"
 
 ollama:
-  # 本地 Ollama 原生多模态 VLM 运行参数（v2.0.0：推荐 -instruct 非思考标签以避免 <think> 吞字）
+  # 本地 Ollama 原生多模态 VLM 运行参数（v2.0.1：推荐 -instruct 非思考标签 + 策略感知显存护栏）
   base_url: "http://127.0.0.1:11434"
   chat_model: "qwen3-vl:4b-instruct"
   vlm_model: "qwen3-vl:4b-instruct"
   num_gpu: "auto"                   # "auto" (SmolVLA 同卡安全；π₀.₅/GR00T 自动钳位 CPU) | 0 | 99
-  num_ctx: 4096
+  num_ctx: 8192                     # 合法范围 2048..262144 (256K)；本机 16 GB 同卡默认 8192，大显存/局域网可设 32768–262144
+  auto_clamp_num_ctx: true          # 同卡显存护栏：本机 16 GB 跑 π₀.₅/GR00T 时自动封顶 8192 防止 OOM（局域网/大显存不钳位）
   disable_thinking: true
   keep_alive: "30m"
 
 system2:
-  # v2.0.0 工业级 System-2 路由与异步监督配置（四档部署画像）
+  # v2.0.1 工业级 System-2 路由、上下文记忆与异步监督配置（四档部署画像）
   #   - local_first_hybrid : 本机 Ollama 小 VLM 主跑 0.5–1.0 Hz，复杂/显存不足自动降级云端 Fast API
   #   - local_offline      : 100% 离网本机 Ollama + 5 Hz CPU 哨兵
   #   - cloud_api_edge     : 0 GB 本地 System-2 显存（边缘/弱显卡），5 Hz CPU 哨兵 + 云端 Fast API
@@ -69,6 +70,10 @@ system2:
   vlm_supervise_watch_hz: 0.5       # 2B 绿垫待机监听频率（静止时自适应降频至 0 Hz）
   safety_level: "balanced"          # relaxed(宽松演示) | balanced(平衡推荐) | strict(严格护栏) | paranoid(急停级)
   human_intrusion_action: "pause_hold" # pause_hold | estop | warn_only
+  memory_mode: "stateless_logs"     # stateless_logs(默认: 0 跨轮记忆 + 按需查 RunRecorder 日志) | rolling_compact | full_with_auto_compact
+  context_compact_soft_ratio: 0.75  # 达 75% 触发轮内工具折叠 / 有记忆模式摘要压缩
+  context_compact_hard_ratio: 0.88  # 达 88% 触发强压缩护栏
+  context_keep_recent_messages: 4   # 有记忆模式下压缩后保留的最近对话条数
 
 vlm:
   # TOP+WRIST 双摄视觉理解模型（完全独立于语音/对话模型，可自由混搭）

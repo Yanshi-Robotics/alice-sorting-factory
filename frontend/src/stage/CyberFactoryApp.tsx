@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiKeyManagerModal } from '../components/ApiKeyManagerModal'
+import { ContextMemoryPanel } from '../components/ContextMemoryPanel'
 import {
   SystemLoopMiniHud,
   type ReactLoopHudState,
@@ -47,6 +48,8 @@ import {
   type CompanionGesture,
   type CompanionSpeechState,
   type ConfigCheckResponse,
+  type ContextBudgetSnapshot,
+  type ConversationContextState,
   type FactoryCameraMode,
   type FactoryDebugMode,
   type FactorySeatState,
@@ -54,6 +57,7 @@ import {
   type HealthStatus,
   type InteractionMode,
   type ManifestPolicyInfo,
+  type MemoryMode,
   type MicroLifeCue,
   type RealtimeBillingSummary,
   type SkuSlotId,
@@ -160,7 +164,8 @@ const DEFAULT_SETTINGS: AppRuntimeSettings = {
     chat_model: 'qwen3:4b',
     vlm_model: 'qwen3-vl:8b',
     num_gpu: 0,
-    num_ctx: 4096,
+    num_ctx: 8192,
+    auto_clamp_num_ctx: true,
     disable_thinking: true,
     keep_alive: '5m',
     temperature: 0.65,
@@ -249,6 +254,7 @@ function formatToolActivityChip(name: string, status: 'running' | 'done' | 'erro
   if (name === 'pause_arm_hold') return '⏸ 暂停持位检查…'
   if (name === 'wait_for_workspace_event') return '⏳ 等待工作区事件…'
   if (name === 'get_arm_pose_status') return '📐 读取关节姿态…'
+  if (name === 'query_run_logs') return '📜 检索历史运行日志…'
   return `⚙ ${name}…`
 }
 
@@ -437,6 +443,7 @@ export default function CyberFactoryApp({
 
   // Chat & subtitles
   const [chatInput, setChatInput] = useState<string>('')
+  const [contextState, setContextState] = useState<ConversationContextState | null>(null)
   const [subtitleText, setSubtitleText] = useState<string>(
     boot.qaSubtitle ?? (boot.qaPreviewWorkshop ? FACTORY_GREETING_ZH : ''),
   )
@@ -1660,6 +1667,61 @@ export default function CyberFactoryApp({
     }).catch(() => {})
   }, [])
 
+  const refreshContextState = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/conversation/${encodeURIComponent(SESSION_ID)}/context`)
+      if (!r.ok) return
+      const data = (await r.json()) as ConversationContextState
+      if (data && data.ok) setContextState(data)
+    } catch {
+      /* ignore transient fetch error */
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshContextState()
+  }, [refreshContextState])
+
+  const handleCompactContext = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/conversation/${encodeURIComponent(SESSION_ID)}/compact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keep_recent_messages: 2, reason: 'manual_3d_panel' }),
+      })
+      if (!r.ok) return
+      const data = await r.json()
+      if (data?.context_state) {
+        setContextState(data.context_state as ConversationContextState)
+      } else {
+        await refreshContextState()
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [refreshContextState])
+
+  const handleChangeMemoryMode = useCallback(
+    async (nextMode: MemoryMode) => {
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ system2: { memory_mode: nextMode } }),
+        })
+        if (!r.ok) return
+        setSettings((prev) => ({
+          ...prev,
+          system2: { ...(prev.system2 ?? {}), memory_mode: nextMode },
+        }))
+        await refreshContextState()
+      } catch {
+        /* ignore */
+      }
+    },
+    [refreshContextState],
+  )
+
   const handleSubmitChat = useCallback(async () => {
     const text = chatInput.trim()
     if (!text || snapshot.estop_latched || sendingChat) return
@@ -1720,7 +1782,12 @@ export default function CyberFactoryApp({
             continue
           }
           const evType = String(ev.type ?? '')
-          if (evType === 'text_delta' && typeof ev.delta === 'string') {
+          if (evType === 'meta' && ev.context_budget && typeof ev.context_budget === 'object') {
+            const liveBudget = ev.context_budget as ContextBudgetSnapshot
+            setContextState((prev) =>
+              prev ? { ...prev, memory_mode: liveBudget.memory_mode, context_budget: liveBudget } : prev,
+            )
+          } else if (evType === 'text_delta' && typeof ev.delta === 'string') {
             streamedReply += ev.delta
             setSubtitleText(streamedReply)
           } else if (evType === 'tool_call') {
@@ -1737,6 +1804,14 @@ export default function CyberFactoryApp({
           } else if (evType === 'harness_step' && ev.step && typeof ev.step === 'object') {
             collectedSteps.push(ev.step as NonNullable<ChatBubble['harnessSteps']>[number])
           } else if (evType === 'done') {
+            const llmMeta =
+              ev.llm_meta && typeof ev.llm_meta === 'object' ? (ev.llm_meta as Record<string, unknown>) : null
+            if (llmMeta?.context_budget && typeof llmMeta.context_budget === 'object') {
+              const finalBudget = llmMeta.context_budget as ContextBudgetSnapshot
+              setContextState((prev) =>
+                prev ? { ...prev, memory_mode: finalBudget.memory_mode, context_budget: finalBudget } : prev,
+              )
+            }
             const finalText = String(ev.reply ?? streamedReply).trim()
             const finalSteps = Array.isArray(ev.harness_steps)
               ? (ev.harness_steps as NonNullable<ChatBubble['harnessSteps']>)
@@ -1782,6 +1857,7 @@ export default function CyberFactoryApp({
       setSendingChat(false)
       setActiveToolLabel(null)
       setSpeechState('idle')
+      void refreshContextState()
     }
   }, [
     chatInput,
@@ -1794,6 +1870,7 @@ export default function CyberFactoryApp({
     settings.language,
     triggerAvatarCue,
     lipSyncEngine,
+    refreshContextState,
   ])
 
   const handleTestVoice = useCallback(
@@ -2375,6 +2452,19 @@ export default function CyberFactoryApp({
                 voiceNotice={voiceNotice}
                 chatInput={chatInput}
                 lipSyncEngine={lipSyncEngine}
+                contextSlot={
+                  <ContextMemoryPanel
+                    sessionId={SESSION_ID}
+                    contextState={contextState}
+                    isEn={settings.language === 'en-US'}
+                    theme="dark"
+                    placement="up"
+                    disabled={snapshot.estop_latched}
+                    onRefresh={refreshContextState}
+                    onCompact={handleCompactContext}
+                    onChangeMemoryMode={handleChangeMemoryMode}
+                  />
+                }
                 onChatInputChange={setChatInput}
                 onSubmitChat={() => void handleSubmitChat()}
                 onCancelChat={handleCancelChat}

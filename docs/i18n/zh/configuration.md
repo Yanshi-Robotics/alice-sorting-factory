@@ -1,8 +1,8 @@
-# 配置、硬件接入与操作指南（`v2.0.0`）
+# 配置、硬件接入与操作指南（`v2.0.1`）
 
 [English](../../configuration.md) · [简体中文](configuration.md) · [← 返回首页](README.md)
 
-本文档提供 `v2.0.0` 完整 `config/config.yaml` 配置参考、Linux 持久化硬件路径绑定、API 密钥隔离、**本地 Ollama / 云端 API 四档 System-2 部署画像**、微调本地小 VLM 导入与 `Alice-Sys2-Bench` 评测、三模型 VLA 权重管理，以及 **3D 工厂模式（`3d-factory`，默认）** 与 **朴素模式（`naive`）** 操作指南。
+本文档提供 `v2.0.1` 完整 `config/config.yaml` 配置参考、Linux 持久化硬件路径绑定、API 密钥隔离、**本地 Ollama / 云端 API 四档 System-2 部署画像、256K 上限与 16 GB 同卡显存精算、无记忆按需查日志模式**、微调本地小 VLM 导入与 `Alice-Sys2-Bench` 评测、三模型 VLA 权重管理，以及 **3D 工厂模式（`3d-factory`，默认）** 与 **朴素模式（`naive`）** 操作指南。
 
 ---
 
@@ -29,7 +29,7 @@ hardware/calibration/follower/so101-follower.json
 
 ---
 
-## 2. `config/config.yaml` 核心参数参考（`v2.0.0`）
+## 2. `config/config.yaml` 核心参数参考（`v2.0.1`）
 
 完整带注释模板见 [`config/config.example.yaml`](../../../config/config.example.yaml)，核心配置段如下：
 
@@ -47,7 +47,8 @@ ollama:
   chat_model: "qwen3-vl:4b-instruct" # 推荐 -instruct 非思考标签或微调版 alice-sys2-qwen3vl-4b-instruct:v1
   vlm_model: "qwen3-vl:4b-instruct"
   num_gpu: "auto"                   # "auto" (与 SmolVLA 同卡安全；π₀.₅/GR00T 自动钳位 CPU) | 0 | 99
-  num_ctx: 4096
+  num_ctx: 8192                     # 合法范围 2048..262144 (256K)；本机 16 GB 同卡默认 8192
+  auto_clamp_num_ctx: true          # 策略感知显存护栏（16 GB 同卡跑 π₀.₅/GR00T 自动封顶 8192，大显存/局域网不钳位）
   disable_thinking: true
   keep_alive: "30m"
 
@@ -69,6 +70,10 @@ system2:
   vlm_supervise_watch_hz: 0.5       # 绿垫待机监听频率（静止自动退避至 0 Hz）
   safety_level: "balanced"          # relaxed(宽松) | balanced(平衡推荐) | strict(严格) | paranoid(急停级)
   human_intrusion_action: "pause_hold" # pause_hold | estop | warn_only
+  memory_mode: "stateless_logs"     # stateless_logs(默认: 0 跨轮记忆 + 按需查日志) | rolling_compact | full_with_auto_compact
+  context_compact_soft_ratio: 0.75  # 75% 触发轮内工具折叠 / 有记忆模式自动摘要压缩
+  context_compact_hard_ratio: 0.88  # 88% 强压缩护栏
+  context_keep_recent_messages: 4   # 有记忆模式压缩后保留的最近消息数
 
 vlm:
   provider: "openai"                # 独立 TOP+WRIST 视觉理解模型（openai | gemini | deepseek | ollama）
@@ -165,9 +170,26 @@ python3 scripts/pull_policy.py --policy-id groot-sort-en3-96ep-v2  # GR00T N1.7 
 - **默认启动（`3d-factory`）**：`make start` / `make run` / `python3 scripts/launch.py`（`http://127.0.0.1:8178`）。
 - **朴素模式（`naive`）**：`make run-naive` / `python3 scripts/launch.py naive`（通过 `React.lazy` 严格零加载 Three.js / WebGL）。
 
-### `v2.0.0` 新增可观测、安全档位与断连保护
-- **4 档实时安全监督（`system2.safety_level`）**：可在顶栏即时切换 `relaxed`（宽松演示）、`balanced`（平衡推荐：Rest 待机人工摆料提示 `🖐 放料中` 不假死，运动中遇人手立刻 `pause_hold`）、`strict`（严格护栏）与 `paranoid`（急停级：遇闯入直接触发 E-Stop）。
-- **连续自动分拣模式与值守巡检日志卡**：在聊天底部开启无人值守自动分拣后，对话区自动展开值守巡检日志卡，HUD 边框亮起顺时针旋转光束提示持续巡检（本地 4B 多轮自动分拣规避方法见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) `KI-20261205-01`）。
+### 上下文窗口、16 GB 同卡显存精算与记忆模式（`v2.0.1`）
+
+以 `Qwen3-VL-4B`（36 层 × 8 KV 头 × 128 维 × FP16 = `144 KiB/token`）实算：
+
+| `ollama.num_ctx` | FP16 KV Cache | 4B 合计显存（`Q4_K_M` + 视觉投影） | `16 GB` 单卡共存余量（`SmolVLA` `2.5 GB` / `π₀.₅` `8.0 GB` / `GR00T` `8.5 GB`） |
+|---|---|---|---|
+| `8,192`（默认） | `1.13 GiB` | `~4.2 GiB` | 搭配 `SmolVLA`（`~6.7 GiB`）、`π₀.₅`（`~12.2 GiB`）与 `GR00T`（`~12.7 GiB`）均安全 |
+| `16,384` | `2.25 GiB` | `~5.4 GiB` | 搭配 `SmolVLA` 安全（`~7.9 GiB`）；同卡跑 `π₀.₅`/`GR00T` 时护栏自动封顶 `8,192` |
+| `32,768` | `4.50 GiB` | `~7.6 GiB` | 搭配 `SmolVLA` 安全（`~10.1 GiB`）；重策略自动受显存护栏保护 |
+| `131,072` – `262,144` | `18.0 – 36.0 GiB` | `~21 – 39 GiB` | 面向 `48 GB+` 服务器、局域网 Ollama（`remote_lan_vlm`）或云端 API（`128K–1M`） |
+
+- **`system2.memory_mode`**：
+  - `stateless_logs`（默认）：跨轮记忆 `0 tokens`，每步末尾贴身注入实时 `WorldState` 与 1 句规则复核，历史统一留档在 `RunRecorder`，问及过去时按需调用 `query_run_logs` 检索；
+  - `rolling_compact`：每轮结束后自动把本轮折叠进防毒化摘要；
+  - `full_with_auto_compact`：保留多轮上下文，达 `75%` / `88%` 自动摘要压缩，并支持面板一键手动 `Compact`。
+
+### `v2.0.1` 新增 Context & Memory 观测面板与安全增强
+- **对话框 Context & Memory 观测面板（`ContextMemoryPanel`）**：点击朴素模式聊天顶栏或 3D 车间字幕栏中的环形进度徽标，即可查看四色分段占用（系统提示词 / 工具定义 / 本轮观测 / 跨轮记忆）、显存同卡护栏状态、归档日志条数、每步末尾实时工位状态，并支持实时切换记忆模式与手动触发 `立即压缩`。
+- **4 档实时安全监督（`system2.safety_level`）**：可在顶栏即时切换 `relaxed`、`balanced`（平衡推荐：Rest 待机放料提示 `🖐 放料中` 不假死，运动中遇人手立刻 `pause_hold`，`WRONG_SKU_GRASPED` 启用连续 2 帧防抖）、`strict` 与 `paranoid`。
+- **连续自动分拣模式与值守巡检日志卡**：无人值守巡检自动走无跨轮记忆模式（`stateless_logs` + `stateless_history=True`），彻底消除本地 4B 多轮自动分拣复读死锁（`KI-20261205-01`）。
 - **4 行极简毛玻璃 HUD（`SystemLoopMiniHud`）**：固定于朴素模式 `MAIN` 左上角与 3D 车间左下角，每行一个清晰指标（`S2 大脑` / `S2 哨兵` / `S1 动作` / `S0 护栏`），搭配单行视觉分析子框与斜体半透明引导提示词。
 - **主动/被动断连守卫**：双模式顶栏均提供 **`⏏ 断开`** 主动安全断连；若后端或 WebSocket 意外失联超过 `2.2 s`，顶栏切红、相机叠离线遮罩并弹出可访问断连提示框（支持一键重连并在链路恢复后自动消隐）。
 - **原地双向切换（`🧰 朴素模式` ↔ `🏭 3D 工厂模式`）**：共享同一 `station-01` 会话、`WorldStateEngine` 与硬件句柄，全程不断连、不掉力矩。

@@ -40,7 +40,7 @@ from app.providers.vision.visual_sentinel import VisualAndKinematicSentinel
 from app.providers.vision.vlm_inspector import VlmInventoryService
 from app.robotics.supervisor import VlaSupervisorManager
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 DEFAULT_FRONTEND_DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 mimetypes.add_type("model/gltf-binary", ".vrm")
@@ -267,6 +267,7 @@ def create_app(
             "adaptive_supervisor": adaptive_supervisor,
             "system2_router": system2_router,
             "conversation_hub": conversation_hub,
+            "run_recorder": run_recorder,
         },
     )
     robot_worker.set_conversation_hub(conversation_hub)

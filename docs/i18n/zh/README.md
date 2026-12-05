@@ -1,6 +1,6 @@
 # Alice Sorting Factory
 
-[![Release](https://img.shields.io/badge/Release-v2.0.0-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v2.0.0) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](../../../LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](architecture.md) [![UI](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-3D%20Factory%20%2B%20Naive%20Mode-7c3aed?style=flat-square)](configuration.md)
+[![Release](https://img.shields.io/badge/Release-v2.0.1-2563eb?style=flat-square)](https://github.com/Yanshi-Robotics/alice-sorting-factory/releases/tag/v2.0.1) [![License](https://img.shields.io/badge/License-Apache--2.0-16a34a?style=flat-square)](../../../LICENSE) [![LeRobot](https://img.shields.io/badge/LeRobot-0.6.1-059669?style=flat-square)](architecture.md) [![UI](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-3D%20Factory%20%2B%20Naive%20Mode-7c3aed?style=flat-square)](configuration.md)
 
 [English](../../../README.md) · 简体中文
 

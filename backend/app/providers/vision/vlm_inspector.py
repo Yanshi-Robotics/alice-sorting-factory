@@ -34,7 +34,13 @@ from factory_harness import (
 )
 
 from app.infra.secrets import load_key_in_memory, record_working_proxy, resolve_proxy_candidates
-from app.infra.settings import AppRuntimeSettings, SettingsStore, VlmBackendKind, effective_ollama_num_gpu
+from app.infra.settings import (
+    AppRuntimeSettings,
+    SettingsStore,
+    VlmBackendKind,
+    effective_ollama_num_ctx,
+    effective_ollama_num_gpu,
+)
 from app.providers.llm.openai_compat import normalize_openai_reasoning_effort
 from .camera_hub import CameraHub
 
@@ -726,8 +732,9 @@ class VlmInventoryService:
         json_schema: dict[str, Any],
     ) -> tuple[VlmStationRawOutput, dict[str, Any]]:
         eff_num_gpu, clamped = effective_ollama_num_gpu(settings)
+        eff_num_ctx, _, _ = effective_ollama_num_ctx(settings, model=settings.ollama.vlm_model)
         ol_options: dict[str, Any] = {
-            "num_ctx": settings.ollama.num_ctx,
+            "num_ctx": eff_num_ctx,
             "num_predict": 384,
             "repeat_penalty": 1.05,
             "temperature": 0.0,
@@ -825,8 +832,13 @@ class VlmInventoryService:
         try:
             if backend == "ollama":
                 eff_num_gpu, _ = effective_ollama_num_gpu(settings)
+                eff_num_ctx, _, _ = effective_ollama_num_ctx(
+                    settings,
+                    model=model,
+                    is_remote_lan=bool(routed_base_url and routed_base_url != settings.ollama.base_url),
+                )
                 ol_opts: dict[str, Any] = {
-                    "num_ctx": settings.ollama.num_ctx,
+                    "num_ctx": eff_num_ctx,
                     "num_predict": 160,
                     "repeat_penalty": 1.05,
                     "temperature": 0.0,
