@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiKeyManagerModal } from '../components/ApiKeyManagerModal'
 import {
+  SystemLoopMiniHud,
+  type ReactLoopHudState,
+  type ReactLoopStage,
+} from '../components/SystemLoopMiniHud'
+import {
   SKU_META,
   type ArmPoseState,
   type CamerasListResponse,
@@ -229,8 +234,21 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     },
   },
   {
+    id: 'openai:gpt-5.4-mini',
+    label: 'OpenAI · gpt-5.4-mini (快思考推荐)',
+    provider: 'openai',
+    model: 'gpt-5.4-mini',
+    defaultEffort: 'none',
+    patch: {
+      voice_tier: 'cloud_realtime',
+      openai_chat_model: 'gpt-5.4-mini',
+      openai_reasoning_effort: 'none',
+      vlm: { backend: 'openai', openai_model: 'gpt-5.4-mini' },
+    },
+  },
+  {
     id: 'openai:gpt-5.4',
-    label: 'OpenAI · gpt-5.4 (极速)',
+    label: 'OpenAI · gpt-5.4 (高精度)',
     provider: 'openai',
     model: 'gpt-5.4',
     defaultEffort: 'none',
@@ -242,20 +260,8 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     },
   },
   {
-    id: 'deepseek:deepseek-v4-pro',
-    label: 'DeepSeek · deepseek-v4-pro',
-    provider: 'deepseek',
-    model: 'deepseek-v4-pro',
-    patch: {
-      voice_tier: 'hybrid_balanced',
-      hybrid_llm_provider: 'deepseek',
-      hybrid_llm_model: 'deepseek-v4-pro',
-      vlm: { backend: 'deepseek', deepseek_model: 'deepseek-v4-pro' },
-    },
-  },
-  {
     id: 'deepseek:deepseek-flash',
-    label: 'DeepSeek · deepseek-flash',
+    label: 'DeepSeek · deepseek-flash (国内多模态)',
     provider: 'deepseek',
     model: 'deepseek-flash',
     patch: {
@@ -277,13 +283,46 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     },
   },
   {
-    id: 'ollama:qwen3-vl:8b',
-    label: 'Ollama · qwen3-vl:8b (本机)',
+    id: 'ollama:alice-sys2-qwen3vl-4b-instruct:v1',
+    label: 'Ollama · alice-sys2-qwen3vl-4b-instruct:v1 (微调专用推荐)',
     provider: 'ollama',
-    model: 'qwen3-vl:8b',
+    model: 'alice-sys2-qwen3vl-4b-instruct:v1',
     patch: {
       voice_tier: 'local_offline',
-      ollama: { chat_model: 'qwen3-vl:8b', vlm_model: 'qwen3-vl:8b' },
+      ollama: { chat_model: 'alice-sys2-qwen3vl-4b-instruct:v1', vlm_model: 'alice-sys2-qwen3vl-4b-instruct:v1' },
+      vlm: { backend: 'ollama' },
+    },
+  },
+  {
+    id: 'ollama:qwen3-vl:4b-instruct',
+    label: 'Ollama · qwen3-vl:4b-instruct (本机原版基座)',
+    provider: 'ollama',
+    model: 'qwen3-vl:4b-instruct',
+    patch: {
+      voice_tier: 'local_offline',
+      ollama: { chat_model: 'qwen3-vl:4b-instruct', vlm_model: 'qwen3-vl:4b-instruct' },
+      vlm: { backend: 'ollama' },
+    },
+  },
+  {
+    id: 'ollama:qwen3-vl:2b-instruct',
+    label: 'Ollama · qwen3-vl:2b-instruct (本机轻量)',
+    provider: 'ollama',
+    model: 'qwen3-vl:2b-instruct',
+    patch: {
+      voice_tier: 'local_offline',
+      ollama: { chat_model: 'qwen3-vl:2b-instruct', vlm_model: 'qwen3-vl:2b-instruct' },
+      vlm: { backend: 'ollama' },
+    },
+  },
+  {
+    id: 'ollama:qwen3-vl:8b-instruct',
+    label: 'Ollama · qwen3-vl:8b-instruct (本机大参数)',
+    provider: 'ollama',
+    model: 'qwen3-vl:8b-instruct',
+    patch: {
+      voice_tier: 'local_offline',
+      ollama: { chat_model: 'qwen3-vl:8b-instruct', vlm_model: 'qwen3-vl:8b-instruct' },
       vlm: { backend: 'ollama' },
     },
   },
@@ -512,6 +551,18 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const [preflightOpen, setPreflightOpen] = useState<boolean>(false)
   const [logsOpen, setLogsOpen] = useState<boolean>(false)
   const [logs, setLogs] = useState<EventLogEntry[]>([])
+  const [reactLoopHud, setReactLoopHud] = useState<ReactLoopHudState>({
+    active: false,
+    stage: 'idle',
+    roundIdx: 0,
+    worldVersion: 0,
+    workspaceZone: 'ZONE_REST',
+    handPresent: false,
+    collisionHardLocked: false,
+    estopLatched: false,
+    workerState: 'disconnected',
+    rates: { s2VlmHz: 0, s2SentinelHz: 5.0, s1VlaHz: 0, s0EstopMs: 1.0 },
+  })
 
   // Right-side Chatbot -> Harness -> ReAct state (per-session ID shared with 3D GUI via sessionStorage!)
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateActiveSessionId())
@@ -742,6 +793,41 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data)
+          if (msg.type === 'react_loop_state') {
+            const st = String(msg.stage ?? 'idle')
+            const validStage: ReactLoopStage =
+              st === 'observe' || st === 'think' || st === 'act' || st === 'supervise' ? st : 'idle'
+            const rObj = (msg.rates && typeof msg.rates === 'object' ? msg.rates : {}) as Record<string, unknown>
+            setReactLoopHud((prev) => ({
+              ...prev,
+              active: Boolean(msg.active),
+              stage: validStage,
+              roundIdx: typeof msg.round_idx === 'number' ? msg.round_idx : prev.roundIdx,
+              provider: typeof msg.provider === 'string' && msg.provider ? msg.provider : prev.provider,
+              model: typeof msg.model === 'string' && msg.model ? msg.model : prev.model,
+              note: typeof msg.note === 'string' ? msg.note : prev.note,
+              worldVersion: typeof msg.world_version === 'number' ? msg.world_version : prev.worldVersion,
+              workspaceZone: typeof msg.workspace_zone === 'string' ? msg.workspace_zone : prev.workspaceZone,
+              handPresent: Boolean(msg.hand_present),
+              collisionHardLocked: Boolean(msg.collision_hard_locked),
+              estopLatched: Boolean(msg.estop_latched),
+              workerState: typeof msg.worker_state === 'string' ? msg.worker_state : prev.workerState,
+              rates: {
+                s2VlmHz: typeof rObj.s2_vlm_hz === 'number' ? rObj.s2_vlm_hz : prev.rates.s2VlmHz,
+                s2SentinelHz: typeof rObj.s2_sentinel_hz === 'number' ? rObj.s2_sentinel_hz : prev.rates.s2SentinelHz,
+                s1VlaHz: typeof rObj.s1_vla_hz === 'number' ? rObj.s1_vla_hz : prev.rates.s1VlaHz,
+                s0EstopMs: typeof rObj.s0_estop_ms === 'number' ? rObj.s0_estop_ms : prev.rates.s0EstopMs,
+              },
+            }))
+            return
+          }
+          if (msg.type === 'human_help_required') {
+            setReactLoopHud((prev) => ({ ...prev, collisionHardLocked: true }))
+            const line = `🛑 物理碰撞/卡阻原地锁止（${msg.anomaly_class ?? 'COLLISION_OR_JAM'}）：绝不自动松爪，请人工介入协助！`
+            pushLog('err', `[SAFETY] ${line}`)
+            pushChatEvent('err', line)
+            return
+          }
           if (msg.type === 'trace_recorded' && msg.entry) {
             setTraces((prev) => {
               const next = [msg.entry as DebugTraceEntry, ...prev.filter((t) => t.id !== msg.entry.id)]
@@ -2279,6 +2365,30 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               })}
             </div>
           </div>
+
+          {/* Left-column bottom-right simplified System 2 / 1 / 0 ReAct cycle & real-time Hz HUD */}
+          <SystemLoopMiniHud
+            loopState={{
+              ...reactLoopHud,
+              active: reactLoopHud.active || isStreaming,
+              estopLatched: snapshot.estop_latched || reactLoopHud.estopLatched,
+              workerState: snapshot.worker_state,
+              rates: {
+                ...reactLoopHud.rates,
+                s1VlaHz:
+                  snapshot.arm_pose.control_hz > 0
+                    ? snapshot.arm_pose.control_hz
+                    : reactLoopHud.rates.s1VlaHz,
+              },
+            }}
+            activePolicyLabel={getPolicyShortName({
+              id: activePolicyId,
+              family: snapshot.policy_family || 'smolvla',
+            })}
+            activeVlmLabel={health?.active_pipeline?.vision_vlm?.model || 'qwen3-vl:4b-instruct'}
+            variant="naive-left-br"
+            isEn={isEn}
+          />
         </section>
 
         {/* Right Column: Chatbot Shell -> Harness Exoskeleton -> Multi-Round ReAct Loop */}

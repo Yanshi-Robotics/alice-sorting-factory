@@ -1,8 +1,8 @@
-# Configuration, Hardware Setup & Operation Guide (`v1.4.1`)
+# Configuration, Hardware Setup & Operation Guide (`v2.0.0`)
 
 [English](configuration.md) · [简体中文](i18n/zh/configuration.md) · [← Back to README](../README.md)
 
-This guide covers full `config/config.yaml` setup, persistent Linux hardware paths, API key isolation, VLA weight caching, 3-model hot-switching & direct comparison, and operating **3D Factory Mode** (`3d-factory`, default) & **Naive Mode** (`naive`).
+This guide covers full `config/config.yaml` setup, persistent Linux hardware paths, API key isolation, **v2.0.0 System-2 local Ollama / Cloud API deployment profiles**, VLA weight caching, 3-model hot-switching & direct comparison, and operating **3D Factory Mode** (`3d-factory`, default) & **Naive Mode** (`naive`).
 
 ---
 
@@ -29,9 +29,9 @@ hardware/calibration/follower/so101-follower.json
 
 ---
 
-## 2. Full `config/config.yaml` Reference
+## 2. Full `config/config.yaml` Reference (`v2.0.0`)
 
-See [`config/config.example.yaml`](../config/config.example.yaml) for the full commented template. Key sections:
+See [`config/config.example.yaml`](../config/config.example.yaml) for the complete commented template. Key sections:
 
 ```yaml
 startup:
@@ -39,51 +39,73 @@ startup:
 
 ai:
   provider: "openai"                # Text dialogue & ReAct planner: openai | deepseek | gemini | ollama
-  model: "gpt-6.2-sol"              # Live-switchable in Gate, Settings & Naive Mode
-  reasoning_effort: "low"           # none (gpt-5.4) | low | medium | high
+  model: "gpt-5.4-mini"             # Live-switchable in Gate, Settings & Naive Mode
+  reasoning_effort: "none"          # none (gpt-5.4/mini fast path) | low | medium | high
+
+ollama:
+  base_url: "http://127.0.0.1:11434"
+  chat_model: "qwen3-vl:4b-instruct" # Use -instruct tags (or fine-tuned alice-sys2-qwen3vl-4b-instruct:v1)
+  vlm_model: "qwen3-vl:4b-instruct"
+  num_gpu: "auto"                   # "auto" (co-resident with SmolVLA; auto-clamps CPU for π₀.₅/GR00T) | 0 | 99
+  num_ctx: 4096
+  disable_thinking: true
+  keep_alive: "30m"
+
+system2:
+  profile: "local_first_hybrid"     # local_first_hybrid | local_offline | cloud_api_edge | remote_lan_vlm
+  fast_provider: "ollama"
+  fast_model: "qwen3-vl:4b-instruct"
+  cloud_fast_provider: "openai"
+  cloud_fast_model: "gpt-5.4-mini"
+  cloud_fast_reasoning_effort: "none"
+  slow_provider: "openai"
+  slow_model: "gpt-6.2-astra"
+  slow_reasoning_effort: "low"
+  lan_vlm_base_url: ""
+  lan_vlm_model: "qwen3-vl:4b-instruct"
+  multimodal_react_direct_vision: true
+  sentinel_hz: 5.0                  # Layer 2A deterministic CPU sentinel (0 VRAM)
+  vlm_supervise_active_hz: 1.0      # Layer 2B in-motion VLM supervision target (0.5–1.0 Hz)
+  vlm_supervise_watch_hz: 0.5       # Idle mat watch rate (adaptive backoff to 0 Hz when static)
+  human_intrusion_action: "pause_hold" # pause_hold | estop | warn_only
 
 vlm:
-  provider: "openai"                # Independent TOP+WRIST vision model (mix freely with any voice/LLM tier)
-  model: "gpt-6.2-astra"            # e.g. gpt-6.2-astra | gpt-6.2-sol | gemini-3.8-flash | qwen3-vl:8b
-  reasoning_effort: "low"
-  max_image_dim: 768                # 384–1280 px (higher resolution improves 3-bin boundary accuracy)
-  detail: "high"                    # low | auto | high (TOP overhead frame detail)
+  provider: "openai"                # Independent TOP+WRIST vision model (openai | gemini | deepseek | ollama)
+  model: "gpt-5.4-mini"             # e.g. alice-sys2-qwen3vl-4b-instruct:v1 | qwen3-vl:4b-instruct | deepseek-flash
+  reasoning_effort: "none"
+  max_image_dim: 512                # 384–1280 px (512px balances 0.5–1.0 Hz speed & boundary detail)
+  detail: "low"                     # low | auto | high
   timeout_s: 45.0
 
 voice:
   interaction_mode: "voice"         # voice | text
   voice_tier: "cloud_realtime"      # cloud_realtime | gemini_live | hybrid_balanced | local_offline
-  realtime_model: "gpt-realtime"    # gpt-realtime | gpt-realtime-mini
-  realtime_voice: "marin"           # marin | shimmer | coral | sage | ballad | alloy | verse | cedar
+  realtime_model: "gpt-realtime"    # Thin voice front-end ONLY (INC-1130; never owns VLM/physical tools)
+  realtime_voice: "marin"
   realtime_transport: "auto"        # auto | webrtc | ws_relay
   gemini_live_model: "gemini-3.8-live"
   gemini_voice: "Kore"
   local_tts_engine: "kokoro_v1_1"   # kokoro_v1_1 | matcha
   kokoro_speaker_id: 57             # 57=zf_099 | 44=zf_077 | 41=zf_074 | 12=zf_018
-  full_duplex: true
-  speak_on_text: false
-  proactive_mode: "gentle"          # off | gentle | lively
   language: "zh-CN"                 # zh-CN | en-US | auto
-  language_drift_policy: "soft"     # soft | hard
-  realtime_session_warn_usd: 1.0
-  realtime_session_max_usd: 2.5
 
 robot:
   follower_port: "/dev/serial/by-id/..."
   max_duration_s: 20.0              # Native VLA rollout timeout cap
-  stop_on_rest: true                # Set false for pure fixed-duration rollout
-
-recording:
-  video_enabled: true               # Toggleable in Settings; structured logs always persist
-  render_composite: true
-  video_fps: 10
-  video_max_runs: 20                # Rolling cap prunes oldest MP4s only (never structured logs)
-  video_max_total_gb: 10.0
-  record_audio: true
+  stop_on_rest: true                # Sliding-window debounced PassiveRestWatcher
 ```
 
-> [!NOTE]
-> `vlm:` is completely independent from `voice:` and `ai:`. For example, you can run **Gemini 3.8 Live** or **DeepSeek + Local SenseVoice/Kokoro** for voice dialogue while routing `TOP + WRIST` vision inspection to **OpenAI `gpt-6.2-astra`** or local **Ollama `qwen3-vl:8b`**.
+### Four System-2 Deployment Profiles (`system2.profile`)
+
+| Profile | Local GPU VRAM for S2 | Primary Fast VLM | Fallback / Escalation | Best For |
+|---|---|---|---|---|
+| `local_first_hybrid` *(default)* | `~4.2 GB` (`SmolVLA` co-resident on `16 GB` GPU) | Local Ollama `alice-sys2-qwen3vl-4b-instruct:v1` or `qwen3-vl:4b-instruct` | Auto-failover to Cloud Fast (`gpt-5.4-mini` / `deepseek-flash`) when Ollama is offline or `π₀.₅`/`GR00T` occupies VRAM | Desktop RTX `16 GB` workstations wanting `0.5–1.0 Hz` supervision + cloud resilience |
+| `local_offline` | `~4.2 GB` (`0` network calls) | Local Ollama `-instruct` VLM + `5 Hz` CPU Sentinel | Local CPU only (no cloud fallback) | Air-gapped labs & zero-API-cost operation |
+| `cloud_api_edge` | **`0 GB` VRAM** | Cloud Fast API (`deepseek-flash` / `gpt-5.4-mini` / `gemini-3.8-flash`) + `5 Hz` CPU Sentinel | Slow Cloud VLM (`gpt-6.2-astra`) on ambiguous anomalies | Edge hosts / weak GPUs (`8 GB` or CPU-only hosts running remote VLA) |
+| `remote_lan_vlm` | `0 GB` local | LAN GPU Ollama / OpenAI-compatible VLM server (`lan_vlm_base_url`) | Optional Cloud Fast API | Multi-station classrooms sharing one LAN inference server |
+
+> [!TIP]
+> **Ollama `-instruct` Tag Rule**: Always pull `-instruct` tags (e.g. `ollama pull qwen3-vl:4b-instruct`) or import our fine-tuned `alice-sys2-qwen3vl-4b-instruct:v1` GGUF (`Modelfile` with `RENDERER qwen3-vl-instruct` / `PARSER qwen3-vl-instruct`). Avoid the default `qwen3-vl:4b` thinking tag, whose renderer consumes tokens in `message.thinking` and slows down `0.5–1.0 Hz` supervision.
 
 ---
 
@@ -94,11 +116,35 @@ API keys are never written to `config/config.yaml` and never returned over HTTP.
 - **Web UI (Gate or Top Bar)**: Paste inline on the Cyber Gate or click **🔑 Keys** — writes `0600` files under gitignored `.api.key/` and injects into the running process. Deleting an active Voice or VLM key is guarded by `?protect_active=true`.
 - **Local key files**: Create raw single-line key files at `.api.key/openai.key`, `.api.key/deepseek.key`, or `.api.key/gemini.key`.
 - **Environment variables**: Export `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `GEMINI_API_KEY`.
-- **100% Local Offline**: Start `ollama serve` with pulled models (e.g. `qwen3:4b` for dialogue and `qwen3-vl:8b` for vision) and run `make download-models` if using offline voice.
+- **100% Local Offline**: Start `ollama serve` with `alice-sys2-qwen3vl-4b-instruct:v1` (or `qwen3-vl:4b-instruct`) and run `make download-models` if using offline voice.
 
 ---
 
-## 4. VLA Weights, 3-Model Switching & Direct Comparison (Both Modes)
+## 4. Installing the Fine-Tuned Local System-2 VLM (`Ollama`) & Running `Alice-Sys2-Bench`
+
+Pull the Apache-2.0 fine-tuned `Q4_K_M` GGUF + `F16` vision projector (`~3.3 GB` total) from Hugging Face (`yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1`) and register it into Ollama:
+
+```bash
+huggingface-cli download yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1 --local-dir ./alice-sys2-v1
+cd ./alice-sys2-v1
+ollama create alice-sys2-qwen3vl-4b-instruct:v1 -f Modelfile
+ollama show alice-sys2-qwen3vl-4b-instruct:v1
+```
+
+Reproduce the zero-leakage **Alice-Sys2-Bench** (`S1` inventory, `S2` in-motion supervision, `S3` 6-tool ReAct + collision-lock refusal, `S4` anti-forgetting, `S5` latency/Hz) against any local Ollama or cloud API backend:
+
+```bash
+backend/.venv/bin/python scripts/bench_system2.py eval \
+  --dataset-dir /path/to/alice-sys2-bench-v1.1 \
+  --provider ollama \
+  --model alice-sys2-qwen3vl-4b-instruct:v1 \
+  --max-image-dim 512 \
+  --out-dir temp/runs/bench_eval
+```
+
+---
+
+## 5. VLA Weights, 3-Model Switching & Direct Comparison (Both Modes)
 
 All three Season 1 V2 policies (**SmolVLA V2**, **π₀.₅ V2**, and **GR00T N1.7 V2**) are registered in [`policies/MANIFEST.json`](../policies/MANIFEST.json) with SHA-256 verification and family-aware preflight checks. Binary weights are excluded from Git:
 
@@ -115,55 +161,19 @@ python3 scripts/pull_policy.py --policy-id pi05-sort-en3-96ep-v2 --from-local /p
 python3 scripts/pull_policy.py --policy-id smolvla-sort-en3-96ep-v2 --verify-only
 ```
 
-### Offline Base Dependencies (Family-Aware Preflight)
-- **SmolVLA**: `policies/base/smolvlm2-500m/` (`HuggingFaceTB/SmolVLM2-500M-Video-Instruct`)
-- **π₀.₅**: `google/paligemma-3b-pt-224` tokenizer in standard Hugging Face cache (or `policies/base/paligemma-3b-pt-224/`)
-- **GR00T N1.7**: `policies/base/cosmos-reason2-2b-processor/` (or HF cache `nvidia/Cosmos-Reason2-2B`) and optional `policies/base/groot-n17-3b-config/` fallback when `HF_HUB_OFFLINE=1`.
-
-### Selecting & Zero-Drop Hot-Switching Between Models (3D Factory Mode & Naive Mode)
-- **While Disconnected**: Pick any V2 policy from **3D Cyber Gate Block 4**, **Settings Center → Hardware**, **Naive Mode Cockpit**, or `POST /api/vla/select-policy`. The gateway updates `robot.{policy_id,policy_family,checkpoint_path,base_vlm_path,n_action_steps}` atomically in `config/config.yaml`.
-- **While Connected (`IDLE` Hold)**: Hot-switch directly from **3D Factory Mode** (`TopFactoryBar` VLA chip → Compare Modal, `🎛 Quick Control Drawer`, or `⚙ Settings → Hardware`) OR **Naive Mode** (`Cockpit` VLA switcher) via `POST /api/vla/switch-policy`. The worker unloads the active policy from GPU VRAM and loads the requested checkpoint while keeping `Goal = Present` torque held (`0 ms` torque drop, zero `robot.disconnect()`). Switching is safely rejected during `VLA_RUN`, `GO_REST`, or `ESTOP_HOLD`.
-
-### Direct 3-Model Comparison (16 GB RTX 5070 Ti Sequential Bench)
-Launch side-by-side comparison from **both** **3D Factory Mode** (Gate Block 4 **`⚖️ 三模型对比测试`**, Top Bar VLA chip, Quick Control Drawer, or Settings) and **Naive Mode** (**`⚖️ Compare`** tab, accessible even with zero robot hardware connected). It evaluates **SmolVLA V2**, **π₀.₅ V2**, and **GR00T N1.7 V2** on the exact same frozen `TOP + WRIST` frame and 6-joint state (from **Live Cameras** or a locally cached **24-episode V2 Dev Sample**):
-- **16 GB VRAM Coexistence Guard**: Loads strictly **1 model at a time**, captures full-chunk trajectories (`0..15` / `0..40`) + optional 3-prompt counterfactual `shoulder_pan` language probe (`L / M / R`), runs `unload_policy()` (`gc.collect()` + `torch.cuda.empty_cache()`), and saves receipts under `temp/runs/YYYY-MM-DD/compare-*.json`. If a heavy policy (`π₀.₅ ~8.0 GB` or `GR00T ~8.5 GB`) is currently resident in the live connected worker, the backend blocks live non-mock CUDA comparison to prevent 16 GB OOM and guides you to hot-switch to `SmolVLA (~2.5 GB)` or disconnect first.
-- **Standalone CUDA CLI (RTX 5070 Ti / 16 GB GPU)**:
-
-```bash
-# Run sequential 3-model CUDA comparison on a cached V2 dev sample frame
-ALICE_V2_DEV_DATASET_DIR=/path/to/so101-snack-sorting-v2-dev \
-vla-runtime/.venv/bin/python -m vla_runtime.compare_bench \
-  --sample-idx 0 \
-  --device cuda \
-  --output-json temp/runs/compare_cli_cuda.json
-
-# Pure-CPU dry preview (zero GPU allocation, zero weights required)
-vla-runtime/.venv/bin/python -m vla_runtime.compare_bench --mock
-```
+### Selecting, Zero-Drop Hot-Switching & Direct 3-Model Comparison
+- **While Disconnected / `IDLE` Hold**: Pick or hot-switch any V2 policy from **3D Factory Mode** (`Gate Block 4`, `TopFactoryBar` VLA chip, `🎛 Quick Control Drawer`, `⚙ Settings → Hardware`) or **Naive Mode** (`Cockpit` VLA switcher) with `0 ms` torque drop (`POST /api/vla/switch-policy`).
+- **16 GB VRAM Coexistence Guard**: When `SmolVLA (~2.5 GB)` is loaded, local Ollama `4B Q4_K_M (~4.2 GB)` co-resides comfortably on one `16 GB` GPU (`~6.7 GB` total). When `π₀.₅ (~8.0 GB)` or `GR00T (~8.5 GB)` is loaded, `System2ModelRouter` automatically clamps Ollama to CPU or fails over to Cloud Fast API to prevent OOM.
 
 ---
 
-## 5. Operating 3D Factory Mode (`3d-factory`) & Naive Mode (`naive`)
+## 6. Operating 3D Factory Mode (`3d-factory`) & Naive Mode (`naive`)
 
-### Launch Parameters (Startup Selection)
-- **Default (`3d-factory`)**: `make run` / `make start` / `python3 scripts/launch.py` (or explicitly `make run-3d-factory` / `python3 scripts/launch.py 3d-factory` / `python3 scripts/launch.py --mode 3d-factory`) boots straight into **3D Factory Mode**.
-- **Naive Mode (`naive`)**: `make run-naive` / `make start-naive` / `python3 scripts/launch.py naive` / `python3 scripts/launch.py --mode naive` boots straight into zero-WebGL **Naive Mode** (strictly zero Three.js / R3F / VRM chunks loaded via `React.lazy`).
+### Launch Commands
+- **Default (`3d-factory`)**: `make start` / `make run` / `python3 scripts/launch.py` (`http://127.0.0.1:8178`).
+- **Naive Mode (`naive`)**: `make run-naive` / `python3 scripts/launch.py naive` (strictly zero Three.js / WebGL bundle via `React.lazy`).
 
-### 3D Cyber Gate Entrance (`http://127.0.0.1:8178`)
-1. Choose **Voice + Text** or **Text Only** (Text Only skips microphone authorization and local speech model requirements).
-2. Pick your **Voice / Dialogue tier** (`OpenAI Realtime`, `Gemini 3.8 Live`, `DeepSeek + Local Speech`, or `Ollama Offline`).
-3. Independently pick your **TOP + WRIST VLM model** (`vlm:`).
-4. Pick your active **System-1 VLA policy** (`SmolVLA V2` / `π₀.₅ V2` / `GR00T N1.7 V2`) or open **`⚖️ 三模型对比测试`** right from the Gate.
-5. Verify all required dual-lane checks in `POST /api/config/check` return **PASS**, then click to unlock the armored blast gate and connect SO-101.
-
-### 3D Sorting Workshop
-- **Left 3-Screen Control-Room Bay**: Displays live multiplexed `TOP`, `WRIST`, and `MAIN` camera streams (`/ws/cameras?roles=top,wrist,main&fps=12`). Click the monitor rig or top bar **📺 三屏特写** to enter `monitor_inspector` close-up with top floating camera/exit controls.
-- **Top Bar VLA Chip & Compare Modal**: Displays the active System-1 VLA policy (`🦾 SmolVLA / π₀.₅ / GR00T · ⚖️ 对比`) and opens the dark-themed 3-model switcher + side-by-side Compare modal directly inside 3D Factory Mode.
-- **Voice, SSE Text & Safety Controls**: Full-duplex voice or Push-to-Talk (`PTT`), SSE streaming text input with cancel & tool-progress indicators, Pure Showcase Mode (`H`), 60 s AFK waiting-outside power-saving guard (auto-silenced while the arm is busy), and instant `<1 ms` voice/`Esc` hold-position E-Stop.
-- **Quick Control Drawer (`🎛 车间直控`)**: Zero-LLM direct single-SKU pick, live 3-model VLA `IDLE` hot-switch + Compare shortcut, explicit dual-camera scan, pause/hold, Return-to-Rest, and explicit Disconnect (broadcast torque release).
-- **Settings Center (`⚙ 设置`)**: Uses explicit `Cancel` / `Save` draft transactions with dirty-state protection; includes independent Voice & VLM selectors, live `IDLE` VLA hot-switching, per-voice audition (`POST /api/voice/test`), Kokoro speed/volume sliders, live mic level meter, backend-authoritative 6-slot active pipeline + GPU VRAM telemetry, and user webcam picker.
-
-### In-Place Bidirectional Switch (`🧰 朴素模式` ↔ `🏭 3D Factory Mode`)
-- Click the subtle bottom-left **`🧰 朴素模式`** button from either the Cyber Gate or Sorting Workshop to switch into **Naive Mode** **without disconnecting SO-101 or dropping torque**, and click **`🏭 3D Factory Mode`** in Naive Mode to return.
-- Both views share the same `station-01` history (including WebRTC voice transcripts and SSE text turns), live VLA policy selection, `DebugTraceLedger` (`📜 Traces`), **`⚖️ Compare`**, and interactive architecture diagrams (`🗺 Architecture`).
-- You can also override boot mode via URL query (`http://127.0.0.1:8178/?mode=naive` or `?mode=3d-factory`).
+### New in `v2.0.0` UI & Observability
+- **Live System-2/1/0 ReAct Loop Mini-HUD (`SystemLoopMiniHud`)**: Anchored compactly in the lower-left workshop overlay (3D Factory Mode) and cockpit header (Naive Mode), displaying live **S2 / S1 / S0** state pills, real-time measured **Hz** (`5 Hz` Sentinel, `0.5–1.0 Hz` VLM, `30 Hz` VLA), monotonic `world_version`, `WorkspaceZone`, and active `COLLISION_HARD_LOCK` / release badges.
+- **Full-Transparency ReAct Chat & Session Traces**: Every VLM observation displays its inline `TOP`/`WRIST` thumbnail, parsed counts/anomaly decision, model name, and latency directly inside the chat stream and **`📜 Interaction & Traces`** (`RunRecorder` records per-model Hz segments when switching VLMs mid-session).
+- **Bidirectional In-Place Toggle (`🧰 朴素模式` ↔ `🏭 3D Factory Mode`)**: Shares the exact same `station-01` session, `WorldStateEngine`, and hardware lease with `0 ms` torque drop.

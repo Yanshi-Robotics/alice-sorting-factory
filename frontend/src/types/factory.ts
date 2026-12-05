@@ -811,6 +811,19 @@ export interface ChatBubble {
   role: 'operator' | 'alice'
   text: string
   timestampIso: string
+  harnessSteps?: Array<{
+    step: number
+    stage: string
+    label: string
+    status: string
+    latency_ms: number
+    detail: string
+    thought?: string
+    visual_analysis?: Record<string, unknown>
+    tool_name?: string
+    tool_args?: Record<string, unknown>
+    telemetry?: Record<string, unknown>
+  }>
 }
 
 export const SKU_META: Record<

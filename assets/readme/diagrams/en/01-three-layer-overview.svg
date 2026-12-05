@@ -120,11 +120,11 @@
   <rect x="286" y="48" width="236" height="190" rx="14" class="card-prompt"/>
   <rect x="297" y="57" width="148" height="19" rx="9.5" class="badge-prompt"/>
   <text x="371.0" y="70" text-anchor="middle" class="mono badge-txt-inv">SYSTEM 2 · VLM REACT</text>
-  <text x="298" y="96" class="card-title-hero">Unified VLM ReAct Brain</text>
-  <text x="298" y="118.0" class="mono card-sub">· Thin voice -&gt; StationBridge</text>
-  <text x="298" y="137.0" class="mono card-sub">· VLM owns 4 atomic tools</text>
-  <text x="298" y="156.0" class="mono card-sub">· Stale/absent/Rest guards</text>
-  <rect x="298" y="204" width="212" height="24" rx="12" class="cta-bg"/><text x="404.0" y="219.8" text-anchor="middle" class="mono cta-txt">Live System Prompt &amp; Snapshot</text>
+  <text x="298" y="96" class="card-title-hero">Async Embodied ReAct Brain</text>
+  <text x="298" y="118.0" class="mono card-sub">· 5Hz Sentinel + 0.5-1Hz VLM</text>
+  <text x="298" y="137.0" class="mono card-sub">· 6 atomic tools + SkillSupv</text>
+  <text x="298" y="156.0" class="mono card-sub">· Hybrid Ollama / Cloud Edge</text>
+  <rect x="298" y="204" width="212" height="24" rx="12" class="cta-bg"/><text x="404.0" y="219.8" text-anchor="middle" class="mono cta-txt">Live System Prompt &amp; WorldState</text>
   </g>
 
     <g>
@@ -135,7 +135,7 @@
   <text x="608" y="113.0" class="mono card-sub">· SmolVLA / π₀.₅ / GR00T N1.7</text>
   <text x="608" y="131.0" class="mono card-sub">· LeRobot 0.6.1 zero-clip pass</text>
   <text x="608" y="149.0" class="mono card-sub">· 0ms IDLE hot-switch &amp; Compare</text>
-  <text x="608" y="167.0" class="mono card-sub">· 4-state single-owner Actor</text>
+  <text x="608" y="167.0" class="mono card-sub">· PreHold stall latch + 10Hz IPC</text>
   </g>
 
     <g>
@@ -143,8 +143,8 @@
   <rect x="905" y="57" width="128" height="19" rx="9.5" class="badge-s0"/>
   <text x="969.0" y="70" text-anchor="middle" class="mono badge-txt">SYSTEM 0 · &lt;35 ms</text>
   <text x="906" y="94" class="card-title">Physical Safety Spine</text>
-  <text x="906" y="113.0" class="mono card-sub">· Deterministic 3-WP retract</text>
-  <text x="906" y="131.0" class="mono card-sub">· Shoulder-settle lag barrier</text>
+  <text x="906" y="113.0" class="mono card-sub">· Collision Lock -&gt; Human Help</text>
+  <text x="906" y="131.0" class="mono card-sub">· Zone release 62° -&gt; 3-WP Rest</text>
   <text x="906" y="149.0" class="mono card-sub">· SIGUSR1 hold-position lock</text>
   <text x="906" y="167.0" class="mono card-sub">· 0 ms torque-drop switching</text>
   </g>

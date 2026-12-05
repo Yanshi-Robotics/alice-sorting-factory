@@ -176,42 +176,42 @@
     <g>
   <rect x="68" y="464" width="238" height="148" rx="11" class="card-s2"/>
   <rect x="79" y="473" width="122" height="19" rx="9.5" class="badge-s2"/>
-  <text x="140.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 1 · 姿态感知</text>
-  <text x="80" y="510" class="card-title">get_arm_pose_status</text>
-  <text x="80" y="529.0" class="mono card-sub">职责：只读自检当前姿态</text>
+  <text x="140.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 1 · 世界实况</text>
+  <text x="80" y="510" class="card-title">get_world_state / pose</text>
+  <text x="80" y="529.0" class="mono card-sub">职责：只读世界状态与 6 关节</text>
   <text x="80" y="547.0" class="mono card-sub">参数：{ }（无参 · &lt;2 ms）</text>
-  <text x="80" y="565.0" class="mono card-sub">执行：读取 6 关节与包络</text>
-  <text x="80" y="583.0" class="mono card-sub">观测：in_rest_envelope, 偏差°</text>
+  <text x="80" y="565.0" class="mono card-sub">执行：分区 FK + 版本号</text>
+  <text x="80" y="583.0" class="mono card-sub">观测：绿垫/三仓/碰撞锁/Hz</text>
   </g>
     <g>
   <rect x="322" y="464" width="238" height="148" rx="11" class="card-s2"/>
   <rect x="333" y="473" width="122" height="19" rx="9.5" class="badge-s2"/>
   <text x="394.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 2 · 双摄视觉</text>
   <text x="334" y="510" class="card-title">inspect_sorting_station</text>
-  <text x="334" y="529.0" class="mono card-sub">职责：显式扫台 / 抓后复检</text>
-  <text x="334" y="547.0" class="mono card-sub">参数：{ reason? }</text>
-  <text x="334" y="565.0" class="mono card-sub">执行：TOP+WRIST 双摄盘点</text>
-  <text x="334" y="583.0" class="mono card-sub">观测：绿垫3料 + 三仓 + 异物</text>
+  <text x="334" y="529.0" class="mono card-sub">职责：扫台 / 运动中实时监督</text>
+  <text x="334" y="547.0" class="mono card-sub">参数：{ mode, reason? }</text>
+  <text x="334" y="565.0" class="mono card-sub">执行：TOP+WRIST（0.5–1Hz）</text>
+  <text x="334" y="583.0" class="mono card-sub">观测：绿垫/持物/错包/手闯入</text>
   </g>
     <g>
   <rect x="576" y="464" width="238" height="148" rx="11" class="card-s1"/>
   <rect x="587" y="473" width="122" height="19" rx="9.5" class="badge-s1"/>
-  <text x="648.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 3 · 原生 VLA</text>
+  <text x="648.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 3 · 监督抓放</text>
   <text x="588" y="510" class="card-title">execute_vla_pick_and_place</text>
-  <text x="588" y="529.0" class="mono card-sub">职责：只跑一次原生 30Hz VLA</text>
-  <text x="588" y="547.0" class="mono card-sub">参数：{ sku_id, 20.0s }</text>
-  <text x="588" y="565.0" class="mono card-sub">执行：零限幅透传（无隐藏VLM）</text>
-  <text x="588" y="583.0" class="mono card-sub">观测：耗时/Hz/stop_reason/关节</text>
+  <text x="588" y="529.0" class="mono card-sub">职责：受监督原生 30Hz VLA</text>
+  <text x="588" y="547.0" class="mono card-sub">参数：{ sku_id, world_ver }</text>
+  <text x="588" y="565.0" class="mono card-sub">执行：零限幅 + 10Hz 异步监督</text>
+  <text x="588" y="583.0" class="mono card-sub">观测：stop_reason/异常/持物</text>
   </g>
     <g>
   <rect x="830" y="464" width="238" height="148" rx="11" class="card-s0"/>
-  <rect x="841" y="473" width="126" height="19" rx="9.5" class="badge-s0"/>
-  <text x="904.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 4 · 3 路点归位</text>
-  <text x="842" y="510" class="card-title">return_arm_to_rest</text>
-  <text x="842" y="529.0" class="mono card-sub">职责：抢占并安全归位 Rest</text>
-  <text x="842" y="547.0" class="mono card-sub">参数：{ reason? }</text>
-  <text x="842" y="565.0" class="mono card-sub">执行：3 路点防刮板+肩轴栅栏</text>
-  <text x="842" y="583.0" class="mono card-sub">观测：reached_rest / lag_hold</text>
+  <rect x="841" y="473" width="128" height="19" rx="9.5" class="badge-s0"/>
+  <text x="905.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 4 · 分区放物回位</text>
+  <text x="842" y="510" class="card-title">pause_hold / return_rest</text>
+  <text x="842" y="529.0" class="mono card-sub">职责：原地停 / 分区安全放物</text>
+  <text x="842" y="547.0" class="mono card-sub">参数：{ release_mode }</text>
+  <text x="842" y="565.0" class="mono card-sub">执行：62° 防复夹放物 → 3 路点</text>
+  <text x="842" y="583.0" class="mono card-sub">观测：撞击锁止永不自动松爪</text>
   </g>
 
     <g>

@@ -80,9 +80,10 @@ export const VLM_PROVIDER_CATALOG: readonly VlmProviderMeta[] = [
     requiresKey: 'openai',
     requiresOllama: false,
     models: [
-      { id: 'gpt-6.2-astra', label: 'gpt-6.2-astra（推荐 · 视觉精细）', recommended: true },
+      { id: 'gpt-5.4-mini', label: 'gpt-5.4-mini（快思考推荐）', recommended: true },
+      { id: 'gpt-6.2-astra', label: 'gpt-6.2-astra（深度复盘）' },
       { id: 'gpt-6.2-sol', label: 'gpt-6.2-sol（旗舰通用）' },
-      { id: 'gpt-5.4', label: 'gpt-5.4（极速响应）' },
+      { id: 'gpt-5.4', label: 'gpt-5.4（高精度快响应）' },
     ],
   },
   {
@@ -97,24 +98,25 @@ export const VLM_PROVIDER_CATALOG: readonly VlmProviderMeta[] = [
   {
     id: 'deepseek',
     title: 'DeepSeek Vision',
-    subtitle: '国内直连多模态接口',
+    subtitle: '国内直连多模态接口（仅 deepseek-flash 支持图像输入）',
     badge: '国内直连',
     requiresKey: 'deepseek',
     requiresOllama: false,
     models: [
-      { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro', recommended: true },
-      { id: 'deepseek-flash', label: 'deepseek-flash' },
+      { id: 'deepseek-flash', label: 'deepseek-flash（多模态推荐）', recommended: true },
     ],
   },
   {
     id: 'ollama',
     title: 'Ollama 本地 VLM',
-    subtitle: '100% 本机视觉识别（$0 API 费，需先拉取多模态模型）',
+    subtitle: '100% 本机视觉识别（$0 API 费，16GB GPU 与 SmolVLA V2 同驻）',
     badge: '$0 离线',
     requiresKey: null,
     requiresOllama: true,
     models: [
-      { id: 'qwen3-vl:8b', label: 'qwen3-vl:8b（推荐本机）', recommended: true },
+      { id: 'qwen3-vl:4b', label: 'qwen3-vl:4b（推荐本机 · 16GB 同驻）', recommended: true },
+      { id: 'qwen3-vl:2b', label: 'qwen3-vl:2b（极致轻量）' },
+      { id: 'qwen3-vl:8b', label: 'qwen3-vl:8b（大参数）' },
       { id: 'qwen2.5vl:7b', label: 'qwen2.5vl:7b' },
     ],
   },

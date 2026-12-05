@@ -176,42 +176,42 @@
     <g>
   <rect x="68" y="464" width="238" height="148" rx="11" class="card-s2"/>
   <rect x="79" y="473" width="112" height="19" rx="9.5" class="badge-s2"/>
-  <text x="135.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 1 · POSE</text>
-  <text x="80" y="510" class="card-title">get_arm_pose_status</text>
-  <text x="80" y="529.0" class="mono card-sub">Role: Read-only pose check</text>
+  <text x="135.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 1 · STATE</text>
+  <text x="80" y="510" class="card-title">get_world_state / pose</text>
+  <text x="80" y="529.0" class="mono card-sub">Role: Read SSOT &amp; 6-DOF</text>
   <text x="80" y="547.0" class="mono card-sub">Args: {} (&lt;2 ms)</text>
-  <text x="80" y="565.0" class="mono card-sub">Exec: Read 6-DOF &amp; Rest</text>
-  <text x="80" y="583.0" class="mono card-sub">Obs: in_rest, delta deg</text>
+  <text x="80" y="565.0" class="mono card-sub">Exec: Zone FK + version</text>
+  <text x="80" y="583.0" class="mono card-sub">Obs: mat/bins/lock/Hz</text>
   </g>
     <g>
   <rect x="322" y="464" width="238" height="148" rx="11" class="card-s2"/>
   <rect x="333" y="473" width="122" height="19" rx="9.5" class="badge-s2"/>
   <text x="394.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 2 · VISION</text>
   <text x="334" y="510" class="card-title">inspect_sorting_station</text>
-  <text x="334" y="529.0" class="mono card-sub">Role: Explicit scan/verify</text>
-  <text x="334" y="547.0" class="mono card-sub">Args: { reason? }</text>
-  <text x="334" y="565.0" class="mono card-sub">Exec: TOP+WRIST VLM only</text>
-  <text x="334" y="583.0" class="mono card-sub">Obs: 3 SKUs + 3 bins + unk</text>
+  <text x="334" y="529.0" class="mono card-sub">Role: Scan or mid-run check</text>
+  <text x="334" y="547.0" class="mono card-sub">Args: { mode, reason? }</text>
+  <text x="334" y="565.0" class="mono card-sub">Exec: TOP+WRIST (0.5-1Hz)</text>
+  <text x="334" y="583.0" class="mono card-sub">Obs: SKUs/grip/anomaly</text>
   </g>
     <g>
   <rect x="576" y="464" width="238" height="148" rx="11" class="card-s1"/>
   <rect x="587" y="473" width="112" height="19" rx="9.5" class="badge-s1"/>
   <text x="643.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 3 · VLA</text>
   <text x="588" y="510" class="card-title">execute_vla_pick_and_place</text>
-  <text x="588" y="529.0" class="mono card-sub">Role: One native 30Hz run</text>
-  <text x="588" y="547.0" class="mono card-sub">Args: { sku_id, 20.0s }</text>
-  <text x="588" y="565.0" class="mono card-sub">Exec: Zero-clip passthrough</text>
-  <text x="588" y="583.0" class="mono card-sub">Obs: dur/Hz/stop_reason</text>
+  <text x="588" y="529.0" class="mono card-sub">Role: Supervised 30Hz VLA</text>
+  <text x="588" y="547.0" class="mono card-sub">Args: { sku_id, world_ver }</text>
+  <text x="588" y="565.0" class="mono card-sub">Exec: Zero-clip + 10Hz Supv</text>
+  <text x="588" y="583.0" class="mono card-sub">Obs: stop_reason/anomaly</text>
   </g>
     <g>
   <rect x="830" y="464" width="238" height="148" rx="11" class="card-s0"/>
-  <rect x="841" y="473" width="126" height="19" rx="9.5" class="badge-s0"/>
-  <text x="904.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 4 · RETRACT</text>
-  <text x="842" y="510" class="card-title">return_arm_to_rest</text>
-  <text x="842" y="529.0" class="mono card-sub">Role: Preempt &amp; park Rest</text>
-  <text x="842" y="547.0" class="mono card-sub">Args: { reason? }</text>
-  <text x="842" y="565.0" class="mono card-sub">Exec: 3-WP + shoulder gate</text>
-  <text x="842" y="583.0" class="mono card-sub">Obs: reached_rest/lag_hold</text>
+  <rect x="841" y="473" width="128" height="19" rx="9.5" class="badge-s0"/>
+  <text x="905.0" y="486" text-anchor="middle" class="mono badge-txt">TOOL 4 · RELEASE</text>
+  <text x="842" y="510" class="card-title">pause_hold / return_rest</text>
+  <text x="842" y="529.0" class="mono card-sub">Role: Hold / Zone Release</text>
+  <text x="842" y="547.0" class="mono card-sub">Args: { release_mode }</text>
+  <text x="842" y="565.0" class="mono card-sub">Exec: 62° release -&gt; 3-WP</text>
+  <text x="842" y="583.0" class="mono card-sub">Obs: Collision NEVER opens</text>
   </g>
 
     <g>

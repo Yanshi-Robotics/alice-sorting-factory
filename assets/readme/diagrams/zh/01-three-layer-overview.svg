@@ -118,13 +118,13 @@
 
     <g>
   <rect x="286" y="48" width="236" height="190" rx="14" class="card-prompt"/>
-  <rect x="297" y="57" width="136" height="19" rx="9.5" class="badge-prompt"/>
-  <text x="365.0" y="70" text-anchor="middle" class="mono badge-txt-inv">SYSTEM 2 · VLM中枢</text>
-  <text x="298" y="96" class="card-title-hero">统一 VLM 视觉规划大脑</text>
-  <text x="298" y="118.0" class="mono card-sub">· 语音薄前端 -&gt; StationBridge</text>
-  <text x="298" y="137.0" class="mono card-sub">· 后端 VLM 独占 4 原子工具</text>
-  <text x="298" y="156.0" class="mono card-sub">· 陈旧/无物/未归位前置门禁</text>
-  <rect x="298" y="204" width="212" height="24" rx="12" class="cta-bg"/><text x="404.0" y="219.8" text-anchor="middle" class="mono cta-txt">实时编译 System Prompt + 实况快照</text>
+  <rect x="297" y="57" width="140" height="19" rx="9.5" class="badge-prompt"/>
+  <text x="367.0" y="70" text-anchor="middle" class="mono badge-txt-inv">SYSTEM 2 · 真具身中枢</text>
+  <text x="298" y="96" class="card-title-hero">异步真具身 ReAct 大脑</text>
+  <text x="298" y="118.0" class="mono card-sub">· 5Hz 哨兵 + 0.5–1Hz VLM</text>
+  <text x="298" y="137.0" class="mono card-sub">· 6 原子工具 + 10Hz 异步监督</text>
+  <text x="298" y="156.0" class="mono card-sub">· 本地 Ollama / 云端混合路由</text>
+  <rect x="298" y="204" width="212" height="24" rx="12" class="cta-bg"/><text x="404.0" y="219.8" text-anchor="middle" class="mono cta-txt">实时编译 Prompt + 世界状态 SSOT</text>
   </g>
 
     <g>
@@ -135,7 +135,7 @@
   <text x="608" y="113.0" class="mono card-sub">· SmolVLA / π₀.₅ / GR00T N1.7</text>
   <text x="608" y="131.0" class="mono card-sub">· 原生 LeRobot 0.6.1 零限幅透传</text>
   <text x="608" y="149.0" class="mono card-sub">· IDLE 零掉力矩热切 &amp; 同帧对比</text>
-  <text x="608" y="167.0" class="mono card-sub">· 4 态单线程 Actor · 零半空误杀</text>
+  <text x="608" y="167.0" class="mono card-sub">· 预持位负载锁存 + 10Hz 遥测</text>
   </g>
 
     <g>
@@ -143,8 +143,8 @@
   <rect x="905" y="57" width="128" height="19" rx="9.5" class="badge-s0"/>
   <text x="969.0" y="70" text-anchor="middle" class="mono badge-txt">SYSTEM 0 · &lt;35 ms</text>
   <text x="906" y="94" class="card-title">物理安全兜底脊髓</text>
-  <text x="906" y="113.0" class="mono card-sub">· 确定性 3 路点防刮板回位</text>
-  <text x="906" y="131.0" class="mono card-sub">· 肩轴物理收敛滞后栅栏</text>
+  <text x="906" y="113.0" class="mono card-sub">· 撞击卡阻 → 锁死求助人工</text>
+  <text x="906" y="131.0" class="mono card-sub">· 分区 62° 放物 → 3 路点回位</text>
   <text x="906" y="149.0" class="mono card-sub">· SIGUSR1 原地持位急停锁</text>
   <text x="906" y="167.0" class="mono card-sub">· 全向热切换 · 0 ms 掉力矩</text>
   </g>

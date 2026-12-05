@@ -8,9 +8,22 @@ import type {
 
 export interface StepVisualAnalysis {
   inspection_id?: string | null
+  tick_id?: string | null
+  observation_kind?: string | null
   run_id?: string | null
   model?: string | null
   provider?: string | null
+  tier?: string | null
+  configured_hz?: number | null
+  measured_rolling_hz?: number | null
+  instant_hz?: number | null
+  latency_ms?: number | null
+  world_version?: number | null
+  arm_moving?: boolean | null
+  anomaly_class?: string | null
+  gripper_loaded?: boolean | null
+  gripped_sku?: string | null
+  recommended_stop?: string | null
   camera_views?: string[]
   excluded_views?: string[]
   frame_urls?: Record<string, string>
@@ -125,7 +138,34 @@ export interface HarnessSessionTurn {
   trace_ids: string[]
 }
 
+export interface SessionVlmModelRate {
+  provider: string
+  model: string
+  tier: string
+  count: number
+  effective_hz: number
+  instant_hz_p50: number
+  latency_p50_ms: number | null
+  latency_p95_ms: number | null
+  first_timestamp_iso?: string | null
+  last_timestamp_iso?: string | null
+}
+
+export interface SessionVlmRateSegment {
+  segment_index: number
+  provider: string
+  model: string
+  tier: string
+  started_at_iso: string
+  ended_at_iso: string
+  observation_count: number
+  measured_hz: number
+  avg_latency_ms: number | null
+}
+
 export interface HarnessSessionDetail extends HarnessSessionSummary {
+  vlm_model_breakdown?: SessionVlmModelRate[]
+  vlm_rate_segments?: SessionVlmRateSegment[]
   turns: HarnessSessionTurn[]
   hardware_events: DebugTraceEntry[]
   raw_events: DebugTraceEntry[]
@@ -143,6 +183,7 @@ const KIND_FILTERS: Array<{ id: string; zh: string; en: string }> = [
   { id: 'llm_turn', zh: 'Harness 轮次', en: 'Harness Turns' },
   { id: 'tool_exec', zh: 'Tool 执行', en: 'Tool Calls' },
   { id: 'vlm_inspect', zh: 'VLM 双摄识物', en: 'Dual-Cam VLM' },
+  { id: 'vlm_supervise', zh: 'VLM 过程监督', en: 'VLM Supervise' },
   { id: 'vla_ipc', zh: 'VLA IPC', en: 'VLA IPC' },
   { id: 'ws_event', zh: 'WS 状态', en: 'WS State' },
 ]
@@ -155,6 +196,8 @@ function kindLabel(k: string): string {
       return 'TOOL'
     case 'vlm_inspect':
       return 'VLM'
+    case 'vlm_supervise':
+      return 'VLM SUP'
     case 'vla_ipc':
       return 'VLA IPC'
     case 'ws_event':
@@ -251,11 +294,57 @@ export function StepThoughtDetails({ step, isEn = false }: { step: HarnessStepRe
         <div className="eng-step-visual">
           <div className="eng-step-subhd">
             <span>
-              {isEn ? '👁 Visual Observation' : '👁 视觉画面分析'} ·{' '}
-              {(va.camera_views && va.camera_views.length > 0 ? va.camera_views : ['TOP', 'WRIST']).join('+')}
+              {va.observation_kind === 'supervision_tick'
+                ? isEn
+                  ? '🛡 In-Motion VLM Supervision'
+                  : '🛡 运动中 VLM 视觉监督'
+                : isEn
+                  ? '👁 Visual Observation'
+                  : '👁 视觉画面分析'}{' '}
+              · {(va.camera_views && va.camera_views.length > 0 ? va.camera_views : ['TOP', 'WRIST']).join('+')}
               {typeof va.confidence === 'number' ? ` · ${Math.round(va.confidence * 100)}%` : ''}
             </span>
-            {va.inspection_id && <span className="eng-mono-muted">{va.inspection_id}</span>}
+            <span className="eng-step-visual-badges">
+              {va.model && (
+                <span className="eng-pill neutral">
+                  {va.provider ? `${va.provider}·` : ''}
+                  {va.model}
+                </span>
+              )}
+              {(typeof va.measured_rolling_hz === 'number' && va.measured_rolling_hz > 0) ||
+              (typeof va.instant_hz === 'number' && va.instant_hz > 0) ? (
+                <span className="eng-pill ok">
+                  {(va.measured_rolling_hz && va.measured_rolling_hz > 0
+                    ? va.measured_rolling_hz
+                    : va.instant_hz ?? 0
+                  ).toFixed(2)}{' '}
+                  Hz
+                </span>
+              ) : null}
+              {typeof va.world_version === 'number' && va.world_version > 0 && (
+                <span className="eng-pill neutral">v{va.world_version}</span>
+              )}
+              {va.arm_moving && (
+                <span className="eng-pill warn">{isEn ? 'IN-MOTION' : '运动快照'}</span>
+              )}
+              {typeof va.gripper_loaded === 'boolean' && (
+                <span className={`eng-pill ${va.gripper_loaded ? 'warn' : 'neutral'}`}>
+                  {va.gripper_loaded
+                    ? isEn
+                      ? `GRIPPED${va.gripped_sku ? `:${va.gripped_sku}` : ''}`
+                      : `夹爪持物${va.gripped_sku ? `(${va.gripped_sku})` : ''}`
+                    : isEn
+                      ? 'JAW EMPTY'
+                      : '空爪'}
+                </span>
+              )}
+              {va.anomaly_class && va.anomaly_class !== 'none' && (
+                <span className="eng-pill err">⚠ {va.anomaly_class}</span>
+              )}
+              {(va.inspection_id || va.tick_id) && (
+                <span className="eng-mono-muted">{va.inspection_id || va.tick_id}</span>
+              )}
+            </span>
           </div>
           {frameEntries.length > 0 && (
             <div className="eng-step-frames">
@@ -279,18 +368,31 @@ export function StepThoughtDetails({ step, isEn = false }: { step: HarnessStepRe
         </div>
       )}
 
-      {tel && (tel.policy_id || tel.canonical_instruction || rw) && (
+      {Boolean(
+        tel &&
+          (tel.policy_id ||
+            tel.canonical_instruction ||
+            rw ||
+            tel.recommended_release_mode ||
+            tel.human_help_required),
+      ) && (
         <div className="eng-step-telemetry">
-          {Boolean(tel.policy_id) && (
-            <span className="eng-pill neutral">VLA: {String(tel.policy_id)}</span>
+          {Boolean(tel?.policy_id) && (
+            <span className="eng-pill neutral">VLA: {String(tel?.policy_id)}</span>
           )}
-          {Boolean(tel.stop_reason) && (
-            <span className={`eng-pill ${tel.stop_reason === 'early_stop_rest' ? 'ok' : 'warn'}`}>
-              stop={String(tel.stop_reason)}
+          {Boolean(tel?.stop_reason) && (
+            <span className={`eng-pill ${tel?.stop_reason === 'early_stop_rest' ? 'ok' : 'warn'}`}>
+              stop={String(tel?.stop_reason)}
             </span>
           )}
-          {typeof tel.avg_hz === 'number' && tel.avg_hz > 0 && (
+          {typeof tel?.avg_hz === 'number' && tel.avg_hz > 0 && (
             <span className="eng-pill neutral">{tel.avg_hz} Hz</span>
+          )}
+          {Boolean(tel?.recommended_release_mode) && (
+            <span className="eng-pill warn">release={String(tel?.recommended_release_mode)}</span>
+          )}
+          {Boolean(tel?.human_help_required) && (
+            <span className="eng-pill err">🛑 HUMAN HELP REQUIRED</span>
           )}
           {rw && (
             <span className={`eng-pill ${rw.triggered ? 'ok' : 'neutral'}`}>
@@ -735,6 +837,60 @@ export function InteractionTraceView({ traces, onRefresh, onClear, uiLang = 'zh'
                       </span>
                     </div>
                   </div>
+
+                  {/* Multi-VLM Distinct Measured Hz & Chronological Segment Comparison Strip */}
+                  {sessionDetail.vlm_model_breakdown && sessionDetail.vlm_model_breakdown.length > 0 && (
+                    <div className="eng-vlm-hz-strip" aria-label={isEn ? 'Per-VLM Observation Rates' : '会话内各 VLM 观测频率对比'}>
+                      <div className="eng-vlm-hz-hd">
+                        <strong>
+                          {isEn ? '📡 Per-VLM Observation Rates in Session' : '📡 本会话各 VLM 实测观测频率（分模型统计）'}
+                        </strong>
+                        {sessionDetail.vlm_model_breakdown.length > 1 && (
+                          <span className="eng-pill ok">
+                            {isEn
+                              ? `${sessionDetail.vlm_model_breakdown.length} VLM models switched`
+                              : `同会话切换 ${sessionDetail.vlm_model_breakdown.length} 个 VLM`}
+                          </span>
+                        )}
+                      </div>
+                      <div className="eng-vlm-hz-cards">
+                        {sessionDetail.vlm_model_breakdown.map((row) => (
+                          <div
+                            key={`${row.provider}:${row.model}:${row.tier}`}
+                            className="eng-vlm-hz-card"
+                          >
+                            <div className="eng-vlm-hz-model">
+                              <strong>{row.model}</strong>
+                              <span className="eng-mono-muted">
+                                {row.provider} · {row.tier}
+                              </span>
+                            </div>
+                            <div className="eng-vlm-hz-metrics">
+                              <span className="eng-pill ok">{row.effective_hz.toFixed(2)} Hz</span>
+                              <span className="eng-mono-muted">
+                                {row.count}
+                                {isEn ? ' obs' : '次'}
+                                {row.latency_p50_ms !== null ? ` · p50 ${Math.round(row.latency_p50_ms)}ms` : ''}
+                                {row.latency_p95_ms !== null ? ` / p95 ${Math.round(row.latency_p95_ms)}ms` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {sessionDetail.vlm_rate_segments && sessionDetail.vlm_rate_segments.length > 1 && (
+                        <div className="eng-vlm-seg-timeline">
+                          <span className="eng-mono-muted">{isEn ? 'Timeline:' : '切换时段：'}</span>
+                          {sessionDetail.vlm_rate_segments.map((seg, si) => (
+                            <span key={seg.segment_index} className="eng-vlm-seg-chip">
+                              #{seg.segment_index} {seg.model} ({seg.measured_hz.toFixed(2)} Hz · {seg.observation_count}
+                              {isEn ? 'x' : '次'})
+                              {si < (sessionDetail.vlm_rate_segments?.length ?? 0) - 1 ? ' → ' : ''}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Chronological Conversation Turns */}
                   {sessionDetail.turns.length === 0 ? (

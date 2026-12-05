@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiKeyManagerModal } from '../components/ApiKeyManagerModal'
 import {
+  SystemLoopMiniHud,
+  type ReactLoopHudState,
+  type ReactLoopStage,
+} from '../components/SystemLoopMiniHud'
+import {
   applyDisconnectToGateSnapshot,
   applyEstopLatchSnapshot,
   applyEstopResumeSnapshot,
@@ -15,7 +20,7 @@ import {
   stopGateCheckpointPa,
 } from '../core/audio/GateAudioCue'
 import { LipSyncEngine } from '../core/audio/LipSyncEngine'
-import { resolveActivePipeline, type VlmBackendKind } from '../core/pipelineSummary'
+import { resolveActivePipeline, resolveActiveVlmModel, type VlmBackendKind } from '../core/pipelineSummary'
 import { useFaceLookAt } from '../core/presence/useFaceLookAt'
 import { useDevicePreferences } from '../core/useDevicePreferences'
 import {
@@ -374,6 +379,18 @@ export default function CyberFactoryApp({
     inventory: DEFAULT_INVENTORY,
     queue: [],
   })
+  const [reactLoopHud, setReactLoopHud] = useState<ReactLoopHudState>({
+    active: false,
+    stage: 'idle',
+    roundIdx: 0,
+    worldVersion: 0,
+    workspaceZone: 'ZONE_REST',
+    handPresent: false,
+    collisionHardLocked: false,
+    estopLatched: false,
+    workerState: 'disconnected',
+    rates: { s2VlmHz: 0, s2SentinelHz: 5.0, s1VlaHz: 0, s0EstopMs: 1.0 },
+  })
 
   // Voice & companion choreography state
   const {
@@ -458,14 +475,23 @@ export default function CyberFactoryApp({
     setLastActivityEndMs(now)
   }, [])
 
-  const appendMessage = useCallback((role: 'operator' | 'alice', text: string) => {
-    const clean = text.trim()
-    if (!clean) return
-    setMessages((prev) => [
-      ...prev.slice(-40),
-      { id: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role, text: clean, timestampIso: new Date().toISOString() },
-    ])
-  }, [])
+  const appendMessage = useCallback(
+    (role: 'operator' | 'alice', text: string, harnessSteps?: ChatBubble['harnessSteps']) => {
+      const clean = text.trim()
+      if (!clean) return
+      setMessages((prev) => [
+        ...prev.slice(-40),
+        {
+          id: `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role,
+          text: clean,
+          timestampIso: new Date().toISOString(),
+          ...(harnessSteps && harnessSteps.length > 0 ? { harnessSteps } : {}),
+        },
+      ])
+    },
+    [],
+  )
 
   // Cleanup LipSyncEngine, Gate PA audio & voice client on unmount
   useEffect(() => {
@@ -651,6 +677,39 @@ export default function CyberFactoryApp({
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data)) as Record<string, unknown>
+          if (msg.type === 'react_loop_state') {
+            const st = String(msg.stage ?? 'idle')
+            const validStage: ReactLoopStage =
+              st === 'observe' || st === 'think' || st === 'act' || st === 'supervise' ? st : 'idle'
+            const rObj = (msg.rates && typeof msg.rates === 'object' ? msg.rates : {}) as Record<string, unknown>
+            setReactLoopHud((prev) => ({
+              ...prev,
+              active: Boolean(msg.active),
+              stage: validStage,
+              roundIdx: typeof msg.round_idx === 'number' ? msg.round_idx : prev.roundIdx,
+              provider: typeof msg.provider === 'string' && msg.provider ? msg.provider : prev.provider,
+              model: typeof msg.model === 'string' && msg.model ? msg.model : prev.model,
+              note: typeof msg.note === 'string' ? msg.note : prev.note,
+              worldVersion: typeof msg.world_version === 'number' ? msg.world_version : prev.worldVersion,
+              workspaceZone: typeof msg.workspace_zone === 'string' ? msg.workspace_zone : prev.workspaceZone,
+              handPresent: Boolean(msg.hand_present),
+              collisionHardLocked: Boolean(msg.collision_hard_locked),
+              estopLatched: Boolean(msg.estop_latched),
+              workerState: typeof msg.worker_state === 'string' ? msg.worker_state : prev.workerState,
+              rates: {
+                s2VlmHz: typeof rObj.s2_vlm_hz === 'number' ? rObj.s2_vlm_hz : prev.rates.s2VlmHz,
+                s2SentinelHz: typeof rObj.s2_sentinel_hz === 'number' ? rObj.s2_sentinel_hz : prev.rates.s2SentinelHz,
+                s1VlaHz: typeof rObj.s1_vla_hz === 'number' ? rObj.s1_vla_hz : prev.rates.s1VlaHz,
+                s0EstopMs: typeof rObj.s0_estop_ms === 'number' ? rObj.s0_estop_ms : prev.rates.s0EstopMs,
+              },
+            }))
+            return
+          }
+          if (msg.type === 'human_help_required') {
+            setReactLoopHud((prev) => ({ ...prev, collisionHardLocked: true }))
+            setStatusNotice('🛑 碰撞/卡阻已原地锁止（绝不自动松爪），请人工介入协助！')
+            return
+          }
           if (msg.type === 'snapshot') {
             const snap = msg as unknown as Partial<StationSnapshot>
             setSnapshot((prev) => ({ ...prev, ...snap }))
@@ -1422,6 +1481,7 @@ export default function CyberFactoryApp({
     setActiveToolLabel(null)
     setSpeechState('thinking')
     let streamedReply = ''
+    const collectedSteps: NonNullable<ChatBubble['harnessSteps']> = []
 
     try {
       const r = await fetch('/api/chat/stream', {
@@ -1476,12 +1536,17 @@ export default function CyberFactoryApp({
             const emo = String(ev.emotion ?? 'warm_smile') as CompanionEmotion
             const gest = String(ev.gesture ?? 'none') as CompanionGesture
             triggerAvatarCue(emo, gest)
+          } else if (evType === 'harness_step' && ev.step && typeof ev.step === 'object') {
+            collectedSteps.push(ev.step as NonNullable<ChatBubble['harnessSteps']>[number])
           } else if (evType === 'done') {
             const finalText = String(ev.reply ?? streamedReply).trim()
+            const finalSteps = Array.isArray(ev.harness_steps)
+              ? (ev.harness_steps as NonNullable<ChatBubble['harnessSteps']>)
+              : collectedSteps
             if (finalText) {
               streamedReply = finalText
               setSubtitleText(finalText)
-              appendMessage('alice', finalText)
+              appendMessage('alice', finalText, finalSteps)
               const inferred = inferFactoryExpressionFromText(finalText)
               triggerAvatarCue(inferred.emotion, inferred.gesture)
             }
@@ -2096,6 +2161,30 @@ export default function CyberFactoryApp({
                 facePresent={facePresent}
                 onVideoElementChange={setPortraitVideoEl}
                 onDisable={() => setGazeCameraEnabled(false)}
+              />
+
+              {/* Left-bottom safe-corner simplified System 2 / 1 / 0 ReAct loop & real-time Hz HUD */}
+              <SystemLoopMiniHud
+                loopState={{
+                  ...reactLoopHud,
+                  active: reactLoopHud.active || sendingChat || stationAgentBusy,
+                  estopLatched: snapshot.estop_latched || reactLoopHud.estopLatched,
+                  workerState: snapshot.worker_state,
+                  rates: {
+                    ...reactLoopHud.rates,
+                    s1VlaHz:
+                      snapshot.arm_pose.control_hz > 0
+                        ? snapshot.arm_pose.control_hz
+                        : reactLoopHud.rates.s1VlaHz,
+                  },
+                }}
+                activePolicyLabel={getPolicyShortName({
+                  id: snapshot.policy_id || settings.robot.policy_id,
+                  family: snapshot.policy_family || settings.robot.policy_family,
+                })}
+                activeVlmLabel={resolveActiveVlmModel(settings) || 'qwen3-vl:4b-instruct'}
+                variant="3d-left-bl"
+                isEn={settings.language === 'en-US'}
               />
             </>
           )}

@@ -6,6 +6,7 @@ import {
   type StationSnapshot,
 } from '../../types/factory'
 import { getPolicyColor, getPolicyShortName } from '../../console/PolicyCompareView'
+import { StepThoughtDetails, type HarnessStepRecord } from '../../console/InteractionTraceView'
 
 const JOINT_ORDER: Array<{ key: string; label: string }> = [
   { key: 'shoulder_pan.pos', label: 'PAN' },
@@ -217,19 +218,42 @@ export function FactoryQuickControlDrawer({
         )}
       </div>
 
-      {/* Recent Conversation Log */}
+      {/* Recent Conversation Log + Full ReAct VLM Thinking Chain */}
       <div className="drawer-section">
-        <span>最近对话记录</span>
+        <span>最近对话与 VLM 思维链</span>
         <div className="drawer-chat-log">
           {messages.length === 0 ? (
             <p className="drawer-hint">等待对话或指令…</p>
           ) : (
-            messages.slice(-8).map((m) => (
-              <div key={m.id} className={`drawer-msg role-${m.role}`}>
-                <strong>{m.role === 'alice' ? 'Alice' : '你'}：</strong>
-                <span>{m.text}</span>
-              </div>
-            ))
+            messages.slice(-8).map((m) => {
+              const steps = Array.isArray(m.harnessSteps) ? (m.harnessSteps as unknown as HarnessStepRecord[]) : []
+              return (
+                <div key={m.id} className={`drawer-msg role-${m.role}`}>
+                  <div>
+                    <strong>{m.role === 'alice' ? 'Alice' : '你'}：</strong>
+                    <span>{m.text}</span>
+                  </div>
+                  {steps.length > 0 && (
+                    <details className="drawer-react-steps" open={steps.some((s) => Boolean(s.visual_analysis))}>
+                      <summary>⛓ ReAct 观测与思维链（{steps.length} 步）</summary>
+                      <div className="drawer-react-steps-body">
+                        {steps.map((st) => (
+                          <div key={st.step} className="drawer-react-step-card">
+                            <div className="drawer-react-step-hd">
+                              <strong>
+                                #{st.step} {st.label}
+                              </strong>
+                              <span>{st.latency_ms} ms</span>
+                            </div>
+                            <StepThoughtDetails step={st} isEn={false} />
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </div>
+              )
+            })
           )}
         </div>
       </div>

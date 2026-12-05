@@ -170,9 +170,9 @@
   <rect x="60" y="348" width="272" height="92" rx="11" class="card-s2"/>
   <rect x="71" y="357" width="32" height="19" rx="9.5" class="badge-s2"/>
   <text x="87.0" y="370" text-anchor="middle" class="mono badge-txt">3B</text>
-  <text x="72" y="394" class="card-title">4 大单职责原子工具 Schema</text>
-  <text x="72" y="413.0" class="mono card-sub">get_pose / inspect_station</text>
-  <text x="72" y="431.0" class="mono card-sub">vla_pick(20s) / return_rest</text>
+  <text x="72" y="394" class="card-title">6 大具身 ReAct 工具 Schema</text>
+  <text x="72" y="413.0" class="mono card-sub">world_state / inspect / pick</text>
+  <text x="72" y="431.0" class="mono card-sub">pause_hold / return_rest / wait</text>
   </g>
     <g>
   <rect x="374" y="244" width="360" height="196" rx="14" class="card-prompt"/>
@@ -257,10 +257,10 @@
   <rect x="592" y="906" width="498" height="106" rx="11" class="card-s0"/>
   <rect x="603" y="915" width="32" height="19" rx="9.5" class="badge-s0"/>
   <text x="619.0" y="928" text-anchor="middle" class="mono badge-txt">T4</text>
-  <text x="604" y="952" class="card-title">System 0 · 3 路点防刮板 + 肩轴收敛栅栏</text>
-  <text x="604" y="971.0" class="mono card-sub">确定性关节空间回位：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕</text>
-  <text x="604" y="989.0" class="mono card-sub">路点 2 (z=+98mm) 闭环等肩轴物理收敛，滞后 &gt;6° 安全悬停 shoulder_lag_hold</text>
-  <text x="604" y="1007.0" class="mono card-sub">每 tick 1.2° @ 30Hz · &lt;35 ms 随时响应急停/新任务/暂停热切换</text>
+  <text x="604" y="952" class="card-title">System 0 · 分区防复夹放物 + 3 路点防刮回位</text>
+  <text x="604" y="971.0" class="mono card-sub">物理撞击锁止永不自动松爪；非撞击按分区安全放物（62° 防复夹）</text>
+  <text x="604" y="989.0" class="mono card-sub">仓内/越界持物 → 闭爪带回绿垫再放；绿垫持物 → 张开 62° 抬离</text>
+  <text x="604" y="1007.0" class="mono card-sub">路点 2 (z=+98mm) 肩轴收敛栅栏 · 1.2°/tick @ 30Hz（&lt;35ms 抢占）</text>
   </g>
 
     <g>

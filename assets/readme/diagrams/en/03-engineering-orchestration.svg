@@ -170,9 +170,9 @@
   <rect x="60" y="348" width="272" height="92" rx="11" class="card-s2"/>
   <rect x="71" y="357" width="32" height="19" rx="9.5" class="badge-s2"/>
   <text x="87.0" y="370" text-anchor="middle" class="mono badge-txt">3B</text>
-  <text x="72" y="394" class="card-title">4 Single-Purpose Tool Schemas</text>
-  <text x="72" y="413.0" class="mono card-sub">get_pose / inspect_station</text>
-  <text x="72" y="431.0" class="mono card-sub">vla_pick(20s) / return_rest</text>
+  <text x="72" y="394" class="card-title">6 Atomic ReAct Tool Schemas</text>
+  <text x="72" y="413.0" class="mono card-sub">world_state / inspect / pick</text>
+  <text x="72" y="431.0" class="mono card-sub">pause_hold / return_rest / wait</text>
   </g>
     <g>
   <rect x="374" y="244" width="360" height="196" rx="14" class="card-prompt"/>
@@ -257,10 +257,10 @@
   <rect x="592" y="906" width="498" height="106" rx="11" class="card-s0"/>
   <rect x="603" y="915" width="32" height="19" rx="9.5" class="badge-s0"/>
   <text x="619.0" y="928" text-anchor="middle" class="mono badge-txt">T4</text>
-  <text x="604" y="952" class="card-title">System 0 · 3-Waypoint Anti-Scrape + Shoulder-Settle Barrier</text>
-  <text x="604" y="971.0" class="mono card-sub">Deterministic joint-space retract: opt. release → pan-locked lift → park</text>
-  <text x="604" y="989.0" class="mono card-sub">Closed-loop shoulder barrier at z=+98mm (lag &gt;6° holds shoulder_lag_hold)</text>
-  <text x="604" y="1007.0" class="mono card-sub">1.2°/tick @ 30Hz · &lt;35ms preemption by E-Stop / new VLA task / Pause</text>
+  <text x="604" y="952" class="card-title">System 0 · Zone-Aware Safe Release + 3-WP Retract</text>
+  <text x="604" y="971.0" class="mono card-sub">Collision lock -&gt; NEVER opens jaws; Non-collision -&gt; zone release 62°</text>
+  <text x="604" y="989.0" class="mono card-sub">Bin/outside loaded -&gt; carry_to_mat_and_release; Mat -&gt; open_and_lift</text>
+  <text x="604" y="1007.0" class="mono card-sub">Closed-loop shoulder barrier at z=+98mm · 1.2°/tick @ 30Hz (&lt;35ms)</text>
   </g>
 
     <g>

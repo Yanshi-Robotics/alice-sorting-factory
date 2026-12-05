@@ -1556,3 +1556,39 @@ html, body, #root, .factory-root {
   font-size: 11px;
   color: #96b8ce;
 }
+
+
+/* === Phase P5: 3D Drawer VLM Thinking Chain === */
+.drawer-react-steps {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 178, 200, 0.22);
+  background: rgba(10, 18, 30, 0.75);
+  font-size: 11.5px;
+}
+.drawer-react-steps > summary {
+  cursor: pointer;
+  color: #7dd3fc;
+  font-weight: 600;
+}
+.drawer-react-steps-body {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.drawer-react-step-card {
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: rgba(18, 30, 46, 0.85);
+  border: 1px solid rgba(148, 178, 200, 0.16);
+}
+.drawer-react-step-hd {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: #e2f1ff;
+}

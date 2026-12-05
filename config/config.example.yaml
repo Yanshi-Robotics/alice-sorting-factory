@@ -23,27 +23,61 @@ ai:
   provider: "openai"
 
   # 对应厂商的对话模型名称：
-  #   - openai:   "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-5.4"
-  #   - deepseek: "deepseek-v4-pro" | "deepseek-flash"
+  #   - openai:   "gpt-5.4-mini" | "gpt-5.4" | "gpt-6.2-sol" | "gpt-6.2-astra"
+  #   - deepseek: "deepseek-flash" (支持视觉) | "deepseek-v4-pro" (纯文本，禁作 VLM)
   #   - gemini:   "gemini-3.8-flash"
-  #   - ollama:   "qwen3:4b" (需本机 ollama serve 在线)
-  model: "gpt-6.2-sol"
+  #   - ollama:   "qwen3-vl:4b-instruct" | "qwen3-vl:2b-instruct" | "qwen3-vl:8b-instruct"
+  model: "gpt-5.4-mini"
 
-  # OpenAI 推理思考深度：gpt-6.2 系列最低支持 "low"；gpt-5.4 支持 "none"
+  # OpenAI 推理思考深度：gpt-5.4 / gpt-5.4-mini 支持 "none"（低延迟推荐）；gpt-6.2 最低 "low"
   # 可选值: none | low | medium | high | xhigh
-  reasoning_effort: "low"
+  reasoning_effort: "none"
   vlm_timeout_s: 45.0
   ollama_base_url: "http://127.0.0.1:11434"
+
+ollama:
+  # 本地 Ollama 原生多模态 VLM 运行参数（v2.0.0：推荐 -instruct 非思考标签以避免 <think> 吞字）
+  base_url: "http://127.0.0.1:11434"
+  chat_model: "qwen3-vl:4b-instruct"
+  vlm_model: "qwen3-vl:4b-instruct"
+  num_gpu: "auto"                   # "auto" (SmolVLA 同卡安全；π₀.₅/GR00T 自动钳位 CPU) | 0 | 99
+  num_ctx: 4096
+  disable_thinking: true
+  keep_alive: "30m"
+
+system2:
+  # v2.0.0 工业级 System-2 路由与异步监督配置（四档部署画像）
+  #   - local_first_hybrid : 本机 Ollama 小 VLM 主跑 0.5–1.0 Hz，复杂/显存不足自动降级云端 Fast API
+  #   - local_offline      : 100% 离网本机 Ollama + 5 Hz CPU 哨兵
+  #   - cloud_api_edge     : 0 GB 本地 System-2 显存（边缘/弱显卡），5 Hz CPU 哨兵 + 云端 Fast API
+  #   - remote_lan_vlm     : 局域网 GPU 服务器的 Ollama / vLLM 端点
+  profile: "local_first_hybrid"
+  fast_provider: "ollama"
+  fast_model: "qwen3-vl:4b-instruct"
+  fast_reasoning_effort: "none"
+  cloud_fast_provider: "openai"
+  cloud_fast_model: "gpt-5.4-mini"
+  cloud_fast_reasoning_effort: "none"
+  slow_provider: "openai"
+  slow_model: "gpt-6.2-astra"
+  slow_reasoning_effort: "low"
+  lan_vlm_base_url: ""
+  lan_vlm_model: "qwen3-vl:4b-instruct"
+  multimodal_react_direct_vision: true
+  sentinel_hz: 5.0                  # 2A 确定性 CPU 哨兵频率（0 VRAM）
+  vlm_supervise_active_hz: 1.0      # 2B 机械臂运动中 VLM 监督目标频率（0.5–1.0 Hz）
+  vlm_supervise_watch_hz: 0.5       # 2B 绿垫待机监听频率（静止时自适应降频至 0 Hz）
+  human_intrusion_action: "pause_hold" # pause_hold | estop | warn_only
 
 vlm:
   # TOP+WRIST 双摄视觉理解模型（完全独立于语音/对话模型，可自由混搭）
   # 可选值: openai | gemini | deepseek | ollama
   provider: "openai"
-  # 常用 VLM: gpt-5.4-mini | gpt-5.4 | gpt-6.2-astra | gemini-3.8-flash | deepseek-flash | qwen3-vl:4b | qwen3-vl:2b
-  model: "gpt-6.2-astra"
-  reasoning_effort: "low"           # none | low | medium | high（OpenAI 推理 VLM 适用）
-  max_image_dim: 768                # 384–1280（高分辨率减少三仓边界计数抖动）
-  detail: "high"                    # low | auto | high（TOP 俯视精度）
+  # 常用 VLM: gpt-5.4-mini | gpt-5.4 | gpt-6.2-astra | gemini-3.8-flash | deepseek-flash | qwen3-vl:4b-instruct | qwen3-vl:2b-instruct
+  model: "gpt-5.4-mini"
+  reasoning_effort: "none"          # none | low | medium | high（OpenAI 推理 VLM 适用）
+  max_image_dim: 512                # 384–1280（512px 兼顾 0.5–1.0 Hz 实时监督与清晰度）
+  detail: "low"                     # low | auto | high
   timeout_s: 45.0
 
 voice:

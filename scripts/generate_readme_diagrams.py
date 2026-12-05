@@ -302,15 +302,15 @@ def build_diagram_1(lang: str) -> str:
     {card(24, 48, 200, 190, "3D FACTORY / NAIVE" if is_en else "3D 工厂 / 朴素模式", 132 if is_en else 128, "3D Factory & Naive Mode" if is_en else "3D 工厂 & 朴素模式",
           ["· 3D Gate/Workshop + Alice VRM", "· Zero-WebGL Naive Mode + Compare", "· 4-tier voice & SSE text chat", "· Zero-LLM direct / E-Stop (Esc)"] if is_en else ["· 3D 闸门/车间 + Alice VRM", "· 零 WebGL 朴素模式 + 三模型对比", "· 四档实时语音 & SSE 文字", "· 零 LLM 直控 / 持位急停 (Esc)"], "entry")}
 
-    {card(286, 48, 236, 190, "SYSTEM 2 · VLM REACT" if is_en else "SYSTEM 2 · VLM中枢", 148 if is_en else 136, "Unified VLM ReAct Brain" if is_en else "统一 VLM 视觉规划大脑",
-          ["· Thin voice -> StationBridge", "· VLM owns 4 atomic tools", "· Stale/absent/Rest guards"] if is_en else ["· 语音薄前端 -> StationBridge", "· 后端 VLM 独占 4 原子工具", "· 陈旧/无物/未归位前置门禁"], "prompt", hero=True,
-          cta="Live System Prompt & Snapshot" if is_en else "实时编译 System Prompt + 实况快照")}
+    {card(286, 48, 236, 190, "SYSTEM 2 · VLM REACT" if is_en else "SYSTEM 2 · 真具身中枢", 148 if is_en else 140, "Async Embodied ReAct Brain" if is_en else "异步真具身 ReAct 大脑",
+          ["· 5Hz Sentinel + 0.5-1Hz VLM", "· 6 atomic tools + SkillSupv", "· Hybrid Ollama / Cloud Edge"] if is_en else ["· 5Hz 哨兵 + 0.5–1Hz VLM", "· 6 原子工具 + 10Hz 异步监督", "· 本地 Ollama / 云端混合路由"], "prompt", hero=True,
+          cta="Live System Prompt & WorldState" if is_en else "实时编译 Prompt + 世界状态 SSOT")}
 
     {card(596, 48, 232, 190, "SYSTEM 1 · 30 Hz", 124, "3-Model VLA Cerebellum" if is_en else "三模型 VLA 原生小脑",
-          ["· SmolVLA / π₀.₅ / GR00T N1.7", "· LeRobot 0.6.1 zero-clip pass", "· 0ms IDLE hot-switch & Compare", "· 4-state single-owner Actor"] if is_en else ["· SmolVLA / π₀.₅ / GR00T N1.7", "· 原生 LeRobot 0.6.1 零限幅透传", "· IDLE 零掉力矩热切 & 同帧对比", "· 4 态单线程 Actor · 零半空误杀"], "s1")}
+          ["· SmolVLA / π₀.₅ / GR00T N1.7", "· LeRobot 0.6.1 zero-clip pass", "· 0ms IDLE hot-switch & Compare", "· PreHold stall latch + 10Hz IPC"] if is_en else ["· SmolVLA / π₀.₅ / GR00T N1.7", "· 原生 LeRobot 0.6.1 零限幅透传", "· IDLE 零掉力矩热切 & 同帧对比", "· 预持位负载锁存 + 10Hz 遥测"], "s1")}
 
     {card(894, 48, 202, 190, "SYSTEM 0 · <35 ms", 128, "Physical Safety Spine" if is_en else "物理安全兜底脊髓",
-          ["· Deterministic 3-WP retract", "· Shoulder-settle lag barrier", "· SIGUSR1 hold-position lock", "· 0 ms torque-drop switching"] if is_en else ["· 确定性 3 路点防刮板回位", "· 肩轴物理收敛滞后栅栏", "· SIGUSR1 原地持位急停锁", "· 全向热切换 · 0 ms 掉力矩"], "s0")}
+          ["· Collision Lock -> Human Help", "· Zone release 62° -> 3-WP Rest", "· SIGUSR1 hold-position lock", "· 0 ms torque-drop switching"] if is_en else ["· 撞击卡阻 → 锁死求助人工", "· 分区 62° 放物 → 3 路点回位", "· SIGUSR1 原地持位急停锁", "· 全向热切换 · 0 ms 掉力矩"], "s0")}
   </g>
 """
     return wrap_svg(
@@ -394,14 +394,14 @@ def build_diagram_2(lang: str) -> str:
           "ToolExecutor Non-Blocking Safety Gate (Schema + E-Stop + Motion/Timeout Guards)" if is_en else "ToolExecutor 非阻塞安全闸门（Schema 校验 + 急停互锁 + 运动/超时守卫）",
           ["Exact call_id dedup · Motion scan lock · Post-timeout Rest guard · Unified tool_exec trace"] if is_en else ["精确 call_id 去重 · 运动中拦截扫台 · 超时未归位拦截盲重抓 · 全量写入 tool_exec 追踪"], "tool", compact=True)}
 
-    {card(68, 464, 238, 148, "TOOL 1 · POSE" if is_en else "TOOL 1 · 姿态感知", 112 if is_en else 122, "get_arm_pose_status",
-          ["Role: Read-only pose check", "Args: {} (<2 ms)", "Exec: Read 6-DOF & Rest", "Obs: in_rest, delta deg"] if is_en else ["职责：只读自检当前姿态", "参数：{ }（无参 · <2 ms）", "执行：读取 6 关节与包络", "观测：in_rest_envelope, 偏差°"], "s2")}
+    {card(68, 464, 238, 148, "TOOL 1 · STATE" if is_en else "TOOL 1 · 世界实况", 112 if is_en else 122, "get_world_state / pose",
+          ["Role: Read SSOT & 6-DOF", "Args: {} (<2 ms)", "Exec: Zone FK + version", "Obs: mat/bins/lock/Hz"] if is_en else ["职责：只读世界状态与 6 关节", "参数：{ }（无参 · <2 ms）", "执行：分区 FK + 版本号", "观测：绿垫/三仓/碰撞锁/Hz"], "s2")}
     {card(322, 464, 238, 148, "TOOL 2 · VISION" if is_en else "TOOL 2 · 双摄视觉", 122, "inspect_sorting_station",
-          ["Role: Explicit scan/verify", "Args: { reason? }", "Exec: TOP+WRIST VLM only", "Obs: 3 SKUs + 3 bins + unk"] if is_en else ["职责：显式扫台 / 抓后复检", "参数：{ reason? }", "执行：TOP+WRIST 双摄盘点", "观测：绿垫3料 + 三仓 + 异物"], "s2")}
-    {card(576, 464, 238, 148, "TOOL 3 · VLA" if is_en else "TOOL 3 · 原生 VLA", 112 if is_en else 122, "execute_vla_pick_and_place",
-          ["Role: One native 30Hz run", "Args: { sku_id, 20.0s }", "Exec: Zero-clip passthrough", "Obs: dur/Hz/stop_reason"] if is_en else ["职责：只跑一次原生 30Hz VLA", "参数：{ sku_id, 20.0s }", "执行：零限幅透传（无隐藏VLM）", "观测：耗时/Hz/stop_reason/关节"], "s1")}
-    {card(830, 464, 238, 148, "TOOL 4 · RETRACT" if is_en else "TOOL 4 · 3 路点归位", 126, "return_arm_to_rest",
-          ["Role: Preempt & park Rest", "Args: { reason? }", "Exec: 3-WP + shoulder gate", "Obs: reached_rest/lag_hold"] if is_en else ["职责：抢占并安全归位 Rest", "参数：{ reason? }", "执行：3 路点防刮板+肩轴栅栏", "观测：reached_rest / lag_hold"], "s0")}
+          ["Role: Scan or mid-run check", "Args: { mode, reason? }", "Exec: TOP+WRIST (0.5-1Hz)", "Obs: SKUs/grip/anomaly"] if is_en else ["职责：扫台 / 运动中实时监督", "参数：{ mode, reason? }", "执行：TOP+WRIST（0.5–1Hz）", "观测：绿垫/持物/错包/手闯入"], "s2")}
+    {card(576, 464, 238, 148, "TOOL 3 · VLA" if is_en else "TOOL 3 · 监督抓放", 112 if is_en else 122, "execute_vla_pick_and_place",
+          ["Role: Supervised 30Hz VLA", "Args: { sku_id, world_ver }", "Exec: Zero-clip + 10Hz Supv", "Obs: stop_reason/anomaly"] if is_en else ["职责：受监督原生 30Hz VLA", "参数：{ sku_id, world_ver }", "执行：零限幅 + 10Hz 异步监督", "观测：stop_reason/异常/持物"], "s1")}
+    {card(830, 464, 238, 148, "TOOL 4 · RELEASE" if is_en else "TOOL 4 · 分区放物回位", 128, "pause_hold / return_rest",
+          ["Role: Hold / Zone Release", "Args: { release_mode }", "Exec: 62° release -> 3-WP", "Obs: Collision NEVER opens"] if is_en else ["职责：原地停 / 分区安全放物", "参数：{ release_mode }", "执行：62° 防复夹放物 → 3 路点", "观测：撞击锁止永不自动松爪"], "s0")}
 
     {card(190, 640, 780, 70, "S4 · OBSERVE", 110,
           "Verbatim Single-Purpose Observation Loopback (role='tool' · Zero Hidden VLM Nesting)" if is_en else "单职责真实观测封装回流（追加 role='tool' / function_call_output · 无隐式 VLM 嵌套）",
@@ -486,8 +486,8 @@ def build_diagram_3(lang: str) -> str:
 
     {card(60, 244, 272, 92, "3A", 32, "WorldSnapshot Live Sampler" if is_en else "WorldSnapshot 实时真机采样",
           ["lerobot-rollout · live worker_state", "6-DOF joints + Rest env + stale flag"] if is_en else ["lerobot-rollout · 实时真机进程态", "6 关节 + Rest 包络 + 库存新鲜度"], "s2")}
-    {card(60, 348, 272, 92, "3B", 32, "4 Single-Purpose Tool Schemas" if is_en else "4 大单职责原子工具 Schema",
-          ["get_pose / inspect_station", "vla_pick(20s) / return_rest"] if is_en else ["get_pose / inspect_station", "vla_pick(20s) / return_rest"], "s2")}
+    {card(60, 348, 272, 92, "3B", 32, "6 Atomic ReAct Tool Schemas" if is_en else "6 大具身 ReAct 工具 Schema",
+          ["world_state / inspect / pick", "pause_hold / return_rest / wait"] if is_en else ["world_state / inspect / pick", "pause_hold / return_rest / wait"], "s2")}
     {card(374, 244, 360, 196, "3C · LIVE SYSTEM PROMPT", 168, "Compiled System Prompt" if is_en else "实时编译 System Prompt",
           [
               "Refreshes 6-DOF, Rest & staleness each round",
@@ -553,15 +553,15 @@ def build_diagram_3(lang: str) -> str:
               "急停冻结对话提供「恢复 / 断开卸力」；断连广播 Torque_Enable=0",
               "所有网页标签关闭超宽限期后自动归位/卸力并释放全部 V4L2 句柄",
           ], "s0")}
-    {card(592, 906, 498, 106, "T4", 32, "System 0 · 3-Waypoint Anti-Scrape + Shoulder-Settle Barrier" if is_en else "System 0 · 3 路点防刮板 + 肩轴收敛栅栏",
+    {card(592, 906, 498, 106, "T4", 32, "System 0 · Zone-Aware Safe Release + 3-WP Retract" if is_en else "System 0 · 分区防复夹放物 + 3 路点防刮回位",
           [
-              "Deterministic joint-space retract: opt. release → pan-locked lift → park",
-              "Closed-loop shoulder barrier at z=+98mm (lag >6° holds shoulder_lag_hold)",
-              "1.2°/tick @ 30Hz · <35ms preemption by E-Stop / new VLA task / Pause",
+              "Collision lock -> NEVER opens jaws; Non-collision -> zone release 62°",
+              "Bin/outside loaded -> carry_to_mat_and_release; Mat -> open_and_lift",
+              "Closed-loop shoulder barrier at z=+98mm · 1.2°/tick @ 30Hz (<35ms)",
           ] if is_en else [
-              "确定性关节空间回位：可选轻放 → 锁 pan 抬高收腕 → 悬停 → 落腕",
-              "路点 2 (z=+98mm) 闭环等肩轴物理收敛，滞后 >6° 安全悬停 shoulder_lag_hold",
-              "每 tick 1.2° @ 30Hz · <35 ms 随时响应急停/新任务/暂停热切换",
+              "物理撞击锁止永不自动松爪；非撞击按分区安全放物（62° 防复夹）",
+              "仓内/越界持物 → 闭爪带回绿垫再放；绿垫持物 → 张开 62° 抬离",
+              "路点 2 (z=+98mm) 肩轴收敛栅栏 · 1.2°/tick @ 30Hz（<35ms 抢占）",
           ], "s0")}
 
     {card(60, 1102, 498, 68, "10", 32, "RunRecorder & DebugTraceLedger (Per-Run Flight Recorder)" if is_en else "RunRecorder 全链路飞行记录仪 & 脱敏账本",
