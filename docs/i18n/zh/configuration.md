@@ -67,6 +67,7 @@ system2:
   sentinel_hz: 5.0                  # 2A 确定性 CPU 哨兵频率（0 VRAM）
   vlm_supervise_active_hz: 1.0      # 2B 机械臂运动中 VLM 监督目标频率（0.5–1.0 Hz）
   vlm_supervise_watch_hz: 0.5       # 绿垫待机监听频率（静止自动退避至 0 Hz）
+  safety_level: "balanced"          # relaxed(宽松) | balanced(平衡推荐) | strict(严格) | paranoid(急停级)
   human_intrusion_action: "pause_hold" # pause_hold | estop | warn_only
 
 vlm:
@@ -154,7 +155,7 @@ python3 scripts/pull_policy.py --policy-id pi05-sort-en3-96ep-v2   # π₀.₅ V
 python3 scripts/pull_policy.py --policy-id groot-sort-en3-96ep-v2  # GR00T N1.7 V2（~8.5 GB 显存）
 ```
 
-- **16 GB 显卡共存守卫**：挂载 `SmolVLA (~2.5 GB)` 时，本机 Ollama `4B Q4_K_M (~4.2 GB)` 可同卡稳定并行（总计约 `~6.7 GB`）；热切至 `π₀.₅ (~8.0 GB)` 或 `GR00T (~8.5 GB)` 时，`System2ModelRouter` 自动将 Ollama 钳位至 CPU 或无感降级云端 Fast API，杜绝 16 GB OOM。
+- **16 GB 显卡共存守卫（`VramGovernor` + `/api/ps` 探测）**：通过查询 Ollama `/api/ps` 准确识别已常驻显存的模型（预留 `0.8 GB` 余量），避免重复扣减显存导致误切云端。挂载 `SmolVLA (~2.5 GB)` 时，本机 Ollama `4B Q4_K_M (~4.2 GB)` 可同卡稳定并行（总计约 `~6.7 GB`）；热切至 `π₀.₅ (~8.0 GB)` 或 `GR00T (~8.5 GB)` 时，`System2ModelRouter` 自动将 Ollama 钳位至 CPU 或无感降级云端 Fast API，杜绝 16 GB OOM。
 
 ---
 
@@ -164,7 +165,9 @@ python3 scripts/pull_policy.py --policy-id groot-sort-en3-96ep-v2  # GR00T N1.7 
 - **默认启动（`3d-factory`）**：`make start` / `make run` / `python3 scripts/launch.py`（`http://127.0.0.1:8178`）。
 - **朴素模式（`naive`）**：`make run-naive` / `python3 scripts/launch.py naive`（通过 `React.lazy` 严格零加载 Three.js / WebGL）。
 
-### `v2.0.0` 新增可观测与交互能力
-- **极简 System-2/1/0 实时循环 HUD（`SystemLoopMiniHud`）**：固定于 3D 车间左下角与朴素模式驾驶舱顶栏，高度精炼展示 **S2 / S1 / S0** 运行态、实测 **Hz**（`5 Hz` 哨兵、`0.5–1.0 Hz` VLM、`30 Hz` VLA）、单调递增 `world_version`、`WorkspaceZone` 与碰撞硬锁/安全放物状态徽章。
-- **全透明 ReAct 对话流与多模型 Hz 会话复盘**：每一次 VLM 视觉观测与在途监督均在聊天框中附带 `TOP`/`WRIST` 缩略图、结构化判断、模型名与耗时；同一 Session 内热切不同 VLM 时，`RunRecorder` 与 **`📜 交互与追踪`** 按模型自动分段汇总实测 Hz。
+### `v2.0.0` 新增可观测、安全档位与断连保护
+- **4 档实时安全监督（`system2.safety_level`）**：可在顶栏即时切换 `relaxed`（宽松演示）、`balanced`（平衡推荐：Rest 待机人工摆料提示 `🖐 放料中` 不假死，运动中遇人手立刻 `pause_hold`）、`strict`（严格护栏）与 `paranoid`（急停级：遇闯入直接触发 E-Stop）。
+- **连续自动分拣模式与值守巡检日志卡**：在聊天底部开启无人值守自动分拣后，对话区自动展开值守巡检日志卡，HUD 边框亮起顺时针旋转光束提示持续巡检（本地 4B 多轮自动分拣规避方法见 [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) `KI-20261205-01`）。
+- **4 行极简毛玻璃 HUD（`SystemLoopMiniHud`）**：固定于朴素模式 `MAIN` 左上角与 3D 车间左下角，每行一个清晰指标（`S2 大脑` / `S2 哨兵` / `S1 动作` / `S0 护栏`），搭配单行视觉分析子框与斜体半透明引导提示词。
+- **主动/被动断连守卫**：双模式顶栏均提供 **`⏏ 断开`** 主动安全断连；若后端或 WebSocket 意外失联超过 `2.2 s`，顶栏切红、相机叠离线遮罩并弹出可访问断连提示框（支持一键重连并在链路恢复后自动消隐）。
 - **原地双向切换（`🧰 朴素模式` ↔ `🏭 3D 工厂模式`）**：共享同一 `station-01` 会话、`WorldStateEngine` 与硬件句柄，全程不断连、不掉力矩。

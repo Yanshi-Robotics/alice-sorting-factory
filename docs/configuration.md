@@ -67,6 +67,7 @@ system2:
   sentinel_hz: 5.0                  # Layer 2A deterministic CPU sentinel (0 VRAM)
   vlm_supervise_active_hz: 1.0      # Layer 2B in-motion VLM supervision target (0.5–1.0 Hz)
   vlm_supervise_watch_hz: 0.5       # Idle mat watch rate (adaptive backoff to 0 Hz when static)
+  safety_level: "balanced"          # relaxed | balanced | strict | paranoid (live-switchable in topbar)
   human_intrusion_action: "pause_hold" # pause_hold | estop | warn_only
 
 vlm:
@@ -163,7 +164,7 @@ python3 scripts/pull_policy.py --policy-id smolvla-sort-en3-96ep-v2 --verify-onl
 
 ### Selecting, Zero-Drop Hot-Switching & Direct 3-Model Comparison
 - **While Disconnected / `IDLE` Hold**: Pick or hot-switch any V2 policy from **3D Factory Mode** (`Gate Block 4`, `TopFactoryBar` VLA chip, `🎛 Quick Control Drawer`, `⚙ Settings → Hardware`) or **Naive Mode** (`Cockpit` VLA switcher) with `0 ms` torque drop (`POST /api/vla/switch-policy`).
-- **16 GB VRAM Coexistence Guard**: When `SmolVLA (~2.5 GB)` is loaded, local Ollama `4B Q4_K_M (~4.2 GB)` co-resides comfortably on one `16 GB` GPU (`~6.7 GB` total). When `π₀.₅ (~8.0 GB)` or `GR00T (~8.5 GB)` is loaded, `System2ModelRouter` automatically clamps Ollama to CPU or fails over to Cloud Fast API to prevent OOM.
+- **16 GB VRAM Coexistence Guard (`VramGovernor` + `/api/ps`)**: `VramGovernor` queries Ollama's `/api/ps` endpoint to avoid double-counting already-resident models (`0.8 GB` resident margin). When `SmolVLA (~2.5 GB)` is loaded, local Ollama `4B Q4_K_M (~4.2 GB)` co-resides comfortably on one `16 GB` GPU (`~6.7 GB` total). When `π₀.₅ (~8.0 GB)` or `GR00T (~8.5 GB)` is loaded, `System2ModelRouter` automatically clamps Ollama to CPU or fails over to Cloud Fast API to prevent OOM.
 
 ---
 
@@ -173,7 +174,9 @@ python3 scripts/pull_policy.py --policy-id smolvla-sort-en3-96ep-v2 --verify-onl
 - **Default (`3d-factory`)**: `make start` / `make run` / `python3 scripts/launch.py` (`http://127.0.0.1:8178`).
 - **Naive Mode (`naive`)**: `make run-naive` / `python3 scripts/launch.py naive` (strictly zero Three.js / WebGL bundle via `React.lazy`).
 
-### New in `v2.0.0` UI & Observability
-- **Live System-2/1/0 ReAct Loop Mini-HUD (`SystemLoopMiniHud`)**: Anchored compactly in the lower-left workshop overlay (3D Factory Mode) and cockpit header (Naive Mode), displaying live **S2 / S1 / S0** state pills, real-time measured **Hz** (`5 Hz` Sentinel, `0.5–1.0 Hz` VLM, `30 Hz` VLA), monotonic `world_version`, `WorkspaceZone`, and active `COLLISION_HARD_LOCK` / release badges.
-- **Full-Transparency ReAct Chat & Session Traces**: Every VLM observation displays its inline `TOP`/`WRIST` thumbnail, parsed counts/anomaly decision, model name, and latency directly inside the chat stream and **`📜 Interaction & Traces`** (`RunRecorder` records per-model Hz segments when switching VLMs mid-session).
-- **Bidirectional In-Place Toggle (`🧰 朴素模式` ↔ `🏭 3D Factory Mode`)**: Shares the exact same `station-01` session, `WorldStateEngine`, and hardware lease with `0 ms` torque drop.
+### New in `v2.0.0` UI, Safety Levels & Disconnect Guard
+- **4-Level Live Safety Supervision (`system2.safety_level`)**: Switchable in the top bar between `relaxed` (demo-friendly, soft hand warnings), `balanced` (recommended default; calm `🖐 Placing item` while idle at Rest, `pause_hold` on active hand intrusion), `strict` (tighter collision/hand bounds), and `paranoid` (immediate E-Stop on intrusion).
+- **Continuous Auto Sorting Mode & Watch-Loop Log**: Toggle unattended sorting in the chat action bar; a live collapsible watch-loop log card tracks every quiet mat scan, and the frosted HUD highlights active watching with a clockwise rotating light-beam border. (See [`KNOWN_ISSUES.md`](../KNOWN_ISSUES.md) `KI-20261205-01` for a 4B multi-turn workaround.)
+- **4-Row Frosted `SystemLoopMiniHud`**: Anchored inside the `MAIN` feed top-left (Naive Mode) and lower-left workshop overlay (3D Factory Mode), showing one clear metric per row (`S2 Brain`, `S2 Sentinel`, `S1 Action`, `S0 Guard`) alongside `world_version`, active safety pill, and collision/release badges.
+- **Explicit & Passive Disconnect Guard**: Click **`⏏ Disconnect`** in either mode's top bar to safely park and release hardware; if the backend or WebSocket drops unexpectedly (`> 2.2 s` grace), the UI switches to a red status pill, applies an offline camera overlay, opens an accessible `alertdialog` modal with one-click reconnect, and auto-recovers when the link returns.
+- **Bidirectional In-Place Toggle (`🧰 Naive Mode` ↔ `🏭 3D Factory Mode`)**: Shares the exact same `station-01` session, `WorldStateEngine`, and hardware lease with `0 ms` torque drop.

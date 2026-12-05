@@ -1,6 +1,6 @@
 # Architecture & Safety Design (`v2.0.0`)
 
-[English](architecture.md) · [简体中文](i18n/zh/architecture.md) · [← Back to README](../README.md)
+[English](architecture.md) · [简体中文](i18n/zh/architecture.md) · [← Back to README](../README.md) · [Known Issues](../KNOWN_ISSUES.md)
 
 `Alice Sorting Factory v2.0.0` upgrades the agent harness from a synchronous serial ReAct relay to a **true asynchronous embodied System-2 / System-1 / System-0 architecture**: a persistent `WorldStateEngine` SSOT, a dual-rate continuous observer (`5 Hz` CPU `SentinelObserver` + `0.5–1.0 Hz` in-motion `VLM` visual supervisor), a genuine `6`-tool ReAct loop with `world_version` CAS, and deterministic **System-0** collision hard-lock & zone-aware release.
 
@@ -25,8 +25,8 @@
 2. **Single-Owner `SOFollower` Handle (`0 ms` Torque Drop)** — A single actor thread (`so101-control-actor`) exclusively owns the serial bus across `IDLE ↔ VLA_RUN ↔ GO_REST ↔ ESTOP_HOLD`. Switching tasks, pausing, or returning to Rest never calls `robot.disconnect()`, keeping `Torque_Enable = 1` continuous so the arm never drops onto the desk.
 3. **Hold-Position E-Stop (`<1 ms`), Collision Hard-Lock & Zone-Aware Release** — Pressing `Esc`, clicking **E-Stop**, or speaking a stop keyword triggers an async-signal-safe `SIGUSR1` self-pipe (`Goal_Position = Present_Position`). When a **physical collision or jam** is detected (`shoulder_lift` / `elbow_flex` tracking lag `>= 12°` for `>= 400 ms`), System 0 engages **`COLLISION_HARD_LOCK`**: all joints hold position, **automatic gripper opening and automatic retract are strictly prohibited**, and human intervention is required. For **non-collision** anomalies (e.g., `WRONG_SKU_GRASPED`, `HAND_INTRUSION` after hand clears), System 0 fuses 3 signals (`pre_hold_stall` + `WRIST VLM` + `inferred_loaded`) and applies workspace-zone-aware release:
    - `ZONE_MAT` (no hand): `open_and_lift` (open to `62°`, settle `>= 0.25 s`, hold `62°` while lifting to `z = +98 mm` to Rest).
-   - `ZONE_BIN_1..3` / `ZONE_TRANSIT` (loaded, no collision lock): `carry_to_mat_and_release` (keep jaws closed, lift to `z = +98 mm`, transit safely to `MAT_DROP_POSE`, open `62°`, then retract to Rest).
-   - `HAND_INTRUSION` (hand present): `pause_arm_hold` immediately (never drop items onto a human hand).
+   - `ZONE_BIN_1..3` / `ZONE_TRANSIT` (loaded, no collision lock): `carry_to_mat_and_release` (keep jaws closed, lift to `z = +98 mm`, transit safely to `MAT_DROP_POSE`, open `62°`, then retract to Rest). **Real-hardware verified on physical SO-101 over `ZONE_BIN_1`**: `0.04 ms` actor preempt latency, `8.553 s` 6-stage trajectory, `1.836°` final Rest error (`0.164°` gripper error), `0` cross-thread violations.
+   - `HAND_INTRUSION` (hand present): `pause_arm_hold` immediately during active motion (never drop items onto a human hand), while staying calm (`🖐 Placing item`) during idle placement at Rest so operators can load snacks without freezing the loop. Live-tunable via `system2.safety_level` (`relaxed` / `balanced` / `strict` / `paranoid`).
 4. **Exclusive V4L2 Camera Ownership & Honest Vision Boundary** — `vla-runtime` exclusively holds `TOP` + `WRIST` V4L2 handles and relays upright JPEG frames via `/dev/shm` (`already_oriented=True`, zero `EBUSY` conflicts). System-2 VLM receives **only `TOP` + `WRIST`**; the optional third-person `MAIN` camera is strictly human-only.
 
 ---

@@ -1,6 +1,6 @@
 # 系统架构与物理安全设计（`v2.0.0`）
 
-[English](../../architecture.md) · [简体中文](architecture.md) · [← 返回首页](README.md)
+[English](../../architecture.md) · [简体中文](architecture.md) · [← 返回首页](README.md) · [已知问题](KNOWN_ISSUES.md)
 
 `Alice Sorting Factory v2.0.0` 将 Agent Harness 从旧版「同步串行 ReAct 接力」彻底升级为**真正的异步具身 System-2 / System-1 / System-0 架构**：引入常驻内存世界状态单一事实源（`WorldStateEngine`）、双速持续视觉观察（`5 Hz` CPU 哨兵 + `0.5–1.0 Hz` 在途 VLM 视觉监督）、带 `world_version` 乐观并发锁的 `6` 原子工具 ReAct 闭环，以及确定性 **System-0** 物理碰撞硬锁止与分区感知安全放物回位。
 
@@ -25,8 +25,8 @@
 2. **单主控线程独占 `SOFollower` 句柄（`0 ms` 掉力矩切换）** — 全局唯一线程 `so101-control-actor` 在 `IDLE ↔ VLA_RUN ↔ GO_REST ↔ ESTOP_HOLD` 状态间独占串口。切换抓取任务、暂停悬停或回 Rest 绝不调用 `robot.disconnect()`，保持 `Torque_Enable = 1` 连续持位，杜绝机械臂砸桌。
 3. **持位急停（`<1 ms`）、碰撞硬锁止与分区感知安全放物** — 按下 `Esc`、点击 **🛑 急停** 或触发急停词经异步信号安全的 `SIGUSR1` 自管道立刻写入 `Goal_Position = Present_Position`。当检测到**物理碰撞或卡阻**（`shoulder_lift` / `elbow_flex` 跟踪滞后 `>= 12°` 且持续 `>= 400 ms`）时，System 0 立刻进入 **`COLLISION_HARD_LOCK`**：原地锁死全部关节，**严禁自动松爪与自动回位**，必须等待人工现场介入排查。对**非碰撞异常**（如抓错 SKU、人手撤离后恢复），System 0 融合三信号（`pre_hold_stall` + `WRIST VLM` + `inferred_loaded`）按工作空间分区执行安全释放：
    - `ZONE_MAT`（绿垫上方且无人手）：`open_and_lift`（张开至 `62°` 稳停 `>= 0.25 s`，保持张开抬升至 `z = +98 mm` 回 Rest）。
-   - `ZONE_BIN_1..3` / `ZONE_TRANSIT`（持物悬停在货盒或过渡区且无碰撞锁）：`carry_to_mat_and_release`（保持闭爪先抬升至 `z = +98 mm`，安全平移至 `MAT_DROP_POSE` 绿垫释放点再张开 `62°` 并回 Rest）。
-   - `HAND_INTRUSION`（检测到人手仍在工作区）：立即 `pause_arm_hold` 原地悬停避让，绝不向人手上方松爪落物。
+   - `ZONE_BIN_1..3` / `ZONE_TRANSIT`（持物悬停在货盒或过渡区且无碰撞锁）：`carry_to_mat_and_release`（保持闭爪先抬升至 `z = +98 mm`，安全平移至 `MAT_DROP_POSE` 绿垫释放点再张开 `62°` 并回 Rest）。**已在 SO-101 物理真机 `ZONE_BIN_1` 上方实测验证**：单线程抢占 `0.04 ms`、6 阶段总耗时 `8.553 s`、归位最大关节误差 `1.836°`（夹爪 `0.164°`）、`0` 跨线程违规。
+   - `HAND_INTRUSION`（检测到人手进入工作区）：运动中立即 `pause_arm_hold` 原地悬停避让（绝不向人手上方松爪落物），机械臂停在 Rest 空闲摆料时保持温和提示 `🖐 放料中` 不死锁；支持通过 `system2.safety_level`（`relaxed` / `balanced` / `strict` / `paranoid`）实时切换灵敏度。
 4. **独占 V4L2 相机租约与诚实视觉边界** — `vla-runtime` 独占 `TOP` + `WRIST` 相机句柄，通过 `/dev/shm` 原子中继已正立的 JPEG 帧（`already_oriented=True`，零 `EBUSY` 冲突）。System 2 VLM **严格只看 `TOP` + `WRIST`**，可选第三视角 `MAIN` 仅限人类观察与录屏。
 
 ---

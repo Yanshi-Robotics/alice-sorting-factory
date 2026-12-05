@@ -1,0 +1,69 @@
+# Changelog
+
+All notable changes to **Alice Sorting Factory** are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+For known non-blocking issues tracked for upcoming patch releases, see [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) ([简体中文](docs/i18n/zh/KNOWN_ISSUES.md)).
+
+---
+
+## [2.0.0] - 2026-12-05
+
+### Added
+
+- **True Asynchronous Embodied System-2 Architecture**
+  - `WorldStateEngine` persistent single source of truth (SSOT) with monotonic `world_version`, workspace-zone kinematics (`ZONE_REST`, `ZONE_MAT`, `ZONE_BIN_1..3`, `ZONE_TRANSIT`), inventory freshness tracking, and cross-thread safe WebSocket broadcasting.
+  - Dual-rate continuous supervision: `5 Hz` deterministic CPU `VisualAndKinematicSentinel` (`0` VRAM, motion-settle + skin-ratio hand detection with flicker debounce) paired with `0.5–1.0 Hz` in-motion dual-camera (`TOP + WRIST`) VLM supervision (`SkillSupervisor` + `VlmStationInspector.supervise_in_motion()`).
+  - Expanded ReAct toolset to **6 single-purpose atomic tools** (`get_world_state`, `get_arm_pose_status`, `inspect_sorting_station`, `execute_vla_pick_and_place` with `expected_world_version` CAS, `pause_arm_hold`, and `return_arm_to_rest`).
+- **Four-Level Safety Supervision & Zone-Aware Safe Release (`System 0`)**
+  - Live-switchable `system2.safety_level` presets (`relaxed`, `balanced`, `strict`, `paranoid`) calibrating hand-intrusion action, collision-lock thresholds, and calm idle placement handling (`🖐 Placing item` without freezing on human hand entry while the arm is idle at Rest).
+  - Physical collision / jam hard-lock (`COLLISION_HARD_LOCK`) when tracking lag exceeds configured thresholds: freezes all joints in place, strictly prohibits automatic gripper release or automatic retract, and requires explicit operator clearance (`POST /api/safety/clear-collision-lock`).
+  - Zone-aware safe release (`none` | `open_and_lift` | `carry_to_mat_and_release`) fusing 3 gripper-load signals (`pre_hold_stall` + `WRIST` VLM + trajectory inference) before 3-waypoint anti-scrape Return-to-Rest (`z = +98 mm` barrier).
+  - **Real-hardware verified**: 6-stage `carry_to_mat_and_release` executed cleanly on physical SO-101 when interrupted loaded over `ZONE_BIN_1` (`0.04 ms` preempt latency, `8.553 s` trajectory, `1.836°` final Rest error, `0.164°` gripper error, `0` cross-thread violations).
+- **Local Fine-Tuned 4B Ollama VLM × Four-Profile Hybrid Router**
+  - Published Apache-2.0 fine-tuned 4B local VLM [`yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1`](https://huggingface.co/yanshi-robotics/alice-sys2-qwen3vl-4b-instruct-v1) (`Q4_K_M` + `F16 mmproj`) alongside `scripts/bench_system2.py` (`Alice-Sys2-Bench v1.1`, 88 zero-leakage cases).
+  - Four System-2 deployment profiles (`local_first_hybrid`, `local_offline`, `cloud_api_edge`, `remote_lan_vlm`) with Ollama `-instruct` renderer guards and `VramGovernor` resident `/api/ps` probing (avoiding false VRAM double-counting when `SmolVLA V2 ~2.5 GB` and local 4B `~4.2 GB` co-reside on a `16 GB` GPU).
+  - **Desktop RTX 5070 Ti (`16 GB`) real-hardware measured throughput** co-resident with `SmolVLA V2`: dual-camera inventory inspection median `808.9 ms` (`~1.24 Hz`), in-motion supervision median `674.2 ms` (`~1.48 Hz`).
+- **Continuous Auto Sorting Mode, 4-Row Frosted HUD & Disconnect Guard**
+  - Continuous Auto Sorting Mode with quiet watch-loop inspection, live collapsible watch-log card in chat, and a clockwise rotating light-beam frame animation around the HUD while watching.
+  - Redesigned frosted 4-row `SystemLoopMiniHud` (`S2 Brain`, `S2 Sentinel`, `S1 Action`, `S0 Guard`) anchored inside the `MAIN` feed (Naive Mode) and lower-left workshop overlay (3D Factory Mode), plus single-line visual analysis headers with nested content boxes and italic translucent ghost prompt hints.
+  - Complete manual (`⏏ Disconnect` in both Naive and 3D Factory top bars) and passive disconnect protection (`2.2 s` grace period, red status pill, offline camera overlay, accessible `alertdialog` modal, and automatic reconnect recovery).
+  - `RunRecorder` session-level timeline with inline `TOP`/`WRIST` thumbnails, full 3-view synchronized video recording, and per-model Hz segmentation across mid-session VLM switches.
+
+### Fixed
+
+- Resolved 25 end-to-end L0–L7 integration bugs uncovered in top-to-bottom system audit (including Ollama multi-round `tool_calls.function.arguments` serialization, `VlmInventoryService` JSON extraction, concurrent supervision locking, and orthogonal Voice vs System-2 decoupling).
+- Fixed `VramGovernor` double-counting resident VRAM (`SmolVLA` + already-loaded Ollama model), which previously caused unnecessary failover to cloud models when `> 6 GB` VRAM remained free.
+- Fixed `WorldStateEngine._emit_event_unlocked()` silently dropping cross-thread WebSocket broadcasts from `VisualAndKinematicSentinel`'s worker thread (`loop.call_soon_threadsafe`), and tuned `motion_settle_threshold` (`0.042` + 2-frame debounce) to prevent ambient-light shimmer resets.
+
+### Verification
+
+- **Automated offline suite**: `125/125` passing CPU tests across all 4 layers (`core-harness` 7, `backend` 80, `vla-runtime` 13, `frontend` Vitest 25), strict `tsc --noEmit` + Vite production build, and `make audit-oss` (`0` violations).
+- **Physical SO-101 real-hardware validation**: Completed live closed-loop sorting smoke runs with `SmolVLA V2` (`27.1–28.3 Hz`, `4/4` picks completing with `early_stop_rest`, `1/1` unknown-object rejection) and live `carry_to_mat_and_release` safety preemption over `ZONE_BIN_1`. Structured 45-trial 3-model physical comparative benchmarking (`SmolVLA` vs `π₀.₅` vs `GR00T N1.7`) remains tracked separately.
+
+---
+
+## [1.4.1] - 2026-12-03
+
+### Added
+
+- Unified V2 three-model VLA manifest (`policies/MANIFEST.json`) with SHA-256 verification and `IDLE` zero-torque-drop hot-switching across **SmolVLA V2**, **π₀.₅ V2 Full-FT**, and **GR00T N1.7 V2**.
+- Direct side-by-side 3-model comparison panel in both 3D Factory Mode and Naive Mode with sequential `16 GB` VRAM guard.
+
+---
+
+## [1.4.0] - 2026-11-30
+
+### Added
+
+- 3D Factory Mode (`3d-factory` default) with Wasteland Alice VRM 1.0, 3-screen `TOP`/`WRIST`/`MAIN` monitor bay, and bidirectional zero-torque-drop switching with zero-WebGL Naive Mode (`React.lazy` isolated).
+- Strict thin voice front-end isolation (`allowed_scope="voice_front"`) for `gpt-realtime` and `gemini-3.8-live` alongside local CPU speech (`Silero VAD` + `SenseVoice` + `Kokoro v1.1`).
+- `/dev/shm` exclusive V4L2 camera relay (`already_oriented=True`) and `0600` local `.api.key/` secret isolation.
+
+---
+
+## [1.3.0] - 2026-11-28
+
+### Added
+
+- Initial three-package decoupled architecture (`core-harness/`, `backend/`, `vla-runtime/`), single-owner `SOFollower` actor thread, `<1 ms` `SIGUSR1` hold-position E-Stop, and 3-waypoint anti-scrape Return-to-Rest (`system0_retract.py`).
