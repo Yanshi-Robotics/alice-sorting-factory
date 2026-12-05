@@ -435,17 +435,16 @@ async def post_llm_probe(request: Request, payload: LlmProbeRequest | None = Non
     if provider == "ollama":
         url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
         try:
+            probe_payload: dict[str, Any] = {
+                "model": model,
+                "messages": [{"role": "user", "content": "Reply with OK."}],
+                "stream": False,
+                "options": {"num_predict": 8},
+            }
+            if "instruct" not in model.lower():
+                probe_payload["think"] = False
             async with client_factory(timeout=httpx.Timeout(connect=3.0, read=12.0, write=5.0, pool=5.0)) as client:
-                resp = await client.post(
-                    url,
-                    json={
-                        "model": model,
-                        "messages": [{"role": "user", "content": "Reply with OK."}],
-                        "stream": False,
-                        "think": False,
-                        "options": {"num_predict": 8},
-                    },
-                )
+                resp = await client.post(url, json=probe_payload)
             ms = round((time.monotonic() - t0) * 1000.0, 1)
             if resp.status_code != 200:
                 return {

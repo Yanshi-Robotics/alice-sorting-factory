@@ -13,7 +13,7 @@ from app.providers.vision.adaptive_supervisor import AdaptiveVisualRateControlle
 
 def test_p2_settings_unlocks_system2_ollama_and_stays_v141_compatible() -> None:
     base = AppRuntimeSettings()
-    assert base.ollama.vlm_model == "qwen3-vl:4b"
+    assert base.ollama.vlm_model == "qwen3-vl:4b-instruct"
     assert base.ollama.num_gpu == "auto"
     assert base.system2.profile == "local_first_hybrid"
     assert base.system2.cloud_fast_model == "gpt-5.4-mini"
@@ -90,7 +90,7 @@ def test_p2_router_profiles_vram_governor_circuit_breaker_and_blind_model_guard(
     s = AppRuntimeSettings()
     s.robot.policy_family = "smolvla"
     r1 = router.resolve_route("fast_react", s)
-    assert r1.provider == "ollama" and r1.model == "qwen3-vl:4b" and r1.degraded is False
+    assert r1.provider == "ollama" and r1.model == "qwen3-vl:4b-instruct" and r1.degraded is False
 
     # 2. Switch to Pi0.5 (8.0 GB) -> insufficient VRAM -> auto-failover to Cloud Fast API (gpt-5.4-mini)!
     s.robot.policy_family = "pi05"

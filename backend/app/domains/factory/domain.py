@@ -378,11 +378,47 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
 
         if skill_supervisor is not None and not is_direct_human_ui:
             sku_meta = profile.sku_map[sku_id]
+
+            async def _visual_supervise_tick(tick_ctx: dict[str, Any]) -> Any:
+                if not hasattr(vlm_inspector, "supervise_in_motion"):
+                    return None
+                if bool(getattr(supervisor, "is_dry_sim", False)):
+                    return None
+                settings_now = settings_store.get()
+                res_vis = await vlm_inspector.supervise_in_motion(
+                    requested_sku=sku_id,
+                    settings=settings_now,
+                    max_image_dim=min(512, int(getattr(settings_now.vlm, "max_image_dim", 512))),
+                )
+                if not res_vis.get("ok"):
+                    return None
+                from app.providers.vision.adaptive_supervisor import SupervisionTickResult
+
+                lat_ms = float(res_vis.get("latency_ms") or 0.0)
+                anom = str(res_vis.get("anomaly_class") or "none")
+                return SupervisionTickResult(
+                    tick_id=f"supv-{int(time.monotonic() * 1000)}",
+                    provider=str(res_vis.get("provider") or "ollama"),
+                    model=str(res_vis.get("model") or ""),
+                    tier="local_vlm" if str(res_vis.get("provider") or "") == "ollama" else "cloud_fast",
+                    configured_hz=float(settings_now.system2.vlm_supervise_active_hz),
+                    measured_rolling_hz=round(1000.0 / max(1.0, lat_ms), 2) if lat_ms > 0 else 0.0,
+                    instant_hz=round(1000.0 / max(1.0, lat_ms), 2) if lat_ms > 0 else 0.0,
+                    latency_ms=lat_ms,
+                    status="anomaly" if anom != "none" else "ok",
+                    anomaly_class=anom,  # type: ignore[arg-type]
+                    gripper_loaded=bool(res_vis.get("gripper_loaded")),
+                    gripped_sku=str(res_vis.get("gripped_sku") or "none"),
+                    world_version=int(tick_ctx.get("world_version") or 0),
+                    summary=str(res_vis.get("notes") or ""),
+                )
+
             res = await skill_supervisor.execute_supervised_pick(
                 sku_id=sku_id,
                 target_bin=sku_meta.target_bin,
                 max_duration_s=float(max_dur) if max_dur is not None else None,
                 reason=reason,
+                visual_supervise_fn=_visual_supervise_tick,
             )
         else:
             res = await supervisor.execute_single_vla_pick(

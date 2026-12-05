@@ -333,10 +333,11 @@ class OpenAICompatLLMProvider:
                 "model": eff_model,
                 "messages": eff_messages,
                 "stream": bool(can_stream),
-                "think": not settings.ollama.disable_thinking,
                 "keep_alive": settings.ollama.keep_alive,
                 "options": ol_options,
             }
+            if "instruct" not in eff_model.lower():
+                payload["think"] = not settings.ollama.disable_thinking
             if can_stream and tools:
                 payload["tools"] = tools
             elif not can_stream and json_schema is not None:
@@ -907,15 +908,17 @@ class OllamaNativeLLMPlugin:
         }
         if eff_num_gpu >= 0:
             ol_options["num_gpu"] = eff_num_gpu
-        return {
+        payload: dict[str, Any] = {
             "model": settings.ollama.chat_model,
             "messages": messages,
             "stream": False,
-            "think": not settings.ollama.disable_thinking,
             "format": ALICE_DIALOGUE_SCHEMA,
             "keep_alive": settings.ollama.keep_alive,
             "options": ol_options,
         }
+        if "instruct" not in settings.ollama.chat_model.lower():
+            payload["think"] = not settings.ollama.disable_thinking
+        return payload
 
     async def complete(
         self,

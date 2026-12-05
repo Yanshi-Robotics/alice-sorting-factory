@@ -60,9 +60,8 @@ DEFAULT_SKU_REGISTRY: dict[str, SkuConceptEntry] = {
         short_name_en="Macadamia Crisp",
         color_hex="#9c6644",
         vlm_visual_cue=(
-            "guoren (夏威夷果仁酥 / Bin-01): shorter solid warm-BROWN/caramel matte rectangular snack pouch "
-            "printed '夏威夷果仁酥' (NO clear speckled seed window, NO cream-white end bands, NO black round seal; "
-            "destined for the LEFT white sorting bin)"
+            "guoren (夏威夷果仁酥 / Bin-01): compact shiny metallic copper/caramel-brown pillow pouch printed "
+            "'来伊份 LYFEN 夏威夷果仁 酥酥脆' with a cream oval '焦糖味' badge and narrow front window (solid brown back; LEFT bin)"
         ),
         vla_canonical_instruction="Put the brown macadamia snack into the left box.",
         aliases=(
@@ -83,9 +82,8 @@ DEFAULT_SKU_REGISTRY: dict[str, SkuConceptEntry] = {
         short_name_en="Pumpkin Seed Crisp",
         color_hex="#4d9b6a",
         vlm_visual_cue=(
-            "nangua (南瓜仁酥 / Bin-02): longer rectangular clear-window pouch with orange-brown serrated crimp ends, "
-            "cream-white end bands ('来伊份 LYFEN'), dark round '原香' seal, and visible speckled olive-green/tan "
-            "pumpkin seed crisp bar printed '南瓜仁酥' inside (destined for the MIDDLE white sorting bin)"
+            "nangua (南瓜仁酥 / Bin-02): long NARROW rectangular clear-window pouch with orange-red serrated crimp ends, "
+            "cream-white end bands ('来伊份 LYFEN'), dark round '原香' seal, and a speckled olive-green/tan seed bar printed '南瓜仁酥' (MIDDLE bin)"
         ),
         vla_canonical_instruction="Put the pumpkin seed crisp into the middle box.",
         aliases=(
@@ -106,8 +104,8 @@ DEFAULT_SKU_REGISTRY: dict[str, SkuConceptEntry] = {
         short_name_en="Yellow Twist Snack",
         color_hex="#e0a938",
         vlm_visual_cue=(
-            "mahua (小麻花 / Bin-03): wider clear pouch with bright YELLOW serrated crimp ends "
-            "containing golden twisted dough sticks printed '小麻花' (destined for the RIGHT white sorting bin)"
+            "mahua (小麻花 / Bin-03): WIDE near-square plump clear pouch (~2x wider than nangua) with pale butter-YELLOW "
+            "serrated crimp ends, cream-white vertical '来伊份 LYFEN 小麻花 原味' label box, and thick golden twisted dough sticks inside (RIGHT bin)"
         ),
         vla_canonical_instruction="Put the yellow twist snack into the right box.",
         aliases=(
@@ -413,6 +411,11 @@ def compile_vlm_station_prompt(
     bin_names = ", ".join(b.short_en or b.bin_id.upper() for b in active.bins)
     bin_fields = ", ".join(f"`{b.schema_field}`" for b in active.bins)
     sku_fields = ", ".join(f"`{s.sku_id}`" for s in active.skus)
+    example_fields = ", ".join(
+        [f'"{s.sku_id}": 0' for s in active.skus]
+        + [f'"{b.schema_field}": 0' for b in active.bins]
+        + ['"unknown_objects": []', '"confidence": 0.95', '"notes": "简短中文判定依据"']
+    )
     view_intro = (
         f"You receive ONLY the two robot camera views (never any third-person camera):\n"
         f"- Image 1 (`TOP`): overhead camera looking straight down at the green cutting mat and the sorting bins ({bin_names}).\n"
@@ -442,11 +445,9 @@ def compile_vlm_station_prompt(
         "- List an item in `unknown_objects` ONLY when a genuine, unmistakable non-target foreign object (e.g., phone, pen, keys, cup) "
         "is clearly placed flat inside the green gridded mat workspace; otherwise return `unknown_objects: []`.\n"
         "VISUAL ANALYSIS TRANSPARENCY (`notes` field — REQUIRED):\n"
-        "- In `notes`, write a concrete 2-3 sentence observation in Chinese explaining: "
-        "(1) `TOP俯视` what is seen on the green mat (color/packaging/position) and inside Left/Middle/Right bins; "
-        "(2) `WRIST腕部` close-up details confirming text/packaging (if WRIST image is present); "
-        "(3) `判定依据` why you determined each SKU count (or confirmed the mat is empty).\n"
-        "Return ONLY strict JSON matching the schema."
+        "- In `notes`, write 1-2 concise sentences in Chinese stating what is on the green mat (`TOP`+`WRIST`) and why you chose each count.\n"
+        "Return ONLY a single flat JSON object with EXACTLY these top-level keys (no wrapper object, no markdown):\n"
+        f"{{{example_fields}}}"
     )
     if mode == "verify" and expected_sku is not None and expected_sku in active.sku_map:
         entry = active.sku_map[expected_sku]
@@ -456,3 +457,31 @@ def compile_vlm_station_prompt(
             f"has left the green mat and entered the {entry.target_bin.upper()} bin."
         )
     return base
+
+
+def compile_vlm_supervision_prompt(profile: StationProfileSpec | None = None) -> str:
+    """Compile the KV-cache-friendly static System-2 0.5-1.0 Hz in-motion visual supervision prompt.
+
+    Keep the dynamic `ACTIVE TARGET SKU` in the user message so Ollama/llama.cpp retains 100%
+    KV prefix cache across consecutive supervision ticks.
+    """
+    active = profile or DEFAULT_STATION_PROFILE
+    cues = "\n".join(f"- {entry.vlm_visual_cue}" for entry in active.skus)
+    sku_enum = "|".join(f'"{s.sku_id}"' for s in active.skus) + '|"none"'
+    return (
+        f"You are Alice's 0.5-1.0 Hz real-time visual safety supervisor for SO-101 sorting (profile `{active.profile_id}`).\n"
+        "SKU visual cues:\n"
+        f"{cues}\n"
+        "Inspect the attached TOP (overhead) and WRIST (close-up gripper) camera frames.\n"
+        "Return ONLY a compact single-line JSON object with keys:\n"
+        f'{{"gripper_loaded":false,"gripped_sku":{sku_enum},"hand_present":false,'
+        '"anomaly_class":"none"|"HAND_INTRUSION"|"WRONG_SKU_GRASPED"|"COLLISION_OR_JAM","notes":"简短结论"}\n'
+        "Rules:\n"
+        "1. NEVER mistake the white/ivory 3D-printed SO-101 robot arm or two-finger gripper jaws for a human hand! "
+        "Set `hand_present=true` and `anomaly_class='HAND_INTRUSION'` ONLY if a real human hand/fingers/forearm enters the workspace.\n"
+        "2. Set `gripper_loaded=true` ONLY when a snack pouch is visibly gripped closed inside the robot jaws (check WRIST close-up!). "
+        "Open jaws hovering over a flat pouch on the mat means `gripper_loaded=false`.\n"
+        "3. Compare `gripped_sku` against the `ACTIVE TARGET SKU` in the user message: if `gripper_loaded=true` and `gripped_sku` differs "
+        "from the active target, set `anomaly_class='WRONG_SKU_GRASPED'`.\n"
+        "4. Otherwise if the robot is performing a normal pick/carry/retract with no human hand, set `anomaly_class='none'`."
+    )

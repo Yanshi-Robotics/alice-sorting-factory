@@ -33,11 +33,16 @@ class ModelCapability:
 
 
 MODEL_CAPABILITY_TABLE: dict[str, ModelCapability] = {
-    "ollama:qwen3-vl:2b": ModelCapability("ollama", "qwen3-vl:2b", True, True, True, est_vram_gb=3.2, is_local=True),
-    "ollama:qwen3-vl:4b": ModelCapability("ollama", "qwen3-vl:4b", True, True, True, est_vram_gb=4.8, is_local=True),
-    "ollama:qwen3-vl:8b": ModelCapability("ollama", "qwen3-vl:8b", True, True, True, est_vram_gb=8.2, is_local=True),
-    "ollama:alice-sys2-vlm:2b": ModelCapability("ollama", "alice-sys2-vlm:2b", True, True, True, est_vram_gb=3.2, is_local=True),
-    "ollama:alice-sys2-vlm:4b": ModelCapability("ollama", "alice-sys2-vlm:4b", True, True, True, est_vram_gb=4.8, is_local=True),
+    "ollama:qwen3-vl:2b-instruct": ModelCapability("ollama", "qwen3-vl:2b-instruct", True, True, True, est_vram_gb=2.6, is_local=True),
+    "ollama:qwen3-vl:4b-instruct": ModelCapability("ollama", "qwen3-vl:4b-instruct", True, True, True, est_vram_gb=4.2, is_local=True),
+    "ollama:qwen3-vl:8b-instruct": ModelCapability("ollama", "qwen3-vl:8b-instruct", True, True, True, est_vram_gb=7.4, is_local=True),
+    "ollama:qwen3-vl:2b": ModelCapability("ollama", "qwen3-vl:2b", True, True, False, est_vram_gb=2.8, is_local=True),
+    "ollama:qwen3-vl:4b": ModelCapability("ollama", "qwen3-vl:4b", True, True, False, est_vram_gb=4.2, is_local=True),
+    "ollama:qwen3-vl:8b": ModelCapability("ollama", "qwen3-vl:8b", True, True, False, est_vram_gb=7.6, is_local=True),
+    "ollama:alice-sys2-qwen3vl-4b-instruct:v1": ModelCapability("ollama", "alice-sys2-qwen3vl-4b-instruct:v1", True, True, True, est_vram_gb=4.2, is_local=True),
+    "ollama:alice-qwen3-vl-4b-sys2:v1": ModelCapability("ollama", "alice-qwen3-vl-4b-sys2:v1", True, True, True, est_vram_gb=4.2, is_local=True),
+    "ollama:alice-sys2-vlm:2b": ModelCapability("ollama", "alice-sys2-vlm:2b", True, True, True, est_vram_gb=2.8, is_local=True),
+    "ollama:alice-sys2-vlm:4b": ModelCapability("ollama", "alice-sys2-vlm:4b", True, True, True, est_vram_gb=4.2, is_local=True),
     "ollama:qwen3:4b": ModelCapability("ollama", "qwen3:4b", False, True, True, est_vram_gb=3.0, is_local=True),
     "openai:gpt-5.4-mini": ModelCapability("openai", "gpt-5.4-mini", True, True, True, est_vram_gb=0.0, is_local=False),
     "openai:gpt-5.4": ModelCapability("openai", "gpt-5.4", True, True, True, est_vram_gb=0.0, is_local=False),

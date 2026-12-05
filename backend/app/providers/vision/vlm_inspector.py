@@ -30,6 +30,7 @@ from factory_harness import (
     StationProfileSpec,
     build_vlm_station_json_schema,
     compile_vlm_station_prompt,
+    compile_vlm_supervision_prompt,
 )
 
 from app.infra.secrets import load_key_in_memory, record_working_proxy, resolve_proxy_candidates
@@ -629,11 +630,13 @@ class VlmInventoryService:
         eff_num_gpu, clamped = effective_ollama_num_gpu(settings)
         ol_options: dict[str, Any] = {
             "num_ctx": settings.ollama.num_ctx,
+            "num_predict": 384,
+            "repeat_penalty": 1.05,
             "temperature": 0.0,
         }
         if eff_num_gpu >= 0:
             ol_options["num_gpu"] = eff_num_gpu
-        payload = {
+        payload: dict[str, Any] = {
             "model": settings.ollama.vlm_model,
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -644,11 +647,12 @@ class VlmInventoryService:
                 },
             ],
             "stream": False,
-            "think": not settings.ollama.disable_thinking,
-            "format": json_schema,
+            "format": "json",
             "keep_alive": settings.ollama.keep_alive,
             "options": ol_options,
         }
+        if "instruct" not in settings.ollama.vlm_model.lower():
+            payload["think"] = not settings.ollama.disable_thinking
         url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
         try:
             async with self._client_factory(timeout=settings.vlm.timeout_s) as client:
@@ -665,4 +669,128 @@ class VlmInventoryService:
             "num_gpu": eff_num_gpu,
             "num_gpu_clamped": clamped,
             "raw_response_text": content,
+        }
+
+    async def supervise_in_motion(
+        self,
+        *,
+        requested_sku: str,
+        settings: AppRuntimeSettings,
+        backend_override: str | None = None,
+        model_override: str | None = None,
+        max_image_dim: int = 448,
+    ) -> dict[str, Any]:
+        """Run one KV-cache-friendly 0.5-1.0 Hz in-motion visual safety supervision tick (TOP + WRIST)."""
+        t0 = time.monotonic()
+        top_bytes, wrist_bytes = await asyncio.gather(
+            asyncio.to_thread(self._camera_hub.capture_jpeg, "top"),
+            asyncio.to_thread(self._camera_hub.capture_jpeg, "wrist"),
+        )
+        if top_bytes is None:
+            return {"ok": False, "error": "top_camera_offline"}
+        images: list[tuple[str, str]] = [
+            ("top", base64.b64encode(_downscale_jpeg_bytes(top_bytes, max_image_dim)).decode("ascii"))
+        ]
+        if wrist_bytes is not None:
+            images.append(
+                ("wrist", base64.b64encode(_downscale_jpeg_bytes(wrist_bytes, max_image_dim)).decode("ascii"))
+            )
+        sys_prompt = compile_vlm_supervision_prompt(profile=self._profile)
+        user_text = f"ACTIVE TARGET SKU: `{requested_sku}`. Inspect TOP + WRIST and return strict compact JSON."
+        backend = (backend_override or settings.vlm.backend or "ollama").strip().lower()
+        model = (
+            model_override
+            or (
+                settings.ollama.vlm_model
+                if backend == "ollama"
+                else settings.vlm.openai_model
+                if backend == "openai"
+                else settings.vlm.deepseek_model
+                if backend == "deepseek"
+                else settings.vlm.gemini_model
+            )
+        )
+        raw_txt = ""
+        try:
+            if backend == "ollama":
+                eff_num_gpu, _ = effective_ollama_num_gpu(settings)
+                ol_opts: dict[str, Any] = {
+                    "num_ctx": settings.ollama.num_ctx,
+                    "num_predict": 160,
+                    "repeat_penalty": 1.05,
+                    "temperature": 0.0,
+                }
+                if eff_num_gpu >= 0:
+                    ol_opts["num_gpu"] = eff_num_gpu
+                payload: dict[str, Any] = {
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_text, "images": [b64 for _, b64 in images]},
+                    ],
+                    "stream": False,
+                    "format": "json",
+                    "keep_alive": settings.ollama.keep_alive,
+                    "options": ol_opts,
+                }
+                if "instruct" not in model.lower():
+                    payload["think"] = not settings.ollama.disable_thinking
+                url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
+                async with self._client_factory(timeout=min(15.0, float(settings.vlm.timeout_s))) as client:
+                    resp = await client.post(url, json=payload)
+                if resp.status_code != 200:
+                    return {"ok": False, "error": f"ollama_http_{resp.status_code}", "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+                raw_txt = str(((resp.json().get("message") or {}).get("content")) or "")
+            else:
+                api_key = load_key_in_memory(backend)
+                url = (
+                    "https://api.deepseek.com/chat/completions"
+                    if backend == "deepseek"
+                    else "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                    if backend == "gemini"
+                    else "https://api.openai.com/v1/chat/completions"
+                )
+                u_parts: list[dict[str, Any]] = [{"type": "text", "text": user_text}] + [
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "low"}}
+                    for _, b64 in images
+                ]
+                payload = {
+                    "model": model,
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": u_parts}],
+                }
+                if backend == "deepseek" and "flash" in model.lower():
+                    payload["thinking"] = {"type": "disabled"}
+                if backend == "openai" and model.lower().startswith(("gpt-5", "gpt-6")):
+                    payload["reasoning_effort"] = "none" if model.lower().startswith("gpt-5") else "low"
+                for proxy in resolve_proxy_candidates(settings.proxy_mode, settings.socks5_proxy_url, provider=backend):
+                    try:
+                        async with self._client_factory(proxy=proxy, timeout=min(20.0, float(settings.vlm.timeout_s))) as client:
+                            resp = await client.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
+                        record_working_proxy(backend, proxy)
+                        if resp.status_code == 200:
+                            raw_txt = str(((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                        break
+                    except Exception:
+                        continue
+            parsed = json.loads(_extract_json_object(raw_txt))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+
+        ms = round((time.monotonic() - t0) * 1000.0, 1)
+        hand = bool(parsed.get("hand_present", False))
+        anom = str(parsed.get("anomaly_class") or "none")
+        if hand and anom == "none":
+            anom = "HAND_INTRUSION"
+        return {
+            "ok": True,
+            "provider": backend,
+            "model": model,
+            "latency_ms": ms,
+            "gripper_loaded": bool(parsed.get("gripper_loaded", False)),
+            "gripped_sku": str(parsed.get("gripped_sku") or "none"),
+            "hand_present": hand,
+            "anomaly_class": anom,
+            "notes": str(parsed.get("notes") or ""),
         }
