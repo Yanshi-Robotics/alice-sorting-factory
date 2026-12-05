@@ -21,6 +21,7 @@ import numpy as np
 
 from factory_harness import OcclusionState, WorkspaceSentinelMetrics
 from app.core.world_state import WorldStateEngine
+from app.infra.settings import get_safety_level_preset
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +31,12 @@ class SentinelConfig:
     target_hz: float = 5.0
     # Normalized green-mat ROI [y0, y1, x0, x1] calibrated to SO-101 overhead TOP view (excludes 3 bottom white bins & far-left paddle)
     mat_roi_norm: tuple[float, float, float, float] = (0.04, 0.56, 0.20, 0.85)
-    # Skin/hand intrusion thresholds inside green-mat ROI
-    hand_blob_ratio_threshold: float = 0.035
-    hand_oversized_single_frame_ratio: float = 0.080
-    hand_confirm_frames: int = 2
+    # Skin/hand intrusion thresholds inside green-mat ROI (balanced default)
+    hand_blob_ratio_threshold: float = 0.055
+    hand_oversized_single_frame_ratio: float = 0.095
+    hand_confirm_frames: int = 3
     hand_clear_hold_s: float = 0.75
+    hand_min_cr_motion: float = 150.0
     # Mat-change & settle thresholds
     mat_diff_threshold: float = 0.055
     motion_settle_threshold: float = 0.015
@@ -51,12 +53,14 @@ class VisualAndKinematicSentinel:
         world_state: WorldStateEngine,
         is_hardware_connected: Callable[[], bool] | None = None,
         is_arm_in_rest: Callable[[], bool] | None = None,
+        settings_store: Any | None = None,
         config: SentinelConfig | None = None,
     ) -> None:
         self._camera_hub = camera_hub
         self._world_state = world_state
         self._is_hardware_connected = is_hardware_connected or (lambda: False)
         self._is_arm_in_rest = is_arm_in_rest or (lambda: True)
+        self._settings_store = settings_store
         self._cfg = config or SentinelConfig()
 
         self._task: asyncio.Task[None] | None = None
@@ -66,9 +70,11 @@ class VisualAndKinematicSentinel:
         # Stateful frame memory (all lightweight <= 320x240 numpy arrays)
         self._prev_roi_gray: np.ndarray | None = None
         self._baseline_roi_bgr: np.ndarray | None = None
+        self._static_warm_mask: np.ndarray | None = None
         self._hand_streak: int = 0
         self._hand_active: bool = False
         self._hand_clear_since: float | None = None
+        self._mat_diff_streak: int = 0
         self._mat_changed_pending: bool = False
         self._mat_stable_since: float | None = None
         self._frame_times: deque[float] = deque(maxlen=25)
@@ -81,13 +87,58 @@ class VisualAndKinematicSentinel:
     def is_running(self) -> bool:
         return self._running and self._task is not None and not self._task.done()
 
+    def _live_hand_thresholds(self) -> tuple[float, float, int, float]:
+        if self._settings_store is not None:
+            try:
+                lvl = str(getattr(self._settings_store.get().system2, "safety_level", "balanced") or "balanced")
+                p = get_safety_level_preset(lvl)
+                return (
+                    float(p["hand_blob_ratio_threshold"]),
+                    float(p["hand_oversized_single_frame_ratio"]),
+                    int(p["hand_confirm_frames"]),
+                    float(p["hand_min_cr_motion"]),
+                )
+            except Exception:
+                pass
+        return (
+            float(self._cfg.hand_blob_ratio_threshold),
+            float(self._cfg.hand_oversized_single_frame_ratio),
+            int(self._cfg.hand_confirm_frames),
+            float(self._cfg.hand_min_cr_motion),
+        )
+
     def reset_baseline(self, frame_bgr: np.ndarray | None = None) -> None:
         if frame_bgr is not None:
             self._baseline_roi_bgr = self._extract_roi(frame_bgr)
         else:
             self._baseline_roi_bgr = None
+        self._static_warm_mask = None
+        self._mat_diff_streak = 0
         self._mat_changed_pending = False
         self._mat_stable_since = None
+
+    @staticmethod
+    def _extract_static_interior_warm_mask(raw_skin_mask: np.ndarray) -> np.ndarray:
+        """Capture small interior warm blobs (e.g. copper-brown guoren pouches) resting calmly on the mat."""
+        rh, rw = raw_skin_mask.shape[:2]
+        roi_area = float(max(1, rh * rw))
+        u8 = (raw_skin_mask.astype(np.uint8)) * 255
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        u8 = cv2.morphologyEx(u8, cv2.MORPH_OPEN, k)
+        u8 = cv2.morphologyEx(u8, cv2.MORPH_CLOSE, k)
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(u8, connectivity=8)
+        out = np.zeros((rh, rw), dtype=bool)
+        margin = 6
+        for lbl in range(1, num_labels):
+            x, y, bw, bh, area = stats[lbl]
+            br = float(area) / roi_area
+            touches_edge = (x <= margin) or ((x + bw) >= (rw - margin)) or ((y + bh) >= (rh - margin))
+            if (not touches_edge) and br < 0.065:
+                out |= labels == lbl
+        if np.any(out):
+            dil_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+            out = cv2.dilate(out.astype(np.uint8) * 255, dil_k) > 0
+        return out
 
     def _extract_roi(self, frame_bgr: np.ndarray) -> np.ndarray:
         h, w = frame_bgr.shape[:2]
@@ -135,12 +186,12 @@ class VisualAndKinematicSentinel:
 
         # Green mat mask (H in [35..98], saturated)
         green_mask = (hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 98) & (hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 35)
-        # Matte white/silver robot arm links (low saturation, bright) or dark housings
-        white_arm_mask = (hsv[:, :, 1] < 55) & (hsv[:, :, 2] > 140)
+        # Matte white/cream/silver 3D-printed PLA SO-101 arm links (expanded warm-lamp saturation tolerance S<76)
+        white_arm_mask = (hsv[:, :, 1] < 76) & (hsv[:, :, 2] > 132)
         dark_mask = hsv[:, :, 2] < 62
 
-        # Human skin in YCrCb + HSV warm skin-hue band (higher Cr/S excludes warm-lit white PLA arm links)
-        skin_mask = (
+        # Human skin in YCrCb + HSV warm skin-hue band (excludes green mat, warm-lit PLA arm links, dark servos)
+        raw_skin_mask = (
             (ycrcb[:, :, 0] >= 85)
             & (ycrcb[:, :, 1] >= 142)
             & (ycrcb[:, :, 1] <= 178)
@@ -154,47 +205,67 @@ class VisualAndKinematicSentinel:
             & (~white_arm_mask)
             & (~dark_mask)
         )
+        # Subtract static warm snack pouches learned during quiet Rest baseline (e.g. copper-brown guoren on mat)
+        if self._static_warm_mask is not None and self._static_warm_mask.shape == raw_skin_mask.shape:
+            skin_mask = raw_skin_mask & (~self._static_warm_mask)
+        else:
+            skin_mask = raw_skin_mask
+
         skin_u8 = (skin_mask.astype(np.uint8)) * 255
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
         skin_u8 = cv2.morphologyEx(skin_u8, cv2.MORPH_OPEN, kernel)
         skin_u8 = cv2.morphologyEx(skin_u8, cv2.MORPH_CLOSE, kernel)
 
+        blob_thresh, oversized_thresh, confirm_frames, min_cr_motion = self._live_hand_thresholds()
+        eff_min_cr = min_cr_motion if not arm_in_rest else 145.0
+
         # Connected-component filter:
-        # - SO-101 arm base is bolted at TOP-CENTER; exclude small top-center-only blobs.
-        # - Human hand reaching onto the mat crosses LEFT/RIGHT/BOTTOM border or creates a large high-Cr mass (>=8% ROI).
+        # - SO-101 arm base is bolted at TOP-CENTER; exclude arm corridor blobs (both parked and reaching toward bins).
+        # - Real human hand reaching onto the mat crosses LEFT/RIGHT/BOTTOM border or creates a large high-Cr mass.
         num_labels, _labels, stats, _ = cv2.connectedComponentsWithStats(skin_u8, connectivity=8)
         hand_pixels = 0
         border_margin = 6
         for lbl in range(1, num_labels):
             x, y, bw, bh, area = stats[lbl]
             blob_ratio = float(area) / roi_area
-            if blob_ratio < 0.012:
+            if blob_ratio < 0.014:
                 continue
             touches_l = x <= border_margin
             touches_r = (x + bw) >= (rw - border_margin)
             touches_b = (y + bh) >= (rh - border_margin)
             touches_t = y <= border_margin
             cx = x + bw * 0.5
-            top_center_only = touches_t and not (touches_l or touches_r or touches_b) and (0.25 * rw <= cx <= 0.75 * rw)
-            if top_center_only and blob_ratio < 0.10:
-                continue
             sub_mask = skin_u8[y : y + bh, x : x + bw] > 0
             mean_cr = float(ycrcb[y : y + bh, x : x + bw, 1][sub_mask].mean()) if np.any(sub_mask) else 0.0
-            if (touches_l or touches_r or touches_b) and mean_cr >= 145.0:
+            # Exclude top-center arm base (when parked) AND narrow top-to-bottom arm corridor during motion
+            top_center_only = touches_t and not (touches_l or touches_r or touches_b) and (0.25 * rw <= cx <= 0.75 * rw)
+            if top_center_only and blob_ratio < 0.12:
+                continue
+            arm_corridor_in_motion = (
+                (not arm_in_rest)
+                and touches_t
+                and not (touches_l or touches_r)
+                and (0.18 * rw <= cx <= 0.82 * rw)
+                and blob_ratio < 0.14
+                and mean_cr < 156.0
+            )
+            if arm_corridor_in_motion:
+                continue
+            if (touches_l or touches_r or touches_b) and mean_cr >= eff_min_cr:
                 hand_pixels += int(area)
-            elif blob_ratio >= 0.080 and mean_cr >= 152.0:
+            elif blob_ratio >= max(0.085, oversized_thresh) and mean_cr >= max(152.0, eff_min_cr):
                 hand_pixels += int(area)
         hand_ratio = float(hand_pixels) / roi_area
 
         # Debounced hand intrusion state machine
         hand_started = False
         hand_cleared = False
-        raw_hand_hit = hand_ratio >= self._cfg.hand_blob_ratio_threshold
-        oversized_hit = hand_ratio >= self._cfg.hand_oversized_single_frame_ratio
+        raw_hand_hit = hand_ratio >= blob_thresh
+        oversized_hit = hand_ratio >= oversized_thresh
         if raw_hand_hit:
             self._hand_streak += 1
             self._hand_clear_since = None
-            if not self._hand_active and (oversized_hit or self._hand_streak >= self._cfg.hand_confirm_frames):
+            if not self._hand_active and (oversized_hit or self._hand_streak >= confirm_frames):
                 self._hand_active = True
                 hand_started = True
         else:
@@ -221,25 +292,38 @@ class VisualAndKinematicSentinel:
         if occ == "clear":
             if self._baseline_roi_bgr is None or self._baseline_roi_bgr.shape != roi.shape:
                 self._baseline_roi_bgr = roi.copy()
+                # Learn static warm snack regions already sitting calmly on the mat (exclude border-touching blobs)
+                self._static_warm_mask = self._extract_static_interior_warm_mask(raw_skin_mask)
             else:
                 abs_diff = cv2.absdiff(roi, self._baseline_roi_bgr)
                 mat_diff = float(np.mean(np.max(abs_diff, axis=2) > 26))
                 if mat_diff >= self._cfg.mat_diff_threshold:
-                    self._mat_changed_pending = True
+                    self._mat_diff_streak += 1
+                    if self._mat_diff_streak >= 2:
+                        self._mat_changed_pending = True
+                else:
+                    self._mat_diff_streak = 0
                 if self._mat_changed_pending:
                     if motion_energy <= self._cfg.motion_settle_threshold:
                         if self._mat_stable_since is None:
                             self._mat_stable_since = t_now
                         stable_for = max(0.0, t_now - self._mat_stable_since)
                         if stable_for >= self._cfg.mat_settle_hold_s:
-                            mat_settled = True
+                            # Guard against auto-exposure flicker: require persistent real change at settle time
+                            if mat_diff >= (self._cfg.mat_diff_threshold * 0.5):
+                                mat_settled = True
+                                self._baseline_roi_bgr = roi.copy()
+                                self._static_warm_mask = self._extract_static_interior_warm_mask(raw_skin_mask)
                             self._mat_changed_pending = False
+                            self._mat_diff_streak = 0
                             self._mat_stable_since = None
-                            self._baseline_roi_bgr = roi.copy()
                     else:
                         self._mat_stable_since = None
+                elif motion_energy <= self._cfg.motion_settle_threshold and self._static_warm_mask is None:
+                    self._static_warm_mask = self._extract_static_interior_warm_mask(raw_skin_mask)
         else:
             self._mat_stable_since = None
+            self._mat_diff_streak = 0
 
         # Measured sentinel Hz
         measured_hz = 0.0

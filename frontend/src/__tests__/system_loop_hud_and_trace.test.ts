@@ -160,4 +160,40 @@ describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
     expect(ollamaCatalog?.models[0]?.id).toBe('alice-sys2-qwen3vl-4b-instruct:v1')
     expect(ollamaCatalog?.models.every((m) => m.id.includes('-instruct'))).toBe(true)
   })
+
+  it('renders frosted-glass naive-main-tl variant with safety level chip and amber failover bar (v2.1 P0/P1/P2)', () => {
+    const htmlMainTl = renderToStaticMarkup(
+      createElement(SystemLoopMiniHud, {
+        loopState: {
+          ...activeState,
+          safetyLevel: 'strict',
+          degraded: true,
+          degradationReason: 'vram_insufficient_fallback_openai',
+        },
+        activePolicyLabel: 'SmolVLA V2',
+        activeVlmLabel: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        variant: 'naive-main-tl',
+        safetyLevel: 'strict',
+      }),
+    )
+    expect(htmlMainTl).toContain('variant-naive-main-tl')
+    expect(htmlMainTl).toContain('sys-loop-safety-chip lvl-strict')
+    expect(htmlMainTl).toContain('严格')
+    expect(htmlMainTl).toContain('sys-loop-degrade-bar')
+    expect(htmlMainTl).toContain('已自动降级')
+
+    const htmlRelaxedEn = renderToStaticMarkup(
+      createElement(SystemLoopMiniHud, {
+        loopState: { ...activeState, degraded: false },
+        activePolicyLabel: 'SmolVLA V2',
+        activeVlmLabel: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        variant: 'naive-main-tl',
+        safetyLevel: 'relaxed',
+        isEn: true,
+      }),
+    )
+    expect(htmlRelaxedEn).toContain('lvl-relaxed')
+    expect(htmlRelaxedEn).toContain('Relaxed')
+    expect(htmlRelaxedEn).not.toContain('sys-loop-degrade-bar')
+  })
 })

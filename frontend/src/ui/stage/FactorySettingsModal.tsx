@@ -548,6 +548,31 @@ export function FactorySettingsModal({
                       </select>
                     </div>
 
+                    <div className="settings-field">
+                      <label>安全监督等级（Tier-2A 手部哨兵 & L1 碰撞门槛）</label>
+                      <select
+                        className="settings-select"
+                        value={draft.system2?.safety_level ?? 'balanced'}
+                        onChange={(e) => {
+                          const lvl = e.target.value as 'relaxed' | 'balanced' | 'strict' | 'paranoid'
+                          const handAct = lvl === 'relaxed' ? 'warn_only' : lvl === 'paranoid' ? 'estop' : 'pause_hold'
+                          setDraft((p) => ({
+                            ...p,
+                            system2: {
+                              ...(p.system2 ?? {}),
+                              safety_level: lvl,
+                              human_intrusion_action: handAct,
+                            },
+                          }))
+                        }}
+                      >
+                        <option value="relaxed">宽松 · 演示（人手仅告警不打断，仅严重过载锁止）</option>
+                        <option value="balanced">平衡 · 推荐（排除暖光臂与静态零食，真手安全回垫）</option>
+                        <option value="strict">严格 · 护栏（2 帧快响人手入侵，更低过载门槛）</option>
+                        <option value="paranoid">最高警觉 · 急停级（人手/异常即硬件急停锁位）</option>
+                      </select>
+                    </div>
+
                     {draft.vlm.backend === 'openai' && (
                       <>
                         <div className="settings-field">

@@ -197,6 +197,12 @@ ARM_JOINT_NAMES: tuple[str, ...] = (
     "wrist_roll.pos",
 )
 
+PRIMARY_ARM_JOINT_NAMES: tuple[str, ...] = (
+    "shoulder_pan.pos",
+    "shoulder_lift.pos",
+    "elbow_flex.pos",
+)
+
 
 def detect_collision_or_jam(
     joints_deg: Mapping[str, float],
@@ -204,11 +210,18 @@ def detect_collision_or_jam(
     commanded_deg: Mapping[str, float] | None = None,
     joint_loads_pct: Mapping[str, float] | None = None,
     joint_currents_ma: Mapping[str, float] | None = None,
-    tracking_err_threshold_deg: float = 22.0,
-    load_threshold_pct: float = 82.0,
+    tracking_err_threshold_deg: float = 38.0,
+    load_threshold_pct: float = 85.0,
     current_threshold_ma: float = 1400.0,
+    tracking_err_min_load_pct: float = 35.0,
+    check_wrist_tracking: bool = False,
 ) -> tuple[bool, str]:
-    """Deterministic hardware-level collision / mechanical jam detector for arm joints 1..5."""
+    """Deterministic hardware-level collision / mechanical jam detector for arm joints 1..5.
+
+    - Primary load-bearing joints (`shoulder_pan`, `shoulder_lift`, `elbow_flex`) guard tracking stalls.
+    - Light wrist rotation (`wrist_roll`) fast flips with low motor load NEVER false-trigger L1 collision
+      unless `check_wrist_tracking=True` (paranoid level) or motor load/current itself exceeds hard limits.
+    """
     if joint_loads_pct:
         for j in ARM_JOINT_NAMES:
             val = abs(float(joint_loads_pct.get(j, 0.0)))
@@ -219,11 +232,17 @@ def detect_collision_or_jam(
             val = abs(float(joint_currents_ma.get(j, 0.0)))
             if val >= current_threshold_ma:
                 return True, f"arm_overcurrent:{j}={val:.0f}mA>=threshold({current_threshold_ma:.0f}mA)"
-    if commanded_deg:
-        for j in ARM_JOINT_NAMES:
+    if commanded_deg and tracking_err_threshold_deg < 360.0:
+        checked_joints = ARM_JOINT_NAMES if check_wrist_tracking else PRIMARY_ARM_JOINT_NAMES
+        has_load_telemetry = bool(joint_loads_pct)
+        for j in checked_joints:
             if j in joints_deg and j in commanded_deg:
                 err = abs(float(joints_deg[j]) - float(commanded_deg[j]))
                 if err >= tracking_err_threshold_deg:
+                    if has_load_telemetry:
+                        j_load = abs(float((joint_loads_pct or {}).get(j, 0.0)))
+                        if j_load < tracking_err_min_load_pct:
+                            continue
                     return True, f"arm_tracking_stall:{j}_err={err:.1f}deg>=threshold({tracking_err_threshold_deg:.0f}deg)"
     return False, ""
 

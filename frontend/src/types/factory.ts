@@ -256,6 +256,19 @@ export interface RunDetailResponse {
   audio_tracks: Array<Record<string, unknown>>
 }
 
+export type SafetySupervisionLevel = 'relaxed' | 'balanced' | 'strict' | 'paranoid'
+
+export interface System2RuntimeSettings {
+  profile?: 'local_first_hybrid' | 'local_offline' | 'cloud_api_edge' | 'remote_lan_vlm'
+  fast_provider?: 'ollama' | 'openai' | 'deepseek' | 'gemini'
+  fast_model?: string
+  safety_level?: SafetySupervisionLevel
+  human_intrusion_action?: 'pause_hold' | 'estop' | 'warn_only'
+  sentinel_hz?: number
+  vlm_supervise_active_hz?: number
+  vlm_supervise_watch_hz?: number
+}
+
 export interface AppRuntimeSettings {
   startup: {
     auto_enter_on_pass: boolean
@@ -314,6 +327,7 @@ export interface AppRuntimeSettings {
     timeout_s: number
     max_image_dim: number
   }
+  system2?: System2RuntimeSettings
   cameras: {
     tabletop_source: 'simulation' | 'camera'
     user: string | null
@@ -763,6 +777,7 @@ export interface ConfigCheckActiveSummary {
   language?: LanguageMode
   local_speech_ready?: boolean
   policy_id: string
+  safety_level?: SafetySupervisionLevel
   max_duration_s?: number
   stop_on_rest?: boolean
   slice_timeout_s?: number

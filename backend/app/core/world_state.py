@@ -9,6 +9,7 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
+from app.infra.settings import get_safety_level_preset
 from factory_harness import (
     ActiveSkillState,
     AnomalyClass,
@@ -48,12 +49,14 @@ class WorldStateEngine:
         *,
         event_bus: Any | None = None,
         run_recorder: Any | None = None,
+        settings_store: Any | None = None,
         zone_cfg: Mapping[str, Any] | None = None,
         event_ring_size: int = 48,
     ) -> None:
         self._lock = threading.RLock()
         self._event_bus = event_bus
         self._run_recorder = run_recorder
+        self._settings_store = settings_store
         self._zone_cfg = dict(zone_cfg) if zone_cfg else None
 
         self._world_version: int = 1
@@ -301,12 +304,24 @@ class WorldStateEngine:
                     gripper_loaded_est=self._active_skill.gripper_loaded_est,
                 )
 
-            # Hardware collision / jam detection (2 consecutive ticks debounce unless overload >= 95%)
+            # Hardware collision / jam detection calibrated to active safety_level (2-tick debounce)
+            safety_lvl = "balanced"
+            if self._settings_store is not None:
+                try:
+                    safety_lvl = str(getattr(self._settings_store.get().system2, "safety_level", "balanced") or "balanced")
+                except Exception:
+                    safety_lvl = "balanced"
+            sp = get_safety_level_preset(safety_lvl)
             is_col, col_reason = detect_collision_or_jam(
                 self._joints_deg,
                 commanded_deg=commanded_deg,
                 joint_loads_pct=joint_loads_pct,
                 joint_currents_ma=joint_currents_ma,
+                tracking_err_threshold_deg=float(sp["collision_tracking_err_deg"]),
+                load_threshold_pct=float(sp["collision_load_pct"]),
+                current_threshold_ma=float(sp["collision_current_ma"]),
+                tracking_err_min_load_pct=float(sp["collision_tracking_min_load_pct"]),
+                check_wrist_tracking=bool(sp["collision_check_wrist_tracking"]),
             )
             if is_col and worker_state in ("running_sort", "returning_rest"):
                 self._collision_consecutive += 1
@@ -473,8 +488,15 @@ class WorldStateEngine:
             occ: OcclusionState = self._sentinel.occlusion_state
             if not self._arm_in_rest and occ == "clear":
                 occ = "arm_over_mat"
+            cur_safety_lvl = "balanced"
+            if self._settings_store is not None:
+                try:
+                    cur_safety_lvl = str(getattr(self._settings_store.get().system2, "safety_level", "balanced") or "balanced")
+                except Exception:
+                    cur_safety_lvl = "balanced"
             return {
                 "world_version": self._world_version,
+                "safety_level": cur_safety_lvl,
                 "inventory_age_s": age,
                 "inventory": self._inventory.to_dict(),
                 "last_pick_delta": self._last_pick_delta.to_dict() if self._last_pick_delta else None,

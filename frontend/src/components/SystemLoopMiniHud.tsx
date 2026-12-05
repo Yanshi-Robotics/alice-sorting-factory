@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { SafetySupervisionLevel } from '../types/factory'
 
 export type ReactLoopStage = 'idle' | 'observe' | 'think' | 'act' | 'supervise'
 
@@ -9,6 +10,9 @@ export interface ReactLoopHudState {
   provider?: string
   model?: string
   note?: string
+  safetyLevel?: SafetySupervisionLevel
+  degraded?: boolean
+  degradationReason?: string
   worldVersion: number
   workspaceZone: string
   handPresent: boolean
@@ -27,10 +31,24 @@ export interface SystemLoopMiniHudProps {
   loopState: ReactLoopHudState
   activePolicyLabel: string
   activeVlmLabel: string
-  variant: 'naive-left-br' | '3d-left-bl'
+  variant: 'naive-main-tl' | 'naive-left-br' | '3d-left-bl'
   isEn?: boolean
+  safetyLevel?: SafetySupervisionLevel
   onClearCollisionLock?: () => void | Promise<void>
   clearingCollisionLock?: boolean
+}
+
+function formatSafetyLevelShort(level: SafetySupervisionLevel | undefined, isEn: boolean): string {
+  switch (level) {
+    case 'relaxed':
+      return isEn ? 'Relaxed' : '宽松'
+    case 'strict':
+      return isEn ? 'Strict' : '严格'
+    case 'paranoid':
+      return isEn ? 'Paranoid' : '急停级'
+    default:
+      return isEn ? 'Balanced' : '平衡'
+  }
 }
 
 const STAGES: Array<{ id: ReactLoopStage; zh: string; en: string; icon: string }> = [
@@ -68,11 +86,13 @@ export function SystemLoopMiniHud({
   activeVlmLabel,
   variant,
   isEn = false,
+  safetyLevel,
   onClearCollisionLock,
   clearingCollisionLock = false,
 }: SystemLoopMiniHudProps) {
   const [collapsed, setCollapsed] = useState<boolean>(false)
 
+  const effSafetyLevel = safetyLevel ?? loopState.safetyLevel ?? 'balanced'
   const isAlert = loopState.collisionHardLocked || loopState.estopLatched || loopState.handPresent
   const isEngaged = loopState.active || loopState.stage !== 'idle' || isAlert
 
@@ -159,6 +179,12 @@ export function SystemLoopMiniHud({
           )}
         </div>
         <div className="sys-loop-hd-right">
+          <span
+            className={`sys-loop-safety-chip lvl-${effSafetyLevel}`}
+            title={isEn ? `Safety level: ${effSafetyLevel}` : `当前安全监督等级：${formatSafetyLevelShort(effSafetyLevel, false)}`}
+          >
+            🛡 {formatSafetyLevelShort(effSafetyLevel, isEn)}
+          </span>
           {loopState.worldVersion > 0 && <span className="sys-loop-ver">v{loopState.worldVersion}</span>}
           <button
             type="button"
@@ -218,6 +244,12 @@ export function SystemLoopMiniHud({
           </span>
         </div>
       </div>
+
+      {loopState.degraded && (
+        <div className="sys-loop-degrade-bar" title={loopState.degradationReason || ''}>
+          ⚠ {isEn ? 'Failover active' : '已自动降级'} · {(loopState.degradationReason || 'router_failover').slice(0, 38)}
+        </div>
+      )}
 
       {loopState.collisionHardLocked && (
         <div className="sys-loop-alert-bar">

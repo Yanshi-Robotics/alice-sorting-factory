@@ -647,3 +647,159 @@ async def test_seam_b23_station_agent_bridge_publishes_live_steps(tmp_path: Path
     assert len(step_events) == 1
     assert step_events[0]["step"]["stage"] == "vlm_observe"
     assert step_events[0]["step_data"]["stage"] == "vlm_observe"
+
+
+def test_v21_p0_vram_governor_no_double_count_when_vla_and_vlm_resident(tmp_path: Path) -> None:
+    """P0: Prevent silent cloud failover when SmolVLA + Ollama 4B are already resident in VRAM (6.13 GB free)."""
+    store = SettingsStore(tmp_path / "settings.json", config_path=tmp_path / "config.yaml")
+    store.update(
+        {
+            "ai_provider": "ollama",
+            "ollama": {
+                "chat_model": "alice-sys2-qwen3vl-4b-instruct:v1",
+                "vlm_model": "alice-sys2-qwen3vl-4b-instruct:v1",
+            },
+            "vlm": {"backend": "ollama", "max_image_dim": 448, "detail": "low"},
+            "system2": {
+                "profile": "local_first_hybrid",
+                "fast_provider": "ollama",
+                "fast_model": "alice-sys2-qwen3vl-4b-instruct:v1",
+                "cloud_fast_provider": "openai",
+                "cloud_fast_model": "gpt-5.4-mini",
+            },
+            "robot": {"policy_id": "smolvla-sort-en3-96ep-v2"},
+        }
+    )
+    settings = store.get()
+
+    # Case 1: Both SmolVLA and Ollama 4B are already resident (matching 2026-12-05 live 6.13 GiB free)
+    router_resident = System2ProviderRouter(
+        vram_governor=VramGovernor(vram_probe=lambda: (6.13, 15.92)),
+        key_ready_checker=lambda _p: True,
+        ollama_ps_probe=lambda _url: {"alice-sys2-qwen3vl-4b-instruct:v1"},
+    )
+    d_fast = router_resident.resolve_route("fast_vision", settings, vla_already_loaded=True)
+    assert d_fast.provider == "ollama"
+    assert d_fast.model == "alice-sys2-qwen3vl-4b-instruct:v1"
+    assert d_fast.degraded is False
+    assert d_fast.vram_report["needed_gb"] == pytest.approx(0.8, abs=0.05)
+    assert d_fast.vram_report["vla_already_loaded"] is True
+    assert d_fast.vram_report["vlm_already_loaded"] is True
+
+    # Case 2: Cold load with SmolVLA already resident (6.13 GB free >= 4.2 + 1.2 = 5.4 GB) -> still fits!
+    router_cold_vlm = System2ProviderRouter(
+        vram_governor=VramGovernor(vram_probe=lambda: (6.13, 15.92)),
+        key_ready_checker=lambda _p: True,
+        ollama_ps_probe=lambda _url: set(),
+    )
+    d_cold = router_cold_vlm.resolve_route("fast_vision", settings, vla_already_loaded=True)
+    assert d_cold.provider == "ollama"
+    assert d_cold.degraded is False
+
+    # Case 3: Tight VRAM (3.0 GB free, VLM NOT resident, Pi0.5 loaded) -> degrades explicitly with visible reason
+    router_tight = System2ProviderRouter(
+        vram_governor=VramGovernor(vram_probe=lambda: (3.0, 15.92)),
+        key_ready_checker=lambda _p: True,
+        ollama_ps_probe=lambda _url: set(),
+    )
+    d_deg = router_tight.resolve_route("fast_vision", settings, vla_already_loaded=True)
+    assert d_deg.provider == "openai"
+    assert d_deg.degraded is True
+    assert d_deg.degradation_reason != ""
+
+
+def test_v21_p1_safety_level_presets_yaml_roundtrip_and_collision_wrist_guard(tmp_path: Path) -> None:
+    """P1: 4 safety supervision levels persist cleanly in YAML & unloaded wrist_roll lag never false-locks."""
+    from factory_harness.world_state import detect_collision_or_jam
+    from app.infra.settings import SAFETY_LEVEL_PRESETS, get_safety_level_preset
+
+    store = SettingsStore(tmp_path / "settings.json", config_path=tmp_path / "config.yaml")
+    for lvl in ("relaxed", "balanced", "strict", "paranoid"):
+        store.update({"system2": {"safety_level": lvl}})
+        reloaded = SettingsStore(tmp_path / "settings.json", config_path=tmp_path / "config.yaml")
+        assert reloaded.get().system2.safety_level == lvl
+        assert reloaded.get().system2.human_intrusion_action == SAFETY_LEVEL_PRESETS[lvl]["hand_action"]
+
+    # Unloaded fast wrist_roll flip (2026-12-05 13:59 real log: 32.1 deg lag, load=2%, current=0 mA)
+    unloaded_wrist_obs = {"wrist_roll.pos": 10.0, "shoulder_lift.pos": -60.0}
+    unloaded_wrist_cmd = {"wrist_roll.pos": 42.1, "shoulder_lift.pos": -60.5}
+    unloaded_loads = {"wrist_roll.pos": 2.0, "shoulder_lift.pos": 8.0}
+    unloaded_cur = {"wrist_roll.pos": 0.0, "shoulder_lift.pos": 50.0}
+
+    for lvl in ("relaxed", "balanced", "strict"):
+        p = get_safety_level_preset(lvl)
+        hit, _reason = detect_collision_or_jam(
+            unloaded_wrist_obs,
+            commanded_deg=unloaded_wrist_cmd,
+            joint_loads_pct=unloaded_loads,
+            joint_currents_ma=unloaded_cur,
+            load_threshold_pct=float(p["collision_load_pct"]),
+            current_threshold_ma=float(p["collision_current_ma"]),
+            tracking_err_threshold_deg=float(p["collision_tracking_err_deg"]),
+            tracking_err_min_load_pct=float(p["collision_tracking_min_load_pct"]),
+            check_wrist_tracking=bool(p["collision_check_wrist_tracking"]),
+        )
+        assert hit is False, f"Unloaded wrist_roll flip must not false-lock in {lvl}"
+
+    # Real primary-arm heavy stall (shoulder_lift 42 deg lag + 48% load) MUST trigger collision detection
+    p_bal = get_safety_level_preset("balanced")
+    hit_real, reason_real = detect_collision_or_jam(
+        {"shoulder_lift.pos": -60.0},
+        commanded_deg={"shoulder_lift.pos": -18.0},
+        joint_loads_pct={"shoulder_lift.pos": 48.0},
+        joint_currents_ma={"shoulder_lift.pos": 300.0},
+        load_threshold_pct=float(p_bal["collision_load_pct"]),
+        current_threshold_ma=float(p_bal["collision_current_ma"]),
+        tracking_err_threshold_deg=float(p_bal["collision_tracking_err_deg"]),
+        tracking_err_min_load_pct=float(p_bal["collision_tracking_min_load_pct"]),
+        check_wrist_tracking=bool(p_bal["collision_check_wrist_tracking"]),
+    )
+    assert hit_real is True
+    assert "shoulder_lift" in reason_real
+
+
+def test_v21_p1_sentinel_no_phantom_mat_settled_and_static_warm_pouch_safe(tmp_path: Path) -> None:
+    """P1: Single-frame flicker does not emit MAT_CHANGED_SETTLED(diff=0); static warm pouch does not false-alarm."""
+    store = SettingsStore(tmp_path / "settings.json", config_path=tmp_path / "config.yaml")
+    store.update({"system2": {"safety_level": "balanced"}})
+    ws = WorldStateEngine(settings_store=store)
+    sent = VisualAndKinematicSentinel(world_state=ws, camera_hub=None, settings_store=store)
+
+    # Synthetic green mat with a static copper-brown pouch (HSV ~ H=10, S=110, V=170) sitting in the middle
+    mat = _make_green_mat_bgr()
+    cv2.rectangle(mat, (270, 120), (350, 175), (85, 118, 175), -1)  # BGR copper-brown pouch
+    noisy = mat.copy()
+    cv2.rectangle(noisy, (160, 80), (220, 130), (255, 255, 255), -1)  # single-frame flicker
+
+    # Settle baseline for 5 frames, inject 1 noisy frame, then back to identical mat for 15 frames
+    settled_events = []
+    hand_events = []
+    for i in range(25):
+        frame = noisy if i == 6 else mat
+        obs, emitted = sent.process_bgr_frame(frame, arm_in_rest=True, now_s=2000.0 + i * 0.2)
+        assert obs.human_intrusion is False
+        for ev in emitted:
+            if ev.event_type == "MAT_CHANGED_SETTLED":
+                settled_events.append(ev)
+            elif ev.event_type == "HUMAN_INTRUSION_DETECTED":
+                hand_events.append(ev)
+    assert len(hand_events) == 0
+    assert len(settled_events) == 0, "Single-frame flicker reverting to diff=0 must not emit MAT_CHANGED_SETTLED"
+
+    # If real 2026-12-05 saved frames exist locally, also assert zero false hand alarms on them
+    real_frames = [
+        tmp_path.parent,  # unused placeholder
+    ]
+    repo_root = Path(__file__).resolve().parents[2]
+    for name in ("insp-73aa9bb9-top.jpg", "supv-567ed674-top.jpg"):
+        p = repo_root / "temp/runs/2026-12-05/run-20261205-160253-431-6b56c4/vlm/frames" / name
+        if p.exists():
+            bgr = cv2.imread(str(p))
+            if bgr is not None:
+                ws_real = WorldStateEngine(settings_store=store)
+                sent_real = VisualAndKinematicSentinel(world_state=ws_real, camera_hub=None, settings_store=store)
+                for j in range(6):
+                    obs_r, evs_r = sent_real.process_bgr_frame(bgr, arm_in_rest=True, now_s=3000.0 + j * 0.2)
+                    assert obs_r.human_intrusion is False, f"False hand alarm on real frame {name}"
+                    assert not any(e.event_type == "HUMAN_INTRUSION_DETECTED" for e in evs_r)
+    _ = real_frames

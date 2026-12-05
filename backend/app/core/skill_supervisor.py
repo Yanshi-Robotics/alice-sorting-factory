@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable
 
 from factory_harness import ActiveSkillState, AnomalyClass, WorkspaceZone
 from app.core.world_state import WorldStateEngine
+from app.infra.settings import get_safety_level_preset
 from app.providers.vision.adaptive_supervisor import (
     AdaptiveVisualRateController,
     SupervisionTickResult,
@@ -242,8 +243,16 @@ class SkillSupervisor:
                             )
                     break
 
-                # 2. Tier 2A Hand Intrusion during active motion
-                intrusion_policy = getattr(getattr(settings, "system2", None), "human_intrusion_action", "pause_hold")
+                # 2. Tier 2A Hand Intrusion during active motion (calibrated by system2.safety_level)
+                s2_cfg = getattr(settings, "system2", None)
+                safety_level = str(getattr(s2_cfg, "safety_level", "balanced") or "balanced")
+                safety_preset = get_safety_level_preset(safety_level)
+                if safety_level == "relaxed":
+                    intrusion_policy = "warn_only"
+                elif safety_level == "paranoid":
+                    intrusion_policy = "estop"
+                else:
+                    intrusion_policy = str(getattr(s2_cfg, "human_intrusion_action", safety_preset["hand_action"]))
                 if hand_present and intrusion_policy != "warn_only":
                     triggered_anomaly = "HAND_INTRUSION"
                     if intrusion_policy == "estop":
@@ -298,23 +307,22 @@ class SkillSupervisor:
                             )
                             continue  # Next 10 Hz iteration immediately enforces hard-lock!
 
-                        if anom_norm in (
-                            "WRONG_SKU_GRASPED",
-                            "WRONG_BIN_HEADING",
-                            "HAND_INTRUSION",
-                            "DROPPED_OBJECT",
-                            "STALL_NO_PROGRESS",
-                        ):
+                        allowed_vlm_stops = set(safety_preset.get("vlm_stop_anomalies") or ())
+                        if anom_norm in allowed_vlm_stops and anom_norm != "COLLISION_OR_JAM":
                             triggered_anomaly = anom_norm  # type: ignore[assignment]
-                            supervision_action = f"pause_hold_{anom_norm.lower()}"
-                            if hasattr(self._robot_worker, "pause_arm_hold"):
-                                hold_result = await self._robot_worker.pause_arm_hold(
-                                    reason=f"vlm_anomaly:{anom_norm}"
-                                )
-                            elif hasattr(self._robot_worker, "abort_active_vla_task"):
-                                hold_result = await self._robot_worker.abort_active_vla_task(
-                                    reason=f"vlm_anomaly:{anom_norm}"
-                                )
+                            if safety_level == "paranoid" and anom_norm == "HAND_INTRUSION" and hasattr(self._robot_worker, "trigger_estop"):
+                                supervision_action = "estop_latched"
+                                hold_result = await self._robot_worker.trigger_estop(reason=f"vlm_anomaly:{anom_norm}")
+                            else:
+                                supervision_action = f"pause_hold_{anom_norm.lower()}"
+                                if hasattr(self._robot_worker, "pause_arm_hold"):
+                                    hold_result = await self._robot_worker.pause_arm_hold(
+                                        reason=f"vlm_anomaly:{anom_norm}"
+                                    )
+                                elif hasattr(self._robot_worker, "abort_active_vla_task"):
+                                    hold_result = await self._robot_worker.abort_active_vla_task(
+                                        reason=f"vlm_anomaly:{anom_norm}"
+                                    )
                             break
 
                 if visual_supervise_fn is not None and vlm_task is None:

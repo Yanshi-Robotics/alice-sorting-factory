@@ -317,6 +317,106 @@ class OllamaNativeConfig(BaseModel):
 
 
 System2Profile = Literal["local_first_hybrid", "local_offline", "cloud_api_edge", "remote_lan_vlm"]
+SafetySupervisionLevel = Literal["relaxed", "balanced", "strict", "paranoid"]
+
+SAFETY_LEVEL_PRESETS: dict[SafetySupervisionLevel, dict[str, Any]] = {
+    "relaxed": {
+        "level": "relaxed",
+        "label_zh": "宽松 · 演示",
+        "label_en": "Relaxed (Demo)",
+        "desc_zh": "人手哨兵仅告警不打断；碰撞检测仅在主关节严重过载/过流时触发，适合流畅展示连续分拣",
+        "hand_action": "warn_only",
+        "hand_blob_ratio_threshold": 0.095,
+        "hand_oversized_single_frame_ratio": 0.140,
+        "hand_confirm_frames": 4,
+        "hand_min_cr_motion": 154.0,
+        "collision_load_pct": 90.0,
+        "collision_current_ma": 1500.0,
+        "collision_tracking_err_deg": 999.0,
+        "collision_tracking_min_load_pct": 60.0,
+        "collision_check_wrist_tracking": False,
+        "vlm_stop_anomalies": ("COLLISION_OR_JAM", "WRONG_SKU_GRASPED"),
+    },
+    "balanced": {
+        "level": "balanced",
+        "label_zh": "平衡 · 推荐",
+        "label_en": "Balanced (Default)",
+        "desc_zh": "排除暖光机械臂与静态棕色零食干扰；真手入侵安全回绿垫松爪，主关节真实卡阻才硬锁",
+        "hand_action": "pause_hold",
+        "hand_blob_ratio_threshold": 0.055,
+        "hand_oversized_single_frame_ratio": 0.095,
+        "hand_confirm_frames": 3,
+        "hand_min_cr_motion": 150.0,
+        "collision_load_pct": 85.0,
+        "collision_current_ma": 1400.0,
+        "collision_tracking_err_deg": 38.0,
+        "collision_tracking_min_load_pct": 35.0,
+        "collision_check_wrist_tracking": False,
+        "vlm_stop_anomalies": (
+            "COLLISION_OR_JAM",
+            "WRONG_SKU_GRASPED",
+            "WRONG_BIN_HEADING",
+            "HAND_INTRUSION",
+            "DROPPED_OBJECT",
+            "STALL_NO_PROGRESS",
+        ),
+    },
+    "strict": {
+        "level": "strict",
+        "label_zh": "严格 · 护栏",
+        "label_en": "Strict Guard",
+        "desc_zh": "2 帧快速响应人手入侵并暂停回垫；更低主关节过载与滞后门槛",
+        "hand_action": "pause_hold",
+        "hand_blob_ratio_threshold": 0.045,
+        "hand_oversized_single_frame_ratio": 0.080,
+        "hand_confirm_frames": 2,
+        "hand_min_cr_motion": 148.0,
+        "collision_load_pct": 78.0,
+        "collision_current_ma": 1250.0,
+        "collision_tracking_err_deg": 30.0,
+        "collision_tracking_min_load_pct": 25.0,
+        "collision_check_wrist_tracking": False,
+        "vlm_stop_anomalies": (
+            "COLLISION_OR_JAM",
+            "WRONG_SKU_GRASPED",
+            "WRONG_BIN_HEADING",
+            "HAND_INTRUSION",
+            "DROPPED_OBJECT",
+            "STALL_NO_PROGRESS",
+        ),
+    },
+    "paranoid": {
+        "level": "paranoid",
+        "label_zh": "最高警觉 · 急停级",
+        "label_en": "Paranoid (E-Stop)",
+        "desc_zh": "人手入侵或严重异常立即硬件急停锁位；全 5 关节严格跟踪误差监控",
+        "hand_action": "estop",
+        "hand_blob_ratio_threshold": 0.038,
+        "hand_oversized_single_frame_ratio": 0.070,
+        "hand_confirm_frames": 2,
+        "hand_min_cr_motion": 145.0,
+        "collision_load_pct": 72.0,
+        "collision_current_ma": 1100.0,
+        "collision_tracking_err_deg": 25.0,
+        "collision_tracking_min_load_pct": 15.0,
+        "collision_check_wrist_tracking": True,
+        "vlm_stop_anomalies": (
+            "COLLISION_OR_JAM",
+            "WRONG_SKU_GRASPED",
+            "WRONG_BIN_HEADING",
+            "HAND_INTRUSION",
+            "DROPPED_OBJECT",
+            "STALL_NO_PROGRESS",
+        ),
+    },
+}
+
+
+def get_safety_level_preset(level: str | None) -> dict[str, Any]:
+    key = str(level or "balanced").strip().lower()
+    if key in SAFETY_LEVEL_PRESETS:
+        return dict(SAFETY_LEVEL_PRESETS[key])  # type: ignore[index]
+    return dict(SAFETY_LEVEL_PRESETS["balanced"])
 
 
 class System2Config(BaseModel):
@@ -339,6 +439,7 @@ class System2Config(BaseModel):
     sentinel_hz: float = Field(default=5.0, ge=1.0, le=15.0)
     vlm_supervise_active_hz: float = Field(default=1.0, ge=0.2, le=2.0)
     vlm_supervise_watch_hz: float = Field(default=0.5, ge=0.0, le=2.0)
+    safety_level: SafetySupervisionLevel = Field(default="balanced")
     human_intrusion_action: Literal["pause_hold", "estop", "warn_only"] = Field(default="pause_hold")
 
 
@@ -615,6 +716,7 @@ def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
         f"  sentinel_hz: {float(settings.system2.sentinel_hz)}\n"
         f"  vlm_supervise_active_hz: {float(settings.system2.vlm_supervise_active_hz)}\n"
         f"  vlm_supervise_watch_hz: {float(settings.system2.vlm_supervise_watch_hz)}\n"
+        f"  safety_level: {_yaml_quote(settings.system2.safety_level)}  # relaxed | balanced | strict | paranoid\n"
         f"  human_intrusion_action: {_yaml_quote(settings.system2.human_intrusion_action)}\n\n"
         "vlm:\n"
         "  # TOP+WRIST 双摄视觉理解模型（完全独立于语音前厅，可自由混搭）\n"
@@ -707,6 +809,7 @@ _ALLOWED_SECTION_KEYS: dict[str, set[str]] = {
         "sentinel_hz",
         "vlm_supervise_active_hz",
         "vlm_supervise_watch_hz",
+        "safety_level",
         "human_intrusion_action",
     },
     "ollama": {
@@ -1194,6 +1297,9 @@ class SettingsStore:
                     merged[k] = {**merged[k], **v}
                 else:
                     merged[k] = v
+            if isinstance(patch.get("system2"), dict) and "safety_level" in patch["system2"] and "human_intrusion_action" not in patch["system2"]:
+                preset = get_safety_level_preset(merged["system2"].get("safety_level"))
+                merged["system2"]["human_intrusion_action"] = preset["hand_action"]
             validated = AppRuntimeSettings.model_validate(merged)
             self._save_atomic(validated)
             if self._config_path.is_file():

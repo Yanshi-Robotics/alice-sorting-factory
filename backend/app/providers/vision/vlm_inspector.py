@@ -191,6 +191,7 @@ class VlmInventoryService:
         run_recorder: Any | None = None,
         station_profile: StationProfileSpec | None = None,
         system2_router: Any | None = None,
+        is_vla_loaded: Any | None = None,
     ) -> None:
         self._settings_store = settings_store
         self._camera_hub = camera_hub
@@ -199,6 +200,7 @@ class VlmInventoryService:
         self._run_recorder = run_recorder
         self._profile = station_profile or DEFAULT_STATION_PROFILE
         self._system2_router = system2_router
+        self._is_vla_loaded = is_vla_loaded
         self._last_latency_ms: float | None = None
         self._last_model: str = ""
         self._last_provider: str = ""
@@ -207,6 +209,9 @@ class VlmInventoryService:
 
     def set_system2_router(self, router: Any | None) -> None:
         self._system2_router = router
+
+    def set_vla_loaded_checker(self, checker: Any | None) -> None:
+        self._is_vla_loaded = checker
 
     def _resolve_routed_vlm_target(
         self,
@@ -224,13 +229,22 @@ class VlmInventoryService:
         profile = str(getattr(settings.system2, "profile", "local_first_hybrid") or "local_first_hybrid")
         # Engage router failover when using Ollama (VRAM/breaker protection) or explicit remote_lan_vlm / cloud_api_edge
         if configured_backend == "ollama" or profile in ("remote_lan_vlm", "cloud_api_edge"):
+            vla_loaded_now = bool(self._is_vla_loaded()) if callable(self._is_vla_loaded) else False
             decision = self._system2_router.resolve_route(
                 "fast_supervisor",
                 settings,
                 require_vision=True,
-                vla_already_loaded=False,
+                vla_already_loaded=vla_loaded_now,
             )
             if decision.degraded or profile == "remote_lan_vlm":
+                if decision.degraded:
+                    _LOGGER.warning(
+                        "[VlmInventoryService] System-2 VLM failover %s -> %s:%s (%s)",
+                        configured_backend,
+                        decision.provider,
+                        decision.model,
+                        decision.degradation_reason,
+                    )
                 return (
                     decision.provider,
                     model_override or decision.model,

@@ -67,6 +67,7 @@ system2:
   sentinel_hz: 5.0                  # 2A 确定性 CPU 哨兵频率（0 VRAM）
   vlm_supervise_active_hz: 1.0      # 2B 机械臂运动中 VLM 监督目标频率（0.5–1.0 Hz）
   vlm_supervise_watch_hz: 0.5       # 2B 绿垫待机监听频率（静止时自适应降频至 0 Hz）
+  safety_level: "balanced"          # relaxed(宽松演示) | balanced(平衡推荐) | strict(严格护栏) | paranoid(急停级)
   human_intrusion_action: "pause_hold" # pause_hold | estop | warn_only
 
 vlm:

@@ -8,14 +8,19 @@ Supports 4 first-class deployment profiles:
 """
 from __future__ import annotations
 
+import logging
 import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
+import httpx
+
 from app.infra.secrets import check_key_readiness
 from app.infra.settings import AppRuntimeSettings
+
+logger = logging.getLogger(__name__)
 
 System2Role = Literal["fast_supervisor", "fast_react", "slow_escalation"]
 CircuitState = Literal["closed", "open", "half_open"]
@@ -76,7 +81,7 @@ def lookup_model_capability(provider: str, model: str) -> ModelCapability:
         if "2b" in low:
             est_vram = 3.2
         elif "4b" in low:
-            est_vram = 4.8
+            est_vram = 4.2
         elif "8b" in low or "7b" in low:
             est_vram = 8.2
         else:
@@ -103,6 +108,56 @@ def query_nvidia_free_vram_gb() -> tuple[float | None, float | None]:
     return None, None
 
 
+_OLLAMA_PS_CACHE_LOCK = threading.Lock()
+_OLLAMA_PS_CACHE: dict[str, tuple[float, set[str]]] = {}
+
+
+def query_ollama_loaded_models(base_url: str, *, ttl_s: float = 2.0, timeout_s: float = 0.4) -> set[str]:
+    """Query Ollama `/api/ps` (cached 2s, bypassing proxies) to detect models already resident in GPU VRAM."""
+    base = (base_url or "http://127.0.0.1:11434").strip().rstrip("/")
+    now = time.monotonic()
+    with _OLLAMA_PS_CACHE_LOCK:
+        cached = _OLLAMA_PS_CACHE.get(base)
+        if cached is not None and (now - cached[0]) <= ttl_s:
+            return set(cached[1])
+    loaded: set[str] = set()
+    try:
+        resp = httpx.get(f"{base}/api/ps", timeout=timeout_s, trust_env=False)
+        if resp.status_code == 200:
+            body = resp.json()
+            for item in body.get("models") or []:
+                if not isinstance(item, dict):
+                    continue
+                size_vram = item.get("size_vram")
+                # Only treat as VRAM-resident if size_vram is positive (or field omitted by older Ollama)
+                if size_vram is not None and int(size_vram) <= 0:
+                    continue
+                for field_name in ("name", "model"):
+                    val = str(item.get(field_name) or "").strip().lower()
+                    if val:
+                        loaded.add(val)
+    except Exception:
+        pass
+    with _OLLAMA_PS_CACHE_LOCK:
+        _OLLAMA_PS_CACHE[base] = (now, set(loaded))
+    return loaded
+
+
+def _is_model_loaded_in_ollama(target_model: str, loaded_models: set[str]) -> bool:
+    if not loaded_models:
+        return False
+    norm = (target_model or "").strip().lower()
+    if not norm:
+        return False
+    if norm in loaded_models:
+        return True
+    if ":" not in norm and f"{norm}:latest" in loaded_models:
+        return True
+    if norm.endswith(":latest") and norm[:-7] in loaded_models:
+        return True
+    return False
+
+
 class VramGovernor:
     """Dynamic VRAM budget arbitrator preventing OOM when co-hosting local VLM with SmolVLA / Pi0.5 / GR00T."""
 
@@ -110,10 +165,12 @@ class VramGovernor:
         self,
         *,
         vram_probe: Callable[[], tuple[float | None, float | None]] = query_nvidia_free_vram_gb,
-        safety_margin_gb: float = 1.5,
+        safety_margin_gb: float = 1.2,
+        resident_margin_gb: float = 0.8,
     ) -> None:
         self._vram_probe = vram_probe
         self._safety_margin_gb = float(safety_margin_gb)
+        self._resident_margin_gb = float(resident_margin_gb)
 
     def can_fit_local_vlm(
         self,
@@ -126,7 +183,8 @@ class VramGovernor:
         cap = lookup_model_capability("ollama", vlm_model)
         vlm_need = 0.0 if vlm_already_loaded else cap.est_vram_gb
         vla_need = 0.0 if vla_already_loaded else POLICY_VRAM_GB.get(policy_family, 2.5)
-        needed_gb = round(vlm_need + vla_need + self._safety_margin_gb, 2)
+        margin = self._resident_margin_gb if (vla_already_loaded and vlm_already_loaded) else self._safety_margin_gb
+        needed_gb = round(vlm_need + vla_need + margin, 2)
         free_gb, total_gb = self._vram_probe()
         if free_gb is None:
             return False, {
@@ -137,6 +195,8 @@ class VramGovernor:
                 "needed_gb": needed_gb,
                 "vlm_est_gb": vlm_need,
                 "vla_est_gb": vla_need,
+                "vla_already_loaded": bool(vla_already_loaded),
+                "vlm_already_loaded": bool(vlm_already_loaded),
             }
         fits = free_gb >= needed_gb
         return fits, {
@@ -147,6 +207,8 @@ class VramGovernor:
             "needed_gb": needed_gb,
             "vlm_est_gb": vlm_need,
             "vla_est_gb": vla_need,
+            "vla_already_loaded": bool(vla_already_loaded),
+            "vlm_already_loaded": bool(vlm_already_loaded),
         }
 
 
@@ -199,12 +261,14 @@ class System2ProviderRouter:
         failure_threshold: int = 3,
         cooldown_s: float = 30.0,
         key_ready_checker: Callable[[str], bool] | None = None,
+        ollama_ps_probe: Callable[[str], set[str]] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._vram = vram_governor or VramGovernor()
         self._failure_threshold = max(1, int(failure_threshold))
         self._cooldown_s = max(1.0, float(cooldown_s))
         self._key_ready = key_ready_checker or (lambda prov: bool(check_key_readiness(prov).get("ready")))
+        self._ollama_ps_probe = ollama_ps_probe or query_ollama_loaded_models
         self._breakers: dict[str, _BreakerSlot] = {}
 
     def _slot(self, key: str) -> _BreakerSlot:
@@ -270,6 +334,7 @@ class System2ProviderRouter:
         *,
         require_vision: bool = True,
         vla_already_loaded: bool = False,
+        vlm_already_loaded: bool | None = None,
         now_mono: float | None = None,
     ) -> RouteDecision:
         s2 = settings.system2
@@ -355,10 +420,16 @@ class System2ProviderRouter:
         local_mod = s2.fast_model if s2.fast_provider == "ollama" else settings.ollama.vlm_model
         if require_vision:
             _, local_mod, _ = self._ensure_vision_capable("ollama", local_mod)
+        vlm_resident = (
+            bool(vlm_already_loaded)
+            if vlm_already_loaded is not None
+            else _is_model_loaded_in_ollama(local_mod, self._ollama_ps_probe(settings.ollama.base_url))
+        )
         fits, vram_rep = self._vram.can_fit_local_vlm(
             vlm_model=local_mod,
             policy_family=policy_family,
             vla_already_loaded=vla_already_loaded,
+            vlm_already_loaded=vlm_resident,
         )
         local_ok = self.is_available("ollama", local_mod, now_mono=now_mono)
 

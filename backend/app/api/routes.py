@@ -900,6 +900,7 @@ async def post_config_check(request: Request) -> dict[str, Any]:
             "language": settings.language,
             "local_speech_ready": bool(sherpa_info["all_local_speech_ready"]),
             "policy_id": settings.robot.policy_id,
+            "safety_level": settings.system2.safety_level,
             "max_duration_s": float(settings.robot.rollout_duration_s),
             "stop_on_rest": bool(settings.robot.stop_on_rest),
             "slice_timeout_s": float(settings.robot.rollout_duration_s),
@@ -1196,7 +1197,7 @@ async def get_harness_inspect(request: Request) -> dict[str, Any]:
     hub_stats = conv_hub.get_runtime_stats() if conv_hub is not None and hasattr(conv_hub, "get_runtime_stats") else {}
     s2_router_info: dict[str, Any] = {}
     if s2_router is not None:
-        vla_loaded = bool(mgr.is_hardware_connected() and mgr.worker_state in ("IDLE", "VLA_RUN", "GO_REST", "ESTOP_HOLD"))
+        vla_loaded = bool(mgr.is_hardware_connected())
         s2_router_info = {
             "profile": settings.system2.profile,
             "fast_supervisor": s2_router.resolve_route("fast_supervisor", settings, vla_already_loaded=vla_loaded).to_dict(),

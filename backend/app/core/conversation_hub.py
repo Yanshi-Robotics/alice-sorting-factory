@@ -5,9 +5,12 @@ import asyncio
 import contextlib
 import inspect
 import json
+import logging
 import re
 import time
 import uuid
+
+logger = logging.getLogger(__name__)
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -368,6 +371,8 @@ class UnifiedConversationHub:
             pm = self._adaptive_supervisor.per_model_stats()
             if pm:
                 vlm_hz = max(float(v.get("effective_hz") or 0.0) for v in pm.values())
+        settings_now = self._settings_store.get()
+        safety_lvl = str(getattr(getattr(settings_now, "system2", None), "safety_level", "balanced") or "balanced")
         pub(
             {
                 "type": "react_loop_state",
@@ -379,6 +384,9 @@ class UnifiedConversationHub:
                 "provider": provider,
                 "model": model,
                 "note": note,
+                "safety_level": safety_lvl,
+                "degraded": bool(getattr(self, "_last_route_degraded", False)),
+                "degradation_reason": str(getattr(self, "_last_route_degradation_reason", "")),
                 "world_version": int(ws_snap.get("world_version") or 0),
                 "workspace_zone": ws_snap.get("workspace_zone", "ZONE_REST"),
                 "hand_present": bool(ws_snap.get("hand_present", False)),
@@ -864,20 +872,50 @@ class UnifiedConversationHub:
                 )
                 self._drift_sessions.discard(sid)
                 provider, configured_model, vlm_reasoning_effort = resolve_vlm_orchestrator_for_settings(settings)
+                requested_provider, requested_model = provider, configured_model
+                route_degraded = False
+                route_degradation_reason = ""
                 if self._system2_router is not None:
                     s2_profile = str(getattr(settings.system2, "profile", "local_first_hybrid") or "local_first_hybrid")
                     if provider == "ollama" or s2_profile in ("remote_lan_vlm", "cloud_api_edge"):
-                        r_dec = self._system2_router.resolve_route("fast_react", settings, require_vision=True)
+                        vla_loaded_now = (
+                            bool(self._robot_worker.is_hardware_connected())
+                            if hasattr(self._robot_worker, "is_hardware_connected")
+                            else False
+                        )
+                        r_dec = self._system2_router.resolve_route(
+                            "fast_react",
+                            settings,
+                            require_vision=True,
+                            vla_already_loaded=vla_loaded_now,
+                        )
                         if r_dec.degraded or s2_profile == "remote_lan_vlm":
                             provider = r_dec.provider
                             configured_model = r_dec.model
                             vlm_reasoning_effort = r_dec.reasoning_effort
+                            if r_dec.degraded:
+                                route_degraded = True
+                                route_degradation_reason = str(r_dec.degradation_reason or "system2_router_failover")
+                                logger.warning(
+                                    "[ConversationHub] System-2 failover %s:%s -> %s:%s (%s)",
+                                    requested_provider,
+                                    requested_model,
+                                    provider,
+                                    configured_model,
+                                    route_degradation_reason,
+                                )
+                self._last_route_degraded = route_degraded
+                self._last_route_degradation_reason = route_degradation_reason
 
                 if on_meta is not None:
                     await on_meta(
                         {
                             "provider": provider,
                             "model": configured_model,
+                            "requested_provider": requested_provider,
+                            "requested_model": requested_model,
+                            "fallback_used": route_degraded,
+                            "degradation_reason": route_degradation_reason,
                             "orchestrator_role": "system2_vlm_react",
                             "harness_fingerprint": bundle.fingerprint,
                             "tools_count": len(bundle.tools),
@@ -914,8 +952,11 @@ class UnifiedConversationHub:
                 llm_meta: dict[str, Any] = {
                     "provider": provider,
                     "model": configured_model,
+                    "requested_provider": requested_provider,
+                    "requested_model": requested_model,
                     "harness_fingerprint": bundle.fingerprint,
-                    "fallback_used": False,
+                    "fallback_used": route_degraded,
+                    "degradation_reason": route_degradation_reason,
                 }
 
                 async def _step(

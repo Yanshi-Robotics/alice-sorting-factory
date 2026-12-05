@@ -12,6 +12,7 @@ import {
   type ConfigCheckResponse,
   type ManifestPolicyInfo,
   type PolicySwitchResponse,
+  type SafetySupervisionLevel,
   type StationInventory,
   type StationSnapshot,
   type VlaPreflightCheckItem,
@@ -119,81 +120,81 @@ const DEFAULT_GREETING_ZH =
 const DEFAULT_GREETING_EN =
   "Welcome to my Cyber Sorting Factory! I'm Alice—I can recognize the items on the bench and dispatch our robot arm to sort them neatly into the right bins. Place anything on the mat and just tell me when to start sorting!"
 
-const PROMPT_ACTION_TEMPLATES_ZH: Array<{
-  id: string
-  title: string
-  subtitle: string
-  prompt: string
+const GHOST_PROMPT_HINTS_ZH: string[] = [
+  '桌面上现在有什么？',
+  '帮我把绿垫上的零食全部分拣归仓',
+  '抓取绿垫上的夏威夷果仁酥放到 1 号左仓',
+  '机械臂现在在 Rest 安全位置吗？',
+  '先用双摄盘点一下绿垫和三个分拣盒',
+]
+
+const GHOST_PROMPT_HINTS_EN: string[] = [
+  "What's on the green mat right now?",
+  'Sort all snacks on the green mat into their bins',
+  'Pick the macadamia crisp into the left bin',
+  'Is the robot arm currently at its Rest pose?',
+  'Scan the green mat and all 3 bins with TOP and WRIST',
+]
+
+const AUTO_SORT_CYCLE_PROMPT_ZH =
+  '自动分拣巡检：请先用双摄（TOP+WRIST）盘点绿垫上的可分拣零食；如果绿垫上有零食，请逐包抓取归仓并复检直到清空；如果绿垫已经没有可分拣零食，请简洁告知“绿垫已空，继续值守”。'
+
+const AUTO_SORT_CYCLE_PROMPT_EN =
+  'Auto-sorting cycle: scan the green mat using TOP+WRIST first; if any sortable snacks are present, pick and place each item into its matching bin and verify until clear; if the mat is already empty, concisely report that the mat is clear and standing by.'
+
+const SAFETY_LEVEL_OPTIONS: Array<{
+  id: SafetySupervisionLevel
+  shortZh: string
+  shortEn: string
+  labelZh: string
+  labelEn: string
+  descZh: string
+  descEn: string
 }> = [
   {
-    id: 'scan_bench',
-    title: '🔍 让 Alice 扫描盘点工作台',
-    subtitle: '走 System-2 Agent 调双摄（TOP+WRIST）盘点绿垫与三仓',
-    prompt: '请先确认机械臂不挡视野，再用机器人双摄扫描盘点工作台绿垫与三格分拣盒。',
+    id: 'relaxed',
+    shortZh: '宽松',
+    shortEn: 'Relaxed',
+    labelZh: '宽松（仅告警）',
+    labelEn: 'Relaxed (Warn Only)',
+    descZh: '强暖光/演示调试适用：不因单次视觉波动中断动作，仅严重冲突告警',
+    descEn: 'Best for warm studio lighting & demos: warn-only on minor visual flickers',
   },
   {
-    id: 'auto_sort_all',
-    title: '🚀 让 Alice 全自动分拣桌面',
-    subtitle: '盘点 → 逐包原生 VLA 抓放 → 抓后视觉复检',
-    prompt: '开始分拣：请先用双摄盘点绿垫上的零食，再逐包执行抓取并复检入盒。',
+    id: 'balanced',
+    shortZh: '平衡',
+    shortEn: 'Balanced',
+    labelZh: '平衡（推荐）',
+    labelEn: 'Balanced (Recommended)',
+    descZh: '过滤暖光臂身与包装反光误检，确认人手伸入后自动回垫松爪归位',
+    descEn: 'Filters warm arm/pouch reflections; smoothly retracts & releases on real hand intrusion',
   },
   {
-    id: 'pick_guoren',
-    title: '🥜 语义指令：抓取夏威夷果仁酥',
-    subtitle: '通过对话驱动 Agent 调用原生 VLA 放入 1 号左仓',
-    prompt: '请把绿垫上的夏威夷果仁酥分拣到 1 号左仓。',
+    id: 'strict',
+    shortZh: '严格',
+    shortEn: 'Strict',
+    labelZh: '严格（高灵敏）',
+    labelEn: 'Strict (Sensitive)',
+    descZh: '较高灵敏度监测人手与碰撞负载，检测到异常即刻触发安全回撤',
+    descEn: 'Higher sensitivity for hand intrusion & load anomalies with rapid safe retract',
   },
   {
-    id: 'pick_nangua',
-    title: '🎃 语义指令：抓取南瓜仁酥',
-    subtitle: '通过对话驱动 Agent 调用原生 VLA 放入 2 号中仓',
-    prompt: '请把绿垫上的南瓜仁酥分拣到 2 号中仓。',
-  },
-  {
-    id: 'pick_mahua',
-    title: '🥨 语义指令：抓取小麻花',
-    subtitle: '通过对话驱动 Agent 调用原生 VLA 放入 3 号右仓',
-    prompt: '请把绿垫上的小麻花分拣到 3 号右仓。',
+    id: 'paranoid',
+    shortZh: '急停级',
+    shortEn: 'Paranoid',
+    labelZh: '急停级（最高）',
+    labelEn: 'Paranoid (Max E-Stop)',
+    descZh: '最高防护等级：监测到人手或异常立即原地持位急停（E-Stop）',
+    descEn: 'Maximum protection: latches hold-position E-Stop immediately on detection',
   },
 ]
 
-const PROMPT_ACTION_TEMPLATES_EN: Array<{
-  id: string
-  title: string
-  subtitle: string
-  prompt: string
-}> = [
-  {
-    id: 'scan_bench',
-    title: '🔍 Ask Alice to Scan the Station',
-    subtitle: 'System-2 Agent uses TOP + WRIST dual-cam VLM to count the mat & 3 bins',
-    prompt: 'Please check that the arm is not blocking the view, then scan the green mat and all 3 sorting bins using TOP and WRIST cameras.',
-  },
-  {
-    id: 'auto_sort_all',
-    title: '🚀 Auto-Sort All Items on the Mat',
-    subtitle: 'Scan → Native 30Hz VLA pick-and-place → Post-pick visual verification',
-    prompt: 'Start sorting: scan the snacks on the green mat first, then pick and place each item into its matching bin and verify.',
-  },
-  {
-    id: 'pick_guoren',
-    title: '🥜 Chat Command: Pick Macadamia Crisp',
-    subtitle: 'System-2 Agent dispatches native VLA to Bin 1 (Left)',
-    prompt: 'Please sort the macadamia crisp on the green mat into the left bin.',
-  },
-  {
-    id: 'pick_nangua',
-    title: '🎃 Chat Command: Pick Pumpkin Seed Crisp',
-    subtitle: 'System-2 Agent dispatches native VLA to Bin 2 (Middle)',
-    prompt: 'Please sort the pumpkin seed crisp on the green mat into the middle bin.',
-  },
-  {
-    id: 'pick_mahua',
-    title: '🥨 Chat Command: Pick Fried Dough Twist',
-    subtitle: 'System-2 Agent dispatches native VLA to Bin 3 (Right)',
-    prompt: 'Please sort the fried dough twist on the green mat into the right bin.',
-  },
-]
+function normalizeSafetyLevel(val: unknown): SafetySupervisionLevel | null {
+  if (val === 'relaxed' || val === 'balanced' || val === 'strict' || val === 'paranoid') {
+    return val
+  }
+  return null
+}
 
 type ReasoningEffort = 'none' | 'low' | 'medium' | 'high'
 
@@ -444,6 +445,8 @@ interface ChatTurnMeta {
   usage?: { input_tokens?: number; output_tokens?: number; reasoning_tokens?: number }
   fallbackUsed?: boolean
   fallbackReason?: string
+  routeDegraded?: boolean
+  routeDegradationReason?: string
 }
 
 interface ChatMessageItem {
@@ -571,7 +574,10 @@ function formatProviderLabel(meta?: ChatTurnMeta): string {
   const tok = meta.usage
     ? ` · in:${meta.usage.input_tokens ?? 0} cot:${meta.usage.reasoning_tokens ?? 0} out:${meta.usage.output_tokens ?? 0}`
     : ''
-  return `${prov}${model}${reactTag}${ms}${tok}`
+  const deg = meta.routeDegraded
+    ? ` · ⚠ 已降级${meta.routeDegradationReason ? `(${meta.routeDegradationReason})` : ''}`
+    : ''
+  return `${prov}${model}${reactTag}${ms}${tok}${deg}`
 }
 
 export interface EngineeringConsoleProps {
@@ -586,7 +592,11 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const [activeTab, setActiveTab] = useState<DashboardTab>('cockpit')
   const [keyModalOpen, setKeyModalOpen] = useState<boolean>(false)
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
-  const [actionsMenuOpen, setActionsMenuOpen] = useState<boolean>(false)
+  const [safetyLevel, setSafetyLevel] = useState<SafetySupervisionLevel>('balanced')
+  const [switchingSafetyLevel, setSwitchingSafetyLevel] = useState<boolean>(false)
+  const [autoSortMode, setAutoSortMode] = useState<'off' | 'sorting' | 'watching'>('off')
+  const [autoSortCycleCount, setAutoSortCycleCount] = useState<number>(0)
+  const [ghostHintIdx, setGhostHintIdx] = useState<number>(0)
 
   // Minimalist Config-Driven Startup Gate (`PASS` vs `SHALL NOT PASS`)
   const [gateState, setGateState] = useState<GateVerdictState>('checking')
@@ -660,7 +670,22 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const estopOverlayCardRef = useRef<HTMLDivElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const preflightPopoverRef = useRef<HTMLDivElement | null>(null)
-  const actionsMenuRef = useRef<HTMLDivElement | null>(null)
+  const autoSortModeRef = useRef<'off' | 'sorting' | 'watching'>('off')
+  autoSortModeRef.current = autoSortMode
+  const isStreamingRef = useRef<boolean>(false)
+  isStreamingRef.current = isStreaming
+  const snapshotRef = useRef<StationSnapshot>(snapshot)
+  snapshotRef.current = snapshot
+  const handPresentRef = useRef<boolean>(false)
+  handPresentRef.current = reactLoopHud.handPresent
+  const collisionLockedRef = useRef<boolean>(false)
+  collisionLockedRef.current = Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked
+  const autoSortDebounceRef = useRef<number | null>(null)
+  const quietInspectInFlightRef = useRef<boolean>(false)
+  const triggerAutoSortCycleRef = useRef<(reason: string) => void>(() => undefined)
+  const stopAutoSortRef = useRef<(reason: string, opts?: { cancelTurn?: boolean; silent?: boolean }) => void>(
+    () => undefined,
+  )
   const topImgRef = useRef<HTMLImageElement | null>(null)
   const wristImgRef = useRef<HTMLImageElement | null>(null)
   const mainImgRef = useRef<HTMLImageElement | null>(null)
@@ -712,17 +737,25 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   }, [health?.opening_greetings, uiLang])
 
   useEffect(() => {
+    let hasLocalLang = false
     try {
-      if (window.localStorage.getItem('alice_console_lang')) return
+      hasLocalLang = Boolean(window.localStorage.getItem('alice_console_lang'))
     } catch {
-      return
+      hasLocalLang = false
     }
     void fetch('/api/settings')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        const lang = data?.settings?.language
-        if (lang === 'en-US') setUiLang('en')
-        else if (lang === 'zh-CN') setUiLang('zh')
+        if (!hasLocalLang) {
+          const lang = data?.settings?.language
+          if (lang === 'en-US') setUiLang('en')
+          else if (lang === 'zh-CN') setUiLang('zh')
+        }
+        const lvl = normalizeSafetyLevel(data?.settings?.system2?.safety_level)
+        if (lvl) {
+          setSafetyLevel(lvl)
+          setReactLoopHud((prev) => ({ ...prev, safetyLevel: lvl }))
+        }
       })
       .catch(() => undefined)
   }, [])
@@ -743,18 +776,15 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   }, [messages])
 
   useEffect(() => {
-    if (!preflightOpen && !actionsMenuOpen) return
+    if (!preflightOpen) return
     const onDocClick = (e: MouseEvent) => {
       if (preflightOpen && preflightPopoverRef.current && !preflightPopoverRef.current.contains(e.target as Node)) {
         setPreflightOpen(false)
       }
-      if (actionsMenuOpen && actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
-        setActionsMenuOpen(false)
-      }
     }
     document.addEventListener('mousedown', onDocClick)
     return () => document.removeEventListener('mousedown', onDocClick)
-  }, [preflightOpen, actionsMenuOpen])
+  }, [preflightOpen])
 
   const refreshTraces = useCallback(async () => {
     try {
@@ -873,6 +903,8 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             const validStage: ReactLoopStage =
               st === 'observe' || st === 'think' || st === 'act' || st === 'supervise' ? st : 'idle'
             const rObj = (msg.rates && typeof msg.rates === 'object' ? msg.rates : {}) as Record<string, unknown>
+            const wsSafety = normalizeSafetyLevel(msg.safety_level)
+            if (wsSafety) setSafetyLevel(wsSafety)
             setReactLoopHud((prev) => ({
               ...prev,
               active: Boolean(msg.active),
@@ -881,6 +913,10 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               provider: typeof msg.provider === 'string' && msg.provider ? msg.provider : prev.provider,
               model: typeof msg.model === 'string' && msg.model ? msg.model : prev.model,
               note: typeof msg.note === 'string' ? msg.note : prev.note,
+              safetyLevel: wsSafety ?? prev.safetyLevel,
+              degraded: typeof msg.degraded === 'boolean' ? msg.degraded : prev.degraded,
+              degradationReason:
+                typeof msg.degradation_reason === 'string' ? msg.degradation_reason : prev.degradationReason,
               worldVersion: typeof msg.world_version === 'number' ? msg.world_version : prev.worldVersion,
               workspaceZone: typeof msg.workspace_zone === 'string' ? msg.workspace_zone : prev.workspaceZone,
               handPresent: Boolean(msg.hand_present),
@@ -898,6 +934,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
           }
           if (msg.type === 'human_help_required') {
             setReactLoopHud((prev) => ({ ...prev, collisionHardLocked: true }))
+            stopAutoSortRef.current('collision_hard_locked', { cancelTurn: false, silent: true })
             const line = `🛑 物理碰撞/卡阻原地锁止（${msg.anomaly_class ?? 'COLLISION_OR_JAM'}）：绝不自动松爪，请人工介入协助！`
             pushLog('err', `[SAFETY] ${line}`)
             pushChatEvent('err', line)
@@ -929,8 +966,15 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               string,
               unknown
             > | null
+            const evObj = (msg.event && typeof msg.event === 'object' ? msg.event : null) as Record<
+              string,
+              unknown
+            > | null
+            const wsSafety = normalizeSafetyLevel(ws?.safety_level)
+            if (wsSafety) setSafetyLevel(wsSafety)
             setReactLoopHud((prev) => ({
               ...prev,
+              safetyLevel: wsSafety ?? prev.safetyLevel,
               worldVersion:
                 typeof msg.world_version === 'number'
                   ? msg.world_version
@@ -947,6 +991,26 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                   typeof sentinel?.sentinel_hz === 'number' ? sentinel.sentinel_hz : prev.rates.s2SentinelHz,
               },
             }))
+            // Continuous Auto Sorting Mode: wake up when a new item settles on the green mat
+            const handNow = typeof ws?.hand_present === 'boolean' ? ws.hand_present : handPresentRef.current
+            const lockedNow =
+              typeof ws?.collision_hard_locked === 'boolean' ? ws.collision_hard_locked : collisionLockedRef.current
+            if (
+              evObj?.event_type === 'MAT_CHANGED_SETTLED' &&
+              autoSortModeRef.current === 'watching' &&
+              !isStreamingRef.current &&
+              !handNow &&
+              !lockedNow &&
+              !snapshotRef.current.estop_latched
+            ) {
+              if (autoSortDebounceRef.current !== null) {
+                window.clearTimeout(autoSortDebounceRef.current)
+              }
+              autoSortDebounceRef.current = window.setTimeout(() => {
+                autoSortDebounceRef.current = null
+                triggerAutoSortCycleRef.current('mat_changed_settled')
+              }, 450)
+            }
             return
           }
           if (msg.type === 'station_agent_step' && msg.step && typeof msg.step === 'object') {
@@ -985,8 +1049,11 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                 string,
                 unknown
               > | null
+              const wsSafety = normalizeSafetyLevel(ws.safety_level)
+              if (wsSafety) setSafetyLevel(wsSafety)
               setReactLoopHud((prev) => ({
                 ...prev,
+                safetyLevel: wsSafety ?? prev.safetyLevel,
                 worldVersion: typeof ws.world_version === 'number' ? ws.world_version : prev.worldVersion,
                 workspaceZone: typeof ws.workspace_zone === 'string' ? ws.workspace_zone : prev.workspaceZone,
                 handPresent: typeof ws.hand_present === 'boolean' ? ws.hand_present : prev.handPresent,
@@ -1028,11 +1095,15 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             pushLog(msg.reached_rest ? 'ok' : 'err', `[System 0] ${line}`)
             pushChatEvent(msg.reached_rest ? 'ok' : 'err', line)
           } else if (msg.type === 'estop_latched') {
+            stopAutoSortRef.current('estop_latched', { cancelTurn: false, silent: true })
             setSnapshot((prev) => applyEstopLatchSnapshot(prev, String(msg.reason ?? 'E-Stop')))
             pushLog('err', `[E-STOP] LATCHED (${msg.reason ?? 'operator'}) · torque held in place`)
             pushChatEvent('err', `持位急停 E-Stop 已锁死（${msg.reason ?? 'operator'}），右侧对话框已冻结`)
           } else if (msg.type === 'estop_cleared') {
             const releasedByDisconnect = Boolean(msg.torque_released || msg.snapshot?.worker_state === 'disconnected')
+            if (releasedByDisconnect) {
+              stopAutoSortRef.current('disconnect', { cancelTurn: false, silent: true })
+            }
             setSnapshot((prev) =>
               releasedByDisconnect
                 ? applyDisconnectToGateSnapshot(prev, msg.snapshot)
@@ -1048,6 +1119,9 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
           } else if (msg.type === 'vla_worker_state') {
             if (msg.worker_state !== 'warming_up') {
               setWarmupStage(null)
+            }
+            if (msg.worker_state === 'disconnected' || msg.worker_state === 'fault') {
+              stopAutoSortRef.current(`worker_${msg.worker_state}`, { cancelTurn: false, silent: true })
             }
             pushLog('info', `[Worker] state -> ${msg.worker_state}${msg.worker_error ? ` (${msg.worker_error})` : ''}`)
             void refreshMeta()
@@ -1087,7 +1161,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
       bodyEl.inert = Boolean(snapshot.estop_latched)
     }
     if (snapshot.estop_latched) {
-      setActionsMenuOpen(false)
+      stopAutoSortRef.current('estop_latched', { cancelTurn: false, silent: true })
       abortRef.current?.abort()
       window.requestAnimationFrame(() => {
         estopOverlayCardRef.current?.focus()
@@ -1105,10 +1179,6 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
           setKeyModalOpen(false)
           return
         }
-        if (actionsMenuOpen) {
-          setActionsMenuOpen(false)
-          return
-        }
         if (preflightOpen) {
           setPreflightOpen(false)
           return
@@ -1116,7 +1186,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         if (
           !shouldTriggerEscEstop({
             keyModalOpen,
-            actionsMenuOpen,
+            actionsMenuOpen: false,
             preflightOpen,
             hasOpenDialog: Boolean(document.querySelector('[role="dialog"]')),
             workerState: snapshot.worker_state,
@@ -1125,6 +1195,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         ) {
           return
         }
+        stopAutoSortRef.current('keyboard_esc', { cancelTurn: false, silent: true })
         abortRef.current?.abort()
         void fetch('/api/estop', {
           method: 'POST',
@@ -1142,7 +1213,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [actionsMenuOpen, keyModalOpen, preflightOpen, snapshot.estop_latched, snapshot.worker_state])
+  }, [keyModalOpen, preflightOpen, snapshot.estop_latched, snapshot.worker_state])
 
   const connectRealHardware = useCallback(async () => {
     setBusy('connect_hw')
@@ -1168,7 +1239,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         }
         setStreamRev((v) => v + 1)
         const activePol = data.snapshot?.policy_id ?? snapshot.policy_id
-        const msg = `SO-101 真机驱动已接管且 ${activePol} 已载入 GPU 持位待命！现在可通过对话或 ⚡动作 启动 ReAct 闭环分拣。`
+        const msg = `SO-101 真机驱动已接管且 ${activePol} 已载入 GPU 持位待命！现在可通过对话或「🤖 自动分拣模式」启动 ReAct 闭环分拣。`
         pushLog('ok', msg)
         pushChatEvent('ok', msg)
       }
@@ -1189,6 +1260,11 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         const r = await fetch('/api/config/check', { method: 'POST' })
         const data = (await r.json()) as ConfigCheckResponse
         setConfigCheck(data)
+        const cfgSafety = normalizeSafetyLevel(data.active_summary?.safety_level)
+        if (cfgSafety) {
+          setSafetyLevel(cfgSafety)
+          setReactLoopHud((prev) => ({ ...prev, safetyLevel: cfgSafety }))
+        }
         if (data.preflight) {
           setPreflight(data.preflight)
         }
@@ -1361,6 +1437,51 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     [pushLog, refreshMeta, runStartupConfigCheck],
   )
 
+  const switchSafetyLevel = useCallback(
+    async (nextLevel: SafetySupervisionLevel, opts?: { silent?: boolean }) => {
+      setSwitchingSafetyLevel(true)
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ system2: { safety_level: nextLevel } }),
+        })
+        if (!r.ok) {
+          pushLog('err', `切换安全监督等级失败 (HTTP ${r.status})`)
+          return
+        }
+        setSafetyLevel(nextLevel)
+        setReactLoopHud((prev) => ({ ...prev, safetyLevel: nextLevel }))
+        setConfigCheck((prev) =>
+          prev
+            ? {
+                ...prev,
+                active_summary: {
+                  ...prev.active_summary,
+                  safety_level: nextLevel,
+                },
+              }
+            : prev,
+        )
+        const meta = SAFETY_LEVEL_OPTIONS.find((o) => o.id === nextLevel)
+        pushLog('ok', `[Safety] 监督等级已切换 → ${nextLevel} (${meta?.labelZh ?? nextLevel})`)
+        if (!opts?.silent) {
+          pushChatEvent(
+            'info',
+            isEn
+              ? `Safety supervision level updated to ${meta?.labelEn ?? nextLevel}`
+              : `安全监督等级已实时调整为「${meta?.labelZh ?? nextLevel}」（已写入 config.yaml）`,
+          )
+        }
+      } catch (err) {
+        pushLog('err', `切换安全监督等级异常：${String(err)}`)
+      } finally {
+        setSwitchingSafetyLevel(false)
+      }
+    },
+    [isEn, pushChatEvent, pushLog],
+  )
+
   const selectOrSwitchVlaPolicy = useCallback(
     async (policyId: string, opts?: { recheckGate?: boolean }) => {
       setSwitchingPolicyId(policyId)
@@ -1413,6 +1534,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     setBusy('disconnect')
     setEstopActionError(null)
     autoEnteredRef.current = true
+    stopAutoSortRef.current('operator_disconnect', { cancelTurn: false, silent: true })
     abortRef.current?.abort()
     // Immediately drop the multiplexed camera WebSocket before backend teardown so V4L2 handles release at t=0
     if (camWsRef.current) {
@@ -1435,7 +1557,6 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
       const data = await r.json()
       setSnapshot((prev) => applyDisconnectToGateSnapshot(prev, data?.snapshot))
       setConnectError(null)
-      setActionsMenuOpen(false)
       setPreflightOpen(false)
       setActiveTab('cockpit')
       setDisconnectNotice(
@@ -1474,8 +1595,8 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   // Direct deterministic hardware controls (zero LLM latency, <35 ms bidirectional preemption)
   const directReturnToRest = useCallback(async () => {
     if (snapshot.estop_latched) return
+    stopAutoSortRef.current('ui_direct_return_to_rest', { cancelTurn: false, silent: true })
     abortRef.current?.abort()
-    setActionsMenuOpen(false)
     pushLog('s0', '[Direct REST] POST /api/vla/return-to-rest (preempts active task <35 ms)')
     try {
       const r = await fetch('/api/vla/return-to-rest', {
@@ -1496,6 +1617,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
 
   const directCancelHold = useCallback(async () => {
     if (snapshot.estop_latched) return
+    stopAutoSortRef.current('ui_direct_cancel_hold', { cancelTurn: false, silent: true })
     abortRef.current?.abort()
     pushLog('info', '[Direct REST] POST /api/vla/cancel (hold current position)')
     try {
@@ -1513,8 +1635,8 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const directPickSku = useCallback(
     async (sku: 'guoren' | 'nangua' | 'mahua') => {
       if (snapshot.estop_latched) return
+      stopAutoSortRef.current('ui_direct_pick', { cancelTurn: false, silent: true })
       abortRef.current?.abort()
-      setActionsMenuOpen(false)
       const label = `${SKU_META[sku].nameZh} → ${SKU_META[sku].binLabelZh}`
       pushLog('info', `[Direct REST] POST /api/vla/sort (${sku}, native 30Hz passthrough)`)
       pushChatEvent('info', `直控启动原生 VLA 抓取：${label}`)
@@ -1562,6 +1684,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   }, [pushChatEvent, pushLog, snapshot.estop_latched])
 
   const triggerEstop = async (reason = 'chatbot_estop_button') => {
+    stopAutoSortRef.current('estop_button', { cancelTurn: false, silent: true })
     abortRef.current?.abort()
     setEstopActionError(null)
     try {
@@ -1609,6 +1732,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
 
   const handleClearChat = async () => {
     if (snapshot.estop_latched) return
+    stopAutoSortRef.current('clear_chat', { cancelTurn: false, silent: true })
     await cancelActiveTurn('clear_chat')
     await fetch(`/api/conversation/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => undefined)
     const nextSid = createNewActiveSessionId()
@@ -1628,11 +1752,15 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   }
 
   const sendHarnessMessage = useCallback(
-    async (rawText: string, opts?: { allowPreempt?: boolean }) => {
+    async (rawText: string, opts?: { allowPreempt?: boolean; fromAutoSort?: boolean }) => {
       if (snapshot.estop_latched) return
       const text = rawText.trim()
       if (!text) return
       if (isStreaming && !opts?.allowPreempt) return
+
+      if (!opts?.fromAutoSort && autoSortModeRef.current !== 'off') {
+        stopAutoSortRef.current('manual_chat_override', { cancelTurn: false, silent: false })
+      }
 
       if (isStreaming && opts?.allowPreempt) {
         abortRef.current?.abort()
@@ -1643,8 +1771,9 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
         }).catch(() => undefined)
       }
 
-      setChatInput('')
-      setActionsMenuOpen(false)
+      if (!opts?.fromAutoSort) {
+        setChatInput('')
+      }
       const userMsgId = `u-${Date.now()}-${Math.random()}`
       const botMsgId = `a-${Date.now()}-${Math.random()}`
       const ts = nowTimeStr()
@@ -1701,12 +1830,24 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
 
             const evType = String(ev.type ?? '')
             if (evType === 'meta') {
+              const evDegraded = Boolean(ev.route_degraded)
+              const evDegReason =
+                typeof ev.route_degradation_reason === 'string' ? ev.route_degradation_reason : undefined
+              setReactLoopHud((prev) => ({
+                ...prev,
+                provider: typeof ev.provider === 'string' && ev.provider ? ev.provider : prev.provider,
+                model: typeof ev.model === 'string' && ev.model ? ev.model : prev.model,
+                degraded: evDegraded,
+                degradationReason: evDegReason ?? '',
+              }))
               patchBot((m) => ({
                 ...m,
                 meta: {
                   ...m.meta,
                   provider: typeof ev.provider === 'string' ? ev.provider : m.meta?.provider,
                   model: typeof ev.model === 'string' ? ev.model : m.meta?.model,
+                  routeDegraded: evDegraded,
+                  routeDegradationReason: evDegReason,
                 },
               }))
             } else if (evType === 'harness_step' && ev.step_data && typeof ev.step_data === 'object') {
@@ -1757,6 +1898,14 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               const reply = typeof ev.reply === 'string' ? ev.reply : ''
               const finalReasoning = typeof ev.reasoning === 'string' ? ev.reasoning : ''
               const finalSteps = Array.isArray(ev.harness_steps) ? (ev.harness_steps as HarnessStepRecord[]) : undefined
+              const routeDegraded = Boolean(llmMeta.route_degraded)
+              const routeDegradationReason =
+                typeof llmMeta.route_degradation_reason === 'string' ? llmMeta.route_degradation_reason : undefined
+              setReactLoopHud((prev) => ({
+                ...prev,
+                degraded: routeDegraded,
+                degradationReason: routeDegradationReason ?? '',
+              }))
               patchBot((m) => ({
                 ...m,
                 text: m.text.trim() ? m.text : reply || '指令已处理。',
@@ -1780,8 +1929,11 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                       : typeof llmMeta.latency_ms === 'number'
                         ? llmMeta.latency_ms
                         : undefined,
-                  fallbackUsed: Boolean(llmMeta.fallback_used),
-                  fallbackReason: typeof llmMeta.fallback_reason === 'string' ? llmMeta.fallback_reason : undefined,
+                  fallbackUsed: Boolean(llmMeta.fallback_used) || routeDegraded,
+                  fallbackReason:
+                    typeof llmMeta.fallback_reason === 'string' ? llmMeta.fallback_reason : routeDegradationReason,
+                  routeDegraded,
+                  routeDegradationReason,
                 },
               }))
             } else if (evType === 'error') {
@@ -1811,8 +1963,164 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     [isStreaming, pushLog, sessionId, snapshot.estop_latched],
   )
 
+  const stopAutoSortMode = useCallback(
+    (reason = 'operator_stop', opts?: { cancelTurn?: boolean; silent?: boolean }) => {
+      if (autoSortDebounceRef.current !== null) {
+        window.clearTimeout(autoSortDebounceRef.current)
+        autoSortDebounceRef.current = null
+      }
+      const wasOn = autoSortModeRef.current !== 'off'
+      autoSortModeRef.current = 'off'
+      setAutoSortMode('off')
+      if (opts?.cancelTurn) {
+        void cancelActiveTurn(`autosort_${reason}`)
+      }
+      if (wasOn) {
+        pushLog('info', `[AutoSort] Stopped (${reason})`)
+        if (!opts?.silent) {
+          pushChatEvent(
+            'info',
+            isEn ? 'Auto Sorting Mode stopped.' : '已退出自动分拣模式，恢复手动自然语言对话模式。',
+          )
+        }
+      }
+    },
+    [cancelActiveTurn, isEn, pushChatEvent, pushLog],
+  )
+  stopAutoSortRef.current = stopAutoSortMode
+
+  const runAutoSortCycle = useCallback(
+    async (triggerReason: string) => {
+      if (autoSortModeRef.current === 'off') return
+      if (isStreamingRef.current) return
+      const snap = snapshotRef.current
+      if (snap.estop_latched || !isRealWorkerConnected(snap.worker_state) || collisionLockedRef.current) {
+        stopAutoSortMode('safety_or_disconnect', { cancelTurn: false, silent: true })
+        return
+      }
+      if (handPresentRef.current) {
+        pushLog('info', `[AutoSort] Deferred (${triggerReason}): hand detected on mat`)
+        return
+      }
+      autoSortModeRef.current = 'sorting'
+      setAutoSortMode('sorting')
+      setAutoSortCycleCount((c) => c + 1)
+      pushLog('info', `[AutoSort] Starting ReAct sorting cycle (${triggerReason})`)
+      const prompt = isEn ? AUTO_SORT_CYCLE_PROMPT_EN : AUTO_SORT_CYCLE_PROMPT_ZH
+      try {
+        await sendHarnessMessage(prompt, { fromAutoSort: true })
+      } finally {
+        const latest = snapshotRef.current
+        const currentMode = autoSortModeRef.current as 'off' | 'sorting' | 'watching'
+        if (
+          currentMode !== 'off' &&
+          !latest.estop_latched &&
+          !collisionLockedRef.current &&
+          isRealWorkerConnected(latest.worker_state)
+        ) {
+          autoSortModeRef.current = 'watching'
+          setAutoSortMode('watching')
+          setReactLoopHud((prev) => ({
+            ...prev,
+            active: true,
+            stage: 'observe',
+            note: isEn ? 'Auto-sorting watching mat for new items…' : '自动分拣持续值守中 · 等待新料放上绿垫…',
+          }))
+        }
+      }
+    },
+    [isEn, pushLog, sendHarnessMessage, stopAutoSortMode],
+  )
+  triggerAutoSortCycleRef.current = (reason: string) => {
+    void runAutoSortCycle(reason)
+  }
+
+  const toggleAutoSortMode = useCallback(() => {
+    if (autoSortModeRef.current !== 'off') {
+      stopAutoSortMode('operator_toggle_off', { cancelTurn: true })
+      return
+    }
+    const snap = snapshotRef.current
+    if (snap.estop_latched || !isRealWorkerConnected(snap.worker_state) || collisionLockedRef.current) {
+      return
+    }
+    autoSortModeRef.current = 'sorting'
+    setAutoSortMode('sorting')
+    setAutoSortCycleCount(0)
+    pushChatEvent(
+      'ok',
+      isEn
+        ? '🤖 Auto Sorting Mode started: Alice will clear the mat and stay watching for newly placed snacks.'
+        : '🤖 已开启自动分拣模式：Alice 将持续扫描并清空绿垫，清完后保持值守，放上新零食自动开抓。',
+    )
+    void runAutoSortCycle('manual_start')
+  }, [isEn, pushChatEvent, runAutoSortCycle, stopAutoSortMode])
+
+  // Gentle 15s quiet-VLM fallback heartbeat while in 'watching' state (zero chat spam when mat is empty)
+  useEffect(() => {
+    if (autoSortMode !== 'watching') return
+    const interval = window.setInterval(() => {
+      if (autoSortModeRef.current !== 'watching' || isStreamingRef.current || quietInspectInFlightRef.current) return
+      const snap = snapshotRef.current
+      if (
+        snap.estop_latched ||
+        snap.worker_state !== 'ready_holding' ||
+        handPresentRef.current ||
+        collisionLockedRef.current
+      ) {
+        return
+      }
+      quietInspectInFlightRef.current = true
+      void fetch('/api/vlm/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ update_live_inventory: true }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const inv = data?.inventory as StationInventory | undefined
+          if (!inv) return
+          const totalOnMat = (inv.guoren ?? 0) + (inv.nangua ?? 0) + (inv.mahua ?? 0)
+          if (totalOnMat > 0 && autoSortModeRef.current === 'watching' && !isStreamingRef.current) {
+            triggerAutoSortCycleRef.current(`periodic_vlm_detected_${totalOnMat}`)
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          quietInspectInFlightRef.current = false
+        })
+    }, 15000)
+    return () => {
+      window.clearInterval(interval)
+    }
+  }, [autoSortMode])
+
+  useEffect(() => {
+    return () => {
+      if (autoSortDebounceRef.current !== null) {
+        window.clearTimeout(autoSortDebounceRef.current)
+      }
+    }
+  }, [])
+
+  // Rotate italic translucent floating prompt hints every 5s when composer is empty
+  const ghostHints = isEn ? GHOST_PROMPT_HINTS_EN : GHOST_PROMPT_HINTS_ZH
+  const activeGhostHint = ghostHints[ghostHintIdx % ghostHints.length]
+  useEffect(() => {
+    if (chatInput.length > 0 || snapshot.estop_latched) return
+    const timer = window.setInterval(() => {
+      setGhostHintIdx((idx) => (idx + 1) % ghostHints.length)
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [chatInput.length, ghostHints.length, snapshot.estop_latched])
+
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (snapshot.estop_latched) return
+    if (e.key === 'Tab' && chatInput.length === 0 && !e.shiftKey) {
+      e.preventDefault()
+      setChatInput(activeGhostHint)
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void sendHarnessMessage(chatInput)
@@ -1937,7 +2245,6 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const pfPassed = preflightItems.filter((i) => i.ok).length
   const pfTotal = preflightItems.length
   const flowRefreshKey = `${activeProvider}:${activeChatModel}|${snapshot.worker_state}|${snapshot.estop_latched}|${uiLang}|${langSyncRev}`
-  const promptActionTemplates = isEn ? PROMPT_ACTION_TEMPLATES_EN : PROMPT_ACTION_TEMPLATES_ZH
 
   const inRestEnvelope = snapshot.arm_pose.in_rest_envelope !== false
   const restDeltaDeg = snapshot.arm_pose.max_rest_delta_deg ?? 0
@@ -2151,8 +2458,31 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
           )}
         </div>
 
-        {/* Right Zone: Minimal Utility Controls (Keys, EN/ZH, Theme, 3D Stage) */}
+        {/* Right Zone: Minimal Utility Controls (Safety Level, Keys, EN/ZH, Theme, 3D Stage) */}
         <div className="eng-topbar-right">
+          <label
+            className={`eng-safety-select-wrap lvl-${safetyLevel}`}
+            title={
+              isEn
+                ? 'Safety supervision level (applies live to Tier-2A OpenCV hand detection, Tier-2B VLM supervision & L1 collision guard)'
+                : '实时调整安全监督等级（热生效于 Tier-2A 人手检测、Tier-2B VLM 监督与 L1 碰撞阈值，并自动写入 config.yaml）'
+            }
+          >
+            <span className="eng-safety-ic">🛡</span>
+            <select
+              className="eng-safety-select"
+              aria-label={isEn ? 'Safety Supervision Level' : '安全监督等级'}
+              value={safetyLevel}
+              disabled={switchingSafetyLevel || isChatFrozen}
+              onChange={(e) => void switchSafetyLevel(e.target.value as SafetySupervisionLevel)}
+            >
+              {SAFETY_LEVEL_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {isEn ? `Safety: ${opt.shortEn}` : `安全:${opt.shortZh}`}
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             className="eng-btn"
@@ -2369,6 +2699,37 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                     : `MAIN 第三视角相机（${activeSummary?.main_camera || '见 config.yaml cameras.main'}）`}
                 </div>
               )}
+
+              {/* Frosted-Glass System 2/1/0 ReAct Cycle HUD anchored top-left over MAIN 3rd-person camera */}
+              <SystemLoopMiniHud
+                loopState={{
+                  ...reactLoopHud,
+                  active: reactLoopHud.active || isStreaming || autoSortMode !== 'off',
+                  safetyLevel,
+                  estopLatched: snapshot.estop_latched || reactLoopHud.estopLatched,
+                  collisionHardLocked: Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked,
+                  workerState: snapshot.worker_state,
+                  rates: {
+                    ...reactLoopHud.rates,
+                    s1VlaHz:
+                      snapshot.arm_pose.control_hz > 0
+                        ? snapshot.arm_pose.control_hz
+                        : reactLoopHud.rates.s1VlaHz,
+                  },
+                }}
+                activePolicyLabel={getPolicyShortName({
+                  id: activePolicyId,
+                  family: snapshot.policy_family || 'smolvla',
+                })}
+                activeVlmLabel={
+                  activeChatModel || health?.active_pipeline?.vision_vlm?.model || 'alice-sys2-qwen3vl-4b-instruct:v1'
+                }
+                variant="naive-main-tl"
+                isEn={isEn}
+                safetyLevel={safetyLevel}
+                onClearCollisionLock={handleClearCollisionLock}
+                clearingCollisionLock={clearingCollisionLock}
+              />
             </div>
           </div>
 
@@ -2566,33 +2927,6 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               })}
             </div>
           </div>
-
-          {/* Left-column bottom-right simplified System 2 / 1 / 0 ReAct cycle & real-time Hz HUD */}
-          <SystemLoopMiniHud
-            loopState={{
-              ...reactLoopHud,
-              active: reactLoopHud.active || isStreaming,
-              estopLatched: snapshot.estop_latched || reactLoopHud.estopLatched,
-              collisionHardLocked: Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked,
-              workerState: snapshot.worker_state,
-              rates: {
-                ...reactLoopHud.rates,
-                s1VlaHz:
-                  snapshot.arm_pose.control_hz > 0
-                    ? snapshot.arm_pose.control_hz
-                    : reactLoopHud.rates.s1VlaHz,
-              },
-            }}
-            activePolicyLabel={getPolicyShortName({
-              id: activePolicyId,
-              family: snapshot.policy_family || 'smolvla',
-            })}
-            activeVlmLabel={health?.active_pipeline?.vision_vlm?.model || 'qwen3-vl:4b-instruct'}
-            variant="naive-left-br"
-            isEn={isEn}
-            onClearCollisionLock={handleClearCollisionLock}
-            clearingCollisionLock={clearingCollisionLock}
-          />
         </section>
 
         {/* Right Column: Chatbot Shell -> Harness Exoskeleton -> Multi-Round ReAct Loop */}
@@ -2686,6 +3020,20 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                 👁 TOP+WRIST
               </span>
             </div>
+            {autoSortMode !== 'off' && !isChatFrozen && (
+              <div className={`eng-autosort-banner mode-${autoSortMode}`} role="status">
+                <span className="eng-autosort-dot" />
+                <span>
+                  {autoSortMode === 'sorting'
+                    ? isEn
+                      ? `Auto Sorting active (Cycle #${Math.max(1, autoSortCycleCount)}) · Running VLM scan & VLA pick-and-place…`
+                      : `自动分拣运行中（第 ${Math.max(1, autoSortCycleCount)} 轮）· 持续 VLM 盘点与 VLA 抓放…`
+                    : isEn
+                      ? 'Auto Sorting watching · Place new snacks on the green mat to sort automatically'
+                      : '自动分拣持续值守中 · 放上新零食后自动开抓（点击下方停止）'}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Scrollable Multi-Round ReAct Conversation Feed */}
@@ -2859,8 +3207,8 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             </div>
           )}
 
-          {/* Streamlined 3-Control Chatbot Action Bar: ① E-Stop · ② Return Rest · ③ Action Prompts */}
-          <div className="eng-chat-ctrl-bar" aria-label={isEn ? 'Robot safety and quick action bar' : '机械臂安全与快捷动作栏'}>
+          {/* Streamlined 3-Control Chatbot Action Bar: ① E-Stop · ② Return Rest · ③ Continuous Auto Sorting Mode */}
+          <div className="eng-chat-ctrl-bar" aria-label={isEn ? 'Robot safety and auto-sorting bar' : '机械臂安全与自动分拣控制栏'}>
             <button
               type="button"
               className={`eng-ctrl-estop ${isChatFrozen ? 'latched' : ''}`}
@@ -2895,42 +3243,33 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               {isEn ? '↩ Return Rest' : '↩ 回 Rest'}
             </button>
 
-            <div className="eng-ctrl-menu-wrap" ref={actionsMenuRef}>
-              <button
-                type="button"
-                className="eng-ctrl-actions-btn"
-                disabled={isChatFrozen || isWarming}
-                aria-expanded={actionsMenuOpen}
-                onClick={() => setActionsMenuOpen((v) => !v)}
-              >
-                {isEn ? '⚡ Actions ▾' : '⚡ 动作 ▾'}
-              </button>
-
-              {actionsMenuOpen && !isChatFrozen && (
-                <div className="eng-action-popover" role="menu" aria-label={isEn ? 'Natural-language action prompts' : '标准自然语言动作模板'}>
-                  <div className="eng-action-popover-hd">
-                    {isEn
-                      ? 'Send a natural-language command into the Harness ReAct loop:'
-                      : '点击发送真实自然语言指令进入 Harness ReAct 循环：'}
-                  </div>
-                  {promptActionTemplates.map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      role="menuitem"
-                      className="eng-action-item"
-                      onClick={() => void sendHarnessMessage(tpl.prompt, { allowPreempt: true })}
-                    >
-                      <strong>{tpl.title}</strong>
-                      <span>{tpl.subtitle}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              className={`eng-ctrl-autosort-btn ${autoSortMode !== 'off' ? 'is-running' : ''}`}
+              disabled={isChatFrozen || isWarming || !isRealConnected || reactLoopHud.collisionHardLocked}
+              aria-pressed={autoSortMode !== 'off'}
+              onClick={toggleAutoSortMode}
+              title={
+                autoSortMode === 'off'
+                  ? isEn
+                    ? 'Start continuous VLM + VLA auto sorting: clears all items on the mat and keeps watching for newly placed snacks'
+                    : '开启持续自动分拣模式：自动盘点并逐包清空绿垫，清完后保持值守，放上新零食即自动开抓'
+                  : isEn
+                    ? 'Stop continuous auto sorting mode and return to manual chat'
+                    : '停止持续自动分拣模式，恢复手动自然语言对话'
+              }
+            >
+              {autoSortMode === 'off'
+                ? isEn
+                  ? '🤖 Auto Sorting'
+                  : '🤖 自动分拣模式'
+                : isEn
+                  ? '⏹ Stop Auto Sort'
+                  : '⏹ 停止自动分拣'}
+            </button>
           </div>
 
-          {/* Multi-Line Harness Chat Composer */}
+          {/* Multi-Line Harness Chat Composer with Italic Translucent Ghost Prompt Hint */}
           <form
             className="eng-composer"
             onSubmit={(e) => {
@@ -2938,21 +3277,35 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               if (!isChatFrozen) void sendHarnessMessage(chatInput)
             }}
           >
-            <textarea
-              className="eng-composer-input"
-              rows={2}
-              disabled={isChatFrozen}
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              placeholder={composerPlaceholder}
-            />
+            <div className="eng-composer-input-wrap">
+              <textarea
+                className="eng-composer-input"
+                rows={2}
+                disabled={isChatFrozen}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
+                placeholder={isChatFrozen ? composerPlaceholder : ''}
+                aria-label={isEn ? 'Natural-language command input' : '自然语言指挥输入框'}
+              />
+              {chatInput.length === 0 && !isChatFrozen && (
+                <span className="eng-ghost-prompt" aria-hidden="true">
+                  {activeGhostHint}
+                </span>
+              )}
+            </div>
             {isStreaming ? (
               <button
                 type="button"
                 className="eng-send-btn stop"
                 disabled={isChatFrozen}
-                onClick={() => void cancelActiveTurn('ui_stop_button')}
+                onClick={() => {
+                  if (autoSortModeRef.current !== 'off') {
+                    stopAutoSortMode('ui_stop_button', { cancelTurn: true })
+                  } else {
+                    void cancelActiveTurn('ui_stop_button')
+                  }
+                }}
               >
                 {isEn ? 'Stop' : '停止'}
               </button>
@@ -3256,6 +3609,38 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                       {policySwitchError && <div className="eng-vla-err">⚠ {policySwitchError}</div>}
                     </div>
                   )}
+
+                  {/* Safety Supervision Level Switcher right on the Startup Gate */}
+                  <div className="eng-gate-model-switcher">
+                    <div className="eng-gate-list-hd">
+                      <span>
+                        {isEn
+                          ? `🛡 Safety Supervision Level (Tier-2A Hand Sentinel · Tier-2B VLM · L1 Collision Guard -> saved to ${configFileLabel}):`
+                          : `🛡 选择安全监督等级（统一控制 Tier-2A 人手检测 / Tier-2B VLM 监督 / L1 碰撞阈值，自动写入 ${configFileLabel}）：`}
+                      </span>
+                    </div>
+                    <div className="eng-gate-safety-grid">
+                      {SAFETY_LEVEL_OPTIONS.map((opt) => {
+                        const isCur = opt.id === safetyLevel
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`eng-gate-preset-card eng-gate-safety-card ${isCur ? 'current probe-ok' : ''}`}
+                            disabled={switchingSafetyLevel || isWarming}
+                            onClick={() => void switchSafetyLevel(opt.id, { silent: true })}
+                          >
+                            <div className="eng-gate-card-top">
+                              <strong>{isEn ? opt.labelEn : opt.labelZh}</strong>
+                            </div>
+                            <div className="eng-gate-card-status">
+                              <span>{isEn ? opt.descEn : opt.descZh}</span>
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
 
                   {isGateFailed ? (
                     <>

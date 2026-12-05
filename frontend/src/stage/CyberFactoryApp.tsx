@@ -225,6 +225,7 @@ function mergeRuntimeSettings(prev: AppRuntimeSettings, next: Partial<AppRuntime
     startup: { ...prev.startup, ...(next.startup ?? {}) },
     ollama: { ...prev.ollama, ...(next.ollama ?? {}) },
     vlm: { ...prev.vlm, ...(next.vlm ?? {}) },
+    system2: { ...(prev.system2 ?? {}), ...(next.system2 ?? {}) },
     cameras: { ...prev.cameras, ...(next.cameras ?? {}) },
     robot: { ...prev.robot, ...(next.robot ?? {}) },
     recording: {
@@ -693,6 +694,16 @@ export default function CyberFactoryApp({
               provider: typeof msg.provider === 'string' && msg.provider ? msg.provider : prev.provider,
               model: typeof msg.model === 'string' && msg.model ? msg.model : prev.model,
               note: typeof msg.note === 'string' ? msg.note : prev.note,
+              safetyLevel:
+                msg.safety_level === 'relaxed' ||
+                msg.safety_level === 'balanced' ||
+                msg.safety_level === 'strict' ||
+                msg.safety_level === 'paranoid'
+                  ? msg.safety_level
+                  : prev.safetyLevel,
+              degraded: typeof msg.degraded === 'boolean' ? msg.degraded : prev.degraded,
+              degradationReason:
+                typeof msg.degradation_reason === 'string' ? msg.degradation_reason : prev.degradationReason,
               worldVersion: typeof msg.world_version === 'number' ? msg.world_version : prev.worldVersion,
               workspaceZone: typeof msg.workspace_zone === 'string' ? msg.workspace_zone : prev.workspaceZone,
               handPresent: Boolean(msg.hand_present),
@@ -2352,6 +2363,7 @@ export default function CyberFactoryApp({
                 activeVlmLabel={resolveActiveVlmModel(settings) || 'qwen3-vl:4b-instruct'}
                 variant="3d-left-bl"
                 isEn={settings.language === 'en-US'}
+                safetyLevel={settings.system2?.safety_level ?? reactLoopHud.safetyLevel ?? 'balanced'}
                 onClearCollisionLock={handleClearCollisionLock}
                 clearingCollisionLock={clearingCollisionLock}
               />

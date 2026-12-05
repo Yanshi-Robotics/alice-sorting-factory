@@ -169,6 +169,7 @@ def create_app(
     world_state = WorldStateEngine(
         event_bus=event_bus,
         run_recorder=run_recorder,
+        settings_store=settings_store,
     )
     harness = FactoryHarnessRuntime(
         station_profile=station_profile,
@@ -202,8 +203,10 @@ def create_app(
         world_state=world_state,
         is_hardware_connected=robot_worker.is_hardware_connected,
         is_arm_in_rest=lambda: bool(robot_worker.get_arm_pose_status().get("in_rest_envelope", True)),
+        settings_store=settings_store,
     )
     camera_hub.set_v4l2_access_guard(lambda _role: robot_worker.is_hardware_connected())
+    vlm_service.set_vla_loaded_checker(robot_worker.is_hardware_connected)
     robot_worker.set_vlm_service(vlm_service)
     speech_engine = LocalSpeechEngine(models_dir=resolved_models_dir)
     llm_provider = OpenAICompatLLMProvider(client_factory=http_client_factory)
