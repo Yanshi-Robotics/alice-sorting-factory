@@ -10,6 +10,7 @@ import httpx
 from .settings import (
     AppRuntimeSettings,
     KOKORO_ID_TO_NAME,
+    active_ai_provider_and_model,
     effective_ollama_num_gpu,
 )
 
@@ -114,7 +115,11 @@ async def query_ollama_status(
     client_factory: Any = httpx.AsyncClient,
 ) -> dict[str, Any]:
     try:
-        async with client_factory(timeout=1.5) as client:
+        try:
+            cm = client_factory(timeout=1.5, trust_env=False)
+        except TypeError:
+            cm = client_factory(timeout=1.5)
+        async with cm as client:
             tags_r = await client.get(f"{base_url.rstrip('/')}/api/tags")
             if tags_r.status_code != 200:
                 return {"online": False, "base_url": base_url, "models": [], "loaded": []}
@@ -231,12 +236,13 @@ def build_active_pipeline_summary(
         else ("直连 direct" if active_realtime_route == "direct" or settings.proxy_mode == "direct" else "自动路由 (直连/SOCKS5)")
     )
 
-    # Strictly isolated text-chat LLM per fixed series
-    if settings.voice_tier == "cloud_realtime":
-        is_oa_responses = settings.openai_chat_model.strip().lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+    # Independent System-2 text/ReAct chat LLM (decoupled from voice_tier when ai_provider is set)
+    ai_prov, ai_mod = active_ai_provider_and_model(settings)
+    if ai_prov == "openai":
+        is_oa_responses = ai_mod.strip().lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
         text_chat_llm = {
             "provider": "OpenAI Responses API" if is_oa_responses else "OpenAI Chat API",
-            "model": settings.openai_chat_model,
+            "model": ai_mod,
             "api_endpoint": (
                 "https://api.openai.com/v1/responses"
                 if is_oa_responses
@@ -247,20 +253,20 @@ def build_active_pipeline_summary(
             "billable": True,
             "cost_hint": "SSE 流式按量",
         }
-    elif settings.voice_tier == "gemini_live":
+    elif ai_prov == "gemini":
         text_chat_llm = {
             "provider": "Gemini API (OpenAI 兼容)",
-            "model": settings.gemini_chat_model,
+            "model": ai_mod,
             "api_endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             "location": "cloud",
             "location_label": "云端 API",
             "billable": True,
             "cost_hint": "AI Studio 有免费档 / 极低按量",
         }
-    elif settings.voice_tier == "hybrid_balanced":
+    elif ai_prov == "deepseek":
         text_chat_llm = {
             "provider": "DeepSeek API",
-            "model": settings.hybrid_llm_model,
+            "model": ai_mod,
             "api_endpoint": "https://api.deepseek.com/chat/completions",
             "location": "cloud",
             "location_label": "云端 API",
@@ -270,7 +276,7 @@ def build_active_pipeline_summary(
     else:
         text_chat_llm = {
             "provider": "Ollama (本机)",
-            "model": settings.ollama.chat_model,
+            "model": ai_mod,
             "api_endpoint": settings.ollama.base_url,
             "location": ollama_loc,
             "location_label": ollama_loc_label,

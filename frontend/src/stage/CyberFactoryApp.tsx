@@ -242,6 +242,8 @@ function formatToolActivityChip(name: string, status: 'running' | 'done' | 'erro
   if (name === 'inspect_sorting_station') return '🔍 双摄 VLM 盘点中…'
   if (name === 'execute_vla_pick_and_place') return '🦾 下发 VLA 策略分拣…'
   if (name === 'return_arm_to_rest') return '↩ 机械臂平滑归位…'
+  if (name === 'pause_arm_hold') return '⏸ 暂停持位检查…'
+  if (name === 'wait_for_workspace_event') return '⏳ 等待工作区事件…'
   if (name === 'get_arm_pose_status') return '📐 读取关节姿态…'
   return `⚙ ${name}…`
 }
@@ -379,6 +381,7 @@ export default function CyberFactoryApp({
     inventory: DEFAULT_INVENTORY,
     queue: [],
   })
+  const [clearingCollisionLock, setClearingCollisionLock] = useState<boolean>(false)
   const [reactLoopHud, setReactLoopHud] = useState<ReactLoopHudState>({
     active: false,
     stage: 'idle',
@@ -389,7 +392,7 @@ export default function CyberFactoryApp({
     collisionHardLocked: false,
     estopLatched: false,
     workerState: 'disconnected',
-    rates: { s2VlmHz: 0, s2SentinelHz: 5.0, s1VlaHz: 0, s0EstopMs: 1.0 },
+    rates: { s2VlmHz: 0, s2SentinelHz: 0, s1VlaHz: 0, s0EstopMs: 1.0 },
   })
 
   // Voice & companion choreography state
@@ -707,7 +710,69 @@ export default function CyberFactoryApp({
           }
           if (msg.type === 'human_help_required') {
             setReactLoopHud((prev) => ({ ...prev, collisionHardLocked: true }))
-            setStatusNotice('🛑 碰撞/卡阻已原地锁止（绝不自动松爪），请人工介入协助！')
+            const isEn = langRef.current === 'en-US'
+            const alertMsg =
+              typeof msg.message === 'string' && msg.message.trim()
+                ? msg.message.trim()
+                : isEn
+                  ? 'Collision or jam detected! Arm is hard-locked in place without releasing the gripper. Please inspect and clear the obstacle.'
+                  : '检测到机械臂碰撞或卡阻，已原地硬锁止（绝不自动松爪），请人工排查并排除障碍！'
+            setStatusNotice(`🛑 ${alertMsg}`)
+            setSubtitleText(alertMsg)
+            appendMessage('alice', `🛑 ${alertMsg}`)
+            triggerAvatarCue('apologetic', 'shrug')
+            if (
+              voiceClientRef.current?.isConnected() &&
+              voiceClientRef.current.getTransport() === 'openai_webrtc'
+            ) {
+              voiceClientRef.current.narrateVerifiedCompletion(alertMsg, false, isEn)
+            }
+            return
+          }
+          if (msg.type === 'collision_lock_cleared') {
+            const ws = (msg.world_state && typeof msg.world_state === 'object' ? msg.world_state : null) as Record<
+              string,
+              unknown
+            > | null
+            setReactLoopHud((prev) => ({
+              ...prev,
+              collisionHardLocked: false,
+              worldVersion: typeof ws?.world_version === 'number' ? ws.world_version : prev.worldVersion,
+            }))
+            if (msg.snapshot && typeof msg.snapshot === 'object') {
+              setSnapshot((prev) => ({ ...prev, ...(msg.snapshot as Partial<StationSnapshot>) }))
+            }
+            setStatusNotice('🔓 碰撞硬锁已解除，机械臂已恢复就绪')
+            triggerAvatarCue('warm_smile', 'nod')
+            return
+          }
+          if (msg.type === 'world_event') {
+            const ws = (msg.world_state && typeof msg.world_state === 'object' ? msg.world_state : null) as Record<
+              string,
+              unknown
+            > | null
+            const sentinel = (ws?.sentinel && typeof ws.sentinel === 'object' ? ws.sentinel : null) as Record<
+              string,
+              unknown
+            > | null
+            setReactLoopHud((prev) => ({
+              ...prev,
+              worldVersion:
+                typeof msg.world_version === 'number'
+                  ? msg.world_version
+                  : typeof ws?.world_version === 'number'
+                    ? ws.world_version
+                    : prev.worldVersion,
+              workspaceZone: typeof ws?.workspace_zone === 'string' ? ws.workspace_zone : prev.workspaceZone,
+              handPresent: typeof ws?.hand_present === 'boolean' ? ws.hand_present : prev.handPresent,
+              collisionHardLocked:
+                typeof ws?.collision_hard_locked === 'boolean' ? ws.collision_hard_locked : prev.collisionHardLocked,
+              rates: {
+                ...prev.rates,
+                s2SentinelHz:
+                  typeof sentinel?.sentinel_hz === 'number' ? sentinel.sentinel_hz : prev.rates.s2SentinelHz,
+              },
+            }))
             return
           }
           if (msg.type === 'snapshot') {
@@ -715,11 +780,39 @@ export default function CyberFactoryApp({
             setSnapshot((prev) => ({ ...prev, ...snap }))
             if ('active_run_id' in snap) setActiveRunId(snap.active_run_id ?? null)
             if ('video_recording_active' in snap) setVideoRecordingActive(Boolean(snap.video_recording_active))
+            if (snap.world_state && typeof snap.world_state === 'object') {
+              const ws = snap.world_state as Record<string, unknown>
+              const sent = (ws.sentinel && typeof ws.sentinel === 'object' ? ws.sentinel : null) as Record<
+                string,
+                unknown
+              > | null
+              setReactLoopHud((prev) => ({
+                ...prev,
+                worldVersion: typeof ws.world_version === 'number' ? ws.world_version : prev.worldVersion,
+                workspaceZone: typeof ws.workspace_zone === 'string' ? ws.workspace_zone : prev.workspaceZone,
+                handPresent: typeof ws.hand_present === 'boolean' ? ws.hand_present : prev.handPresent,
+                collisionHardLocked: Boolean(ws.collision_hard_locked ?? snap.collision_hard_locked),
+                rates: {
+                  ...prev.rates,
+                  s2SentinelHz: typeof sent?.sentinel_hz === 'number' ? sent.sentinel_hz : prev.rates.s2SentinelHz,
+                },
+              }))
+            }
           } else if (msg.snapshot && typeof msg.snapshot === 'object') {
             const snap = msg.snapshot as Partial<StationSnapshot>
             setSnapshot((prev) => ({ ...prev, ...snap }))
             if ('active_run_id' in snap) setActiveRunId(snap.active_run_id ?? null)
             if ('video_recording_active' in snap) setVideoRecordingActive(Boolean(snap.video_recording_active))
+            if (snap.world_state && typeof snap.world_state === 'object') {
+              const ws = snap.world_state as Record<string, unknown>
+              setReactLoopHud((prev) => ({
+                ...prev,
+                worldVersion: typeof ws.world_version === 'number' ? ws.world_version : prev.worldVersion,
+                workspaceZone: typeof ws.workspace_zone === 'string' ? ws.workspace_zone : prev.workspaceZone,
+                handPresent: typeof ws.hand_present === 'boolean' ? ws.hand_present : prev.handPresent,
+                collisionHardLocked: Boolean(ws.collision_hard_locked ?? snap.collision_hard_locked),
+              }))
+            }
           } else if (msg.type === 'arm_pose' && msg.arm_pose) {
             setSnapshot((prev) => ({ ...prev, arm_pose: msg.arm_pose as ArmPoseState }))
           } else if (msg.type === 'inventory_updated' && msg.inventory) {
@@ -764,14 +857,38 @@ export default function CyberFactoryApp({
             setStationAgentBusy(true)
             setLastActivityEndMs(Date.now())
             const stage = String(msg.stage ?? '')
-            const toolName = typeof msg.tool === 'string' ? msg.tool : ''
+            const toolName =
+              (typeof msg.tool_name === 'string' && msg.tool_name) ||
+              (typeof msg.tool === 'string' ? msg.tool : '')
             const summary = typeof msg.summary === 'string' ? msg.summary : ''
-            if (toolName) {
+            if (toolName && stage === 'tool_done') {
+              setActiveToolLabel(`✓ ${toolName}${summary ? ` · ${summary.slice(0, 26)}` : ''}`)
+            } else if (toolName) {
               setActiveToolLabel(formatToolActivityChip(toolName, 'running'))
-            } else if (stage === 'thinking' || stage === 'dispatched') {
+            } else if (stage === 'accepted' || stage === 'thinking' || stage === 'dispatched') {
               setActiveToolLabel('🧠 VLM 编排大脑推理中…')
             } else if (summary) {
               setActiveToolLabel(`🧠 ${summary.slice(0, 32)}`)
+            }
+          } else if (msg.type === 'station_agent_step' && msg.step && typeof msg.step === 'object') {
+            const stepObj = msg.step as Record<string, unknown>
+            const st = String(stepObj.stage ?? '')
+            const detail = String(stepObj.detail ?? '').trim()
+            const label = String(stepObj.label ?? st).trim()
+            const hudStage: ReactLoopStage =
+              st === 'vlm_observe' ? 'supervise' : st === 'tool_call' ? 'act' : st === 'llm_think' ? 'think' : 'observe'
+            setStationAgentBusy(true)
+            setLastActivityEndMs(Date.now())
+            setReactLoopHud((prev) => ({
+              ...prev,
+              active: true,
+              stage: hudStage,
+              note: detail || prev.note,
+            }))
+            if (st === 'vlm_observe') {
+              setActiveToolLabel(`🛡 实时视觉监督 · ${(detail || label).slice(0, 28)}`)
+            } else if (label) {
+              setActiveToolLabel(`🧠 ${label.slice(0, 32)}`)
             }
           } else if (msg.type === 'station_agent_completed') {
             setStationAgentBusy(false)
@@ -1035,16 +1152,40 @@ export default function CyberFactoryApp({
 
   const handleSelectVlmBackend = useCallback(
     (backend: VlmBackendKind, model?: string) => {
-      const patch: Record<string, unknown> = { vlm: { backend } as Record<string, unknown> }
-      if (model) {
-        if (backend === 'openai') (patch.vlm as Record<string, unknown>).openai_model = model
-        else if (backend === 'gemini') (patch.vlm as Record<string, unknown>).gemini_model = model
-        else if (backend === 'deepseek') (patch.vlm as Record<string, unknown>).deepseek_model = model
-        else patch.ollama = { vlm_model: model }
+      const vlmPatch: Record<string, unknown> = { backend }
+      const patch: Record<string, unknown> = { ai_provider: backend, vlm: vlmPatch }
+      if (backend === 'ollama') {
+        const effModel = model || settings.ollama.vlm_model || 'alice-sys2-qwen3vl-4b-instruct:v1'
+        vlmPatch.max_image_dim = 448
+        vlmPatch.detail = 'low'
+        patch.ollama = {
+          chat_model: effModel,
+          vlm_model: effModel,
+          num_gpu: 'auto',
+          keep_alive: '30m',
+          temperature: 0.0,
+        }
+        patch.system2 = {
+          profile: 'local_first_hybrid',
+          fast_provider: 'ollama',
+          fast_model: effModel,
+        }
+      } else if (model) {
+        if (backend === 'openai') {
+          vlmPatch.openai_model = model
+          patch.openai_chat_model = model
+        } else if (backend === 'gemini') {
+          vlmPatch.gemini_model = model
+          patch.gemini_chat_model = model
+        } else if (backend === 'deepseek') {
+          vlmPatch.deepseek_model = model
+          patch.hybrid_llm_provider = 'deepseek'
+          patch.hybrid_llm_model = model
+        }
       }
       void handleUpdateSettings(patch)
     },
-    [handleUpdateSettings],
+    [handleUpdateSettings, settings.ollama.vlm_model],
   )
 
   const handleQuickSaveKey = useCallback(
@@ -1649,6 +1790,31 @@ export default function CyberFactoryApp({
     [lipSyncEngine, settings.language, triggerAvatarCue],
   )
 
+  const handleClearCollisionLock = useCallback(async () => {
+    setClearingCollisionLock(true)
+    try {
+      const r = await fetch('/api/vla/collision-lock/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'operator_3d_stage_inspected_and_cleared' }),
+      })
+      const data = await r.json().catch(() => ({}))
+      if (r.ok && data?.ok !== false) {
+        setReactLoopHud((prev) => ({ ...prev, collisionHardLocked: false }))
+        if (data?.snapshot && typeof data.snapshot === 'object') {
+          setSnapshot((prev) => ({ ...prev, ...(data.snapshot as Partial<StationSnapshot>) }))
+        }
+        setStatusNotice('🔓 碰撞硬锁已解除，机械臂恢复可调度状态')
+      } else {
+        setStatusNotice(`解除碰撞硬锁失败：${String(data?.error ?? `HTTP ${r.status}`)}`)
+      }
+    } catch (err) {
+      setStatusNotice(`解除碰撞硬锁请求异常：${String(err)}`)
+    } finally {
+      setClearingCollisionLock(false)
+    }
+  }, [])
+
   const handleSaveSettings = useCallback(
     async (nextDraft: AppRuntimeSettings): Promise<string | null> => {
       const prev = settings
@@ -2169,6 +2335,7 @@ export default function CyberFactoryApp({
                   ...reactLoopHud,
                   active: reactLoopHud.active || sendingChat || stationAgentBusy,
                   estopLatched: snapshot.estop_latched || reactLoopHud.estopLatched,
+                  collisionHardLocked: Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked,
                   workerState: snapshot.worker_state,
                   rates: {
                     ...reactLoopHud.rates,
@@ -2185,6 +2352,8 @@ export default function CyberFactoryApp({
                 activeVlmLabel={resolveActiveVlmModel(settings) || 'qwen3-vl:4b-instruct'}
                 variant="3d-left-bl"
                 isEn={settings.language === 'en-US'}
+                onClearCollisionLock={handleClearCollisionLock}
+                clearingCollisionLock={clearingCollisionLock}
               />
             </>
           )}

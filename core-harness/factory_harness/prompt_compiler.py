@@ -205,8 +205,16 @@ def _format_station_status_line(
             f"{b.short_en or b.bin_id}={inv.count_in_bin(b.bin_id)}" for b in profile.bins
         )
         task_note = f" ActiveVlmTask={snapshot.active_agent_task}." if snapshot.active_agent_task else ""
+        col_en = (
+            f"TRUE ({snapshot.collision_reason or 'human_help_required'})"
+            if snapshot.collision_locked
+            else "false"
+        )
         return (
-            f"[LIVE STATION] Worker={snapshot.worker_state}, Arm={rest_en}, "
+            f"[LIVE STATION] WorldVersion=v{snapshot.world_version}, Worker={snapshot.worker_state}, "
+            f"Arm={rest_en}, Zone={snapshot.workspace_zone}, "
+            f"HandPresent={'true' if snapshot.human_intrusion else 'false'}, "
+            f"CollisionLock={col_en}, "
             f"LastMotion={snapshot.last_motion_outcome}, "
             f"E-Stop={'LATCHED' if snapshot.estop_latched else 'clear'}, "
             f"Inventory={ver_map_en.get(inv.verification_state, inv.verification_state)}. "
@@ -220,8 +228,17 @@ def _format_station_status_line(
     mat_parts_zh = " / ".join(f"{sku.short_name_zh} x{inv.count_on_mat(sku.sku_id)}" for sku in profile.skus)
     bin_parts_zh = " / ".join(f"{b.short_zh or b.bin_id} {inv.count_in_bin(b.bin_id)}" for b in profile.bins)
     task_note_zh = f"；后台 VLM 任务进行中：{snapshot.active_agent_task}" if snapshot.active_agent_task else ""
+    col_zh = (
+        f"TRUE ({snapshot.collision_reason or '需人工排查'})"
+        if snapshot.collision_locked
+        else "false"
+    )
     return (
-        f"【当前工位实态】进程={snapshot.worker_state}，姿态={rest_zh}，上次动作={snapshot.last_motion_outcome}，"
+        f"【当前工位实态】WorldVersion=v{snapshot.world_version}，进程={snapshot.worker_state}，"
+        f"姿态={rest_zh}，Zone={snapshot.workspace_zone}，"
+        f"HandPresent={'true' if snapshot.human_intrusion else 'false'}，"
+        f"CollisionLock={col_zh}，"
+        f"上次动作={snapshot.last_motion_outcome}，"
         f"急停={'已锁死' if snapshot.estop_latched else '正常'}，"
         f"库存={ver_map_zh.get(inv.verification_state, inv.verification_state)}{task_note_zh}。\n"
         f"绿垫：{mat_parts_zh}；各仓：{bin_parts_zh}；未知异物：{unknown_str}。"

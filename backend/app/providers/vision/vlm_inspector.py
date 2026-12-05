@@ -89,6 +89,21 @@ def _downscale_jpeg_b64(raw_jpeg: bytes, max_dim: int) -> str:
     return base64.b64encode(_downscale_jpeg_bytes(raw_jpeg, max_dim)).decode("ascii")
 
 
+def _extract_json_object(raw_text: str) -> str:
+    """Strip markdown code fences and isolate the outermost JSON object from VLM text output."""
+    cleaned = str(raw_text or "").strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        cleaned = "\n".join(lines[1:-1] if lines and lines[-1].strip() == "```" else lines[1:]).strip()
+    if cleaned.startswith("{") and cleaned.endswith("}"):
+        return cleaned
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        return cleaned[start : end + 1]
+    return cleaned
+
+
 def parse_vlm_station_json(
     raw_text: str,
     *,
@@ -175,6 +190,7 @@ class VlmInventoryService:
         debug_tracer: Any | None = None,
         run_recorder: Any | None = None,
         station_profile: StationProfileSpec | None = None,
+        system2_router: Any | None = None,
     ) -> None:
         self._settings_store = settings_store
         self._camera_hub = camera_hub
@@ -182,11 +198,53 @@ class VlmInventoryService:
         self._debug_tracer = debug_tracer
         self._run_recorder = run_recorder
         self._profile = station_profile or DEFAULT_STATION_PROFILE
+        self._system2_router = system2_router
         self._last_latency_ms: float | None = None
         self._last_model: str = ""
         self._last_provider: str = ""
         self._last_observed_mono: float | None = None
         self._inspection_count: int = 0
+
+    def set_system2_router(self, router: Any | None) -> None:
+        self._system2_router = router
+
+    def _resolve_routed_vlm_target(
+        self,
+        settings: AppRuntimeSettings,
+        *,
+        backend_override: str | None = None,
+        model_override: str | None = None,
+    ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
+        """Resolve `(backend, model_override, base_url_override, route_info)` honoring System2ProviderRouter failover."""
+        if backend_override:
+            return backend_override.strip().lower(), model_override, None, None
+        configured_backend = str(settings.vlm.backend or "openai").strip().lower()
+        if self._system2_router is None:
+            return configured_backend, model_override, None, None
+        profile = str(getattr(settings.system2, "profile", "local_first_hybrid") or "local_first_hybrid")
+        # Engage router failover when using Ollama (VRAM/breaker protection) or explicit remote_lan_vlm / cloud_api_edge
+        if configured_backend == "ollama" or profile in ("remote_lan_vlm", "cloud_api_edge"):
+            decision = self._system2_router.resolve_route(
+                "fast_supervisor",
+                settings,
+                require_vision=True,
+                vla_already_loaded=False,
+            )
+            if decision.degraded or profile == "remote_lan_vlm":
+                return (
+                    decision.provider,
+                    model_override or decision.model,
+                    decision.base_url,
+                    decision.to_dict(),
+                )
+            if configured_backend == "ollama":
+                return (
+                    "ollama",
+                    model_override or settings.ollama.vlm_model,
+                    decision.base_url or settings.ollama.base_url,
+                    decision.to_dict(),
+                )
+        return configured_backend, model_override, None, None
 
     def get_runtime_stats(self) -> dict[str, Any]:
         age_s = (
@@ -281,20 +339,46 @@ class VlmInventoryService:
         )
         json_schema = build_vlm_station_json_schema(self._profile)
         prompt_fp = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()[:16]
-        backend = backend_override or settings.vlm.backend
+        backend, routed_model, routed_base_url, route_info = self._resolve_routed_vlm_target(
+            settings, backend_override=backend_override
+        )
+        eff_settings = settings
+        if routed_model or routed_base_url:
+            eff_settings = settings.model_copy(deep=True)
+            if backend == "ollama":
+                if routed_model:
+                    eff_settings.ollama.vlm_model = routed_model
+                if routed_base_url:
+                    eff_settings.ollama.base_url = routed_base_url
+            elif backend == "openai" and routed_model:
+                eff_settings.vlm.openai_model = routed_model
+            elif backend == "deepseek" and routed_model:
+                eff_settings.vlm.deepseek_model = routed_model
+            elif backend == "gemini" and routed_model:
+                eff_settings.vlm.gemini_model = routed_model
 
         try:
             if backend == "openai":
-                parsed, meta = await self._call_openai(images, settings, system_prompt, json_schema)
+                parsed, meta = await self._call_openai(images, eff_settings, system_prompt, json_schema)
             elif backend == "deepseek":
-                parsed, meta = await self._call_deepseek(images, settings, system_prompt)
+                parsed, meta = await self._call_deepseek(images, eff_settings, system_prompt)
             elif backend == "gemini":
-                parsed, meta = await self._call_gemini(images, settings, system_prompt)
+                parsed, meta = await self._call_gemini(images, eff_settings, system_prompt)
             elif backend == "ollama":
-                parsed, meta = await self._call_ollama(images, settings, system_prompt, json_schema)
+                parsed, meta = await self._call_ollama(images, eff_settings, system_prompt, json_schema)
             else:
                 raise VlmInspectError(f"Unsupported VLM backend: {backend}", status_code=400)
+            if route_info is not None:
+                meta["route_decision"] = route_info
+            if self._system2_router is not None:
+                self._system2_router.record_success(
+                    backend,
+                    str(meta.get("model") or routed_model or ""),
+                    round((time.monotonic() - t0) * 1000.0, 1),
+                )
         except VlmInspectError as exc:
+            if self._system2_router is not None:
+                self._system2_router.record_failure(backend, str(routed_model or ""), str(exc))
             err_ms = round((time.monotonic() - t0) * 1000.0, 1)
             if self._run_recorder is not None:
                 self._run_recorder.record_vlm_inspection(
@@ -655,10 +739,16 @@ class VlmInventoryService:
             payload["think"] = not settings.ollama.disable_thinking
         url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
         try:
-            async with self._client_factory(timeout=settings.vlm.timeout_s) as client:
+            try:
+                cm = self._client_factory(timeout=settings.vlm.timeout_s, trust_env=False)
+            except TypeError:
+                cm = self._client_factory(timeout=settings.vlm.timeout_s)
+            async with cm as client:
                 resp = await client.post(url, json=payload)
         except Exception as exc:
-            raise VlmInspectError(f"Ollama VLM unreachable at {url}: {exc}", status_code=503) from exc
+            raise VlmInspectError(
+                f"Ollama VLM unreachable at {url}: {type(exc).__name__}: {exc}", status_code=503
+            ) from exc
         if resp.status_code != 200:
             raise VlmInspectError(f"Ollama VLM HTTP {resp.status_code}: {resp.text[:250]}")
         body = resp.json()
@@ -679,6 +769,9 @@ class VlmInventoryService:
         backend_override: str | None = None,
         model_override: str | None = None,
         max_image_dim: int = 448,
+        turn_id: str | None = None,
+        task_id: str | None = None,
+        call_id: str | None = None,
     ) -> dict[str, Any]:
         """Run one KV-cache-friendly 0.5-1.0 Hz in-motion visual safety supervision tick (TOP + WRIST)."""
         t0 = time.monotonic()
@@ -688,18 +781,22 @@ class VlmInventoryService:
         )
         if top_bytes is None:
             return {"ok": False, "error": "top_camera_offline"}
-        images: list[tuple[str, str]] = [
-            ("top", base64.b64encode(_downscale_jpeg_bytes(top_bytes, max_image_dim)).decode("ascii"))
-        ]
+        top_sent = _downscale_jpeg_bytes(top_bytes, max_image_dim)
+        raw_sent_frames: dict[str, bytes] = {"top": top_sent}
+        images: list[tuple[str, str]] = [("top", base64.b64encode(top_sent).decode("ascii"))]
         if wrist_bytes is not None:
-            images.append(
-                ("wrist", base64.b64encode(_downscale_jpeg_bytes(wrist_bytes, max_image_dim)).decode("ascii"))
-            )
+            wrist_sent = _downscale_jpeg_bytes(wrist_bytes, max_image_dim)
+            raw_sent_frames["wrist"] = wrist_sent
+            images.append(("wrist", base64.b64encode(wrist_sent).decode("ascii")))
+
         sys_prompt = compile_vlm_supervision_prompt(profile=self._profile)
+        prompt_fp = hashlib.sha256(sys_prompt.encode("utf-8")).hexdigest()[:16]
         user_text = f"ACTIVE TARGET SKU: `{requested_sku}`. Inspect TOP + WRIST and return strict compact JSON."
-        backend = (backend_override or settings.vlm.backend or "ollama").strip().lower()
+        backend, routed_model, routed_base_url, route_info = self._resolve_routed_vlm_target(
+            settings, backend_override=backend_override, model_override=model_override
+        )
         model = (
-            model_override
+            routed_model
             or (
                 settings.ollama.vlm_model
                 if backend == "ollama"
@@ -735,11 +832,20 @@ class VlmInventoryService:
                 }
                 if "instruct" not in model.lower():
                     payload["think"] = not settings.ollama.disable_thinking
-                url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
-                async with self._client_factory(timeout=min(15.0, float(settings.vlm.timeout_s))) as client:
+                ol_base = (routed_base_url or settings.ollama.base_url).rstrip("/")
+                url = f"{ol_base}/api/chat"
+                sup_timeout = min(30.0, max(15.0, float(settings.vlm.timeout_s)))
+                try:
+                    cm = self._client_factory(timeout=sup_timeout, trust_env=False)
+                except TypeError:
+                    cm = self._client_factory(timeout=sup_timeout)
+                async with cm as client:
                     resp = await client.post(url, json=payload)
                 if resp.status_code != 200:
-                    return {"ok": False, "error": f"ollama_http_{resp.status_code}", "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+                    err_s = f"ollama_http_{resp.status_code}: {resp.text[:180]}"
+                    if self._system2_router is not None:
+                        self._system2_router.record_failure(backend, model, err_s)
+                    return {"ok": False, "error": err_s, "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
                 raw_txt = str(((resp.json().get("message") or {}).get("content")) or "")
             else:
                 api_key = load_key_in_memory(backend)
@@ -756,35 +862,90 @@ class VlmInventoryService:
                 ]
                 payload = {
                     "model": model,
-                    "temperature": 0.0,
                     "response_format": {"type": "json_object"},
                     "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": u_parts}],
                 }
+                if backend == "openai" and model.lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):
+                    eff = normalize_openai_reasoning_effort(model, "none" if model.lower().startswith("gpt-5") else "low")
+                    payload["reasoning_effort"] = eff
+                    if eff == "none":
+                        payload["temperature"] = 0.0
+                else:
+                    payload["temperature"] = 0.0
                 if backend == "deepseek" and "flash" in model.lower():
                     payload["thinking"] = {"type": "disabled"}
-                if backend == "openai" and model.lower().startswith(("gpt-5", "gpt-6")):
-                    payload["reasoning_effort"] = "none" if model.lower().startswith("gpt-5") else "low"
+                last_http_err = ""
                 for proxy in resolve_proxy_candidates(settings.proxy_mode, settings.socks5_proxy_url, provider=backend):
                     try:
-                        async with self._client_factory(proxy=proxy, timeout=min(20.0, float(settings.vlm.timeout_s))) as client:
+                        async with self._client_factory(proxy=proxy, timeout=min(25.0, float(settings.vlm.timeout_s))) as client:
                             resp = await client.post(url, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
                         record_working_proxy(backend, proxy)
                         if resp.status_code == 200:
                             raw_txt = str(((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                            last_http_err = ""
+                        else:
+                            last_http_err = f"{backend}_http_{resp.status_code}: {resp.text[:180]}"
                         break
-                    except Exception:
+                    except Exception as exc:
+                        last_http_err = f"{type(exc).__name__}: {exc}"
                         continue
+                if last_http_err or not raw_txt:
+                    err_s = last_http_err or f"{backend}_empty_response"
+                    if self._system2_router is not None:
+                        self._system2_router.record_failure(backend, model, err_s)
+                    return {"ok": False, "error": err_s, "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
             parsed = json.loads(_extract_json_object(raw_txt))
         except Exception as exc:
-            return {"ok": False, "error": str(exc), "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
+            err_s = f"{type(exc).__name__}: {exc}"
+            if self._system2_router is not None:
+                self._system2_router.record_failure(backend, model, err_s)
+            return {"ok": False, "error": err_s, "latency_ms": round((time.monotonic() - t0) * 1000.0, 1)}
 
         ms = round((time.monotonic() - t0) * 1000.0, 1)
+        if self._system2_router is not None:
+            self._system2_router.record_success(backend, model, ms)
         hand = bool(parsed.get("hand_present", False))
-        anom = str(parsed.get("anomaly_class") or "none")
+        raw_anom = str(parsed.get("anomaly_class") or "none").strip()
+        anom = "none" if (not raw_anom or raw_anom.lower() == "none") else raw_anom.upper()
         if hand and anom == "none":
             anom = "HAND_INTRUSION"
+
+        frame_urls: dict[str, str] = {}
+        tick_insp_id = f"supv-{uuid.uuid4().hex[:8]}"
+        if self._run_recorder is not None:
+            try:
+                saved_paths = self._run_recorder.record_vlm_inspection(
+                    inspection_id=tick_insp_id,
+                    turn_id=turn_id,
+                    task_id=task_id,
+                    call_id=call_id,
+                    frames=raw_sent_frames,
+                    provider=backend,
+                    model=model,
+                    prompt_fingerprint=prompt_fp,
+                    camera_views=[role for role, _ in images],
+                    latency_ms=ms,
+                    ok=True,
+                    raw_response=raw_txt,
+                    meta={
+                        "mode": "supervise_in_motion",
+                        "requested_sku": requested_sku,
+                        "anomaly_class": anom,
+                        "gripper_loaded": bool(parsed.get("gripper_loaded", False)),
+                        "gripped_sku": str(parsed.get("gripped_sku") or "none"),
+                        "hand_present": hand,
+                        "notes": str(parsed.get("notes") or ""),
+                    },
+                )
+                cur_rid = getattr(self._run_recorder, "current_run_id", None)
+                if saved_paths and cur_rid:
+                    frame_urls = {view: f"/api/runs/{cur_rid}/files/{rel}" for view, rel in saved_paths.items()}
+            except Exception:
+                pass
+
         return {
             "ok": True,
+            "inspection_id": tick_insp_id,
             "provider": backend,
             "model": model,
             "latency_ms": ms,
@@ -793,4 +954,6 @@ class VlmInventoryService:
             "hand_present": hand,
             "anomaly_class": anom,
             "notes": str(parsed.get("notes") or ""),
+            "frame_urls": frame_urls,
+            "route_decision": route_info,
         }

@@ -168,6 +168,7 @@ class WarmVlaWorker:
         os.set_blocking(self._sig_w_fd, False)
 
         self._estop_latched: bool = False
+        self._hand_present_flag: bool = False
         self._actor_hold_needed: bool = False
         self._emit_idle_estop_ack: bool = False
         self._cancel_requested: bool = False
@@ -388,6 +389,7 @@ class WarmVlaWorker:
                 relay=self._relay,
                 on_tick=_on_tick,
                 release_mode=release_mode,  # type: ignore[arg-type]
+                is_hand_present_fn=lambda: bool(self._hand_present_flag),
             )
         except Exception as exc:
             self._latch_hold_evidence_and_hold()
@@ -1129,12 +1131,19 @@ class WarmVlaWorker:
                 _emit("task_result", task_id=cancelled_task["task_id"], ok=False, cancelled=True, stop_reason="cancelled", error="Cancelled before start")
             for rid in cancelled_retract_ids:
                 _emit("retract_result", request_id=rid, ok=False, reached_rest=False, reason="cancelled", error="Cancelled before start")
+        elif mtype == "set_hand_present":
+            with self._cmd_lock:
+                self._hand_present_flag = bool(msg.get("hand_present", False))
+            self._wakeup_event.set()
         elif mtype == "return_to_rest":
             req_id = str(msg.get("request_id") or f"retract-{int(time.time() * 1000)}")
             reason = str(msg.get("reason") or "operator_return_to_rest")
             req_release_mode = str(msg.get("release_mode") or "auto").strip().lower()
             if req_release_mode not in ("auto", "none", "open_and_lift", "carry_to_mat_and_release"):
                 req_release_mode = "auto"
+            if "hand_present" in msg:
+                with self._cmd_lock:
+                    self._hand_present_flag = bool(msg.get("hand_present", False))
             if self._switching_policy:
                 _emit(
                     "retract_result",

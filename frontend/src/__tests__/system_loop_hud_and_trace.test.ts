@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import { SystemLoopMiniHud, type ReactLoopHudState } from '../components/SystemLoopMiniHud'
 import { StepThoughtDetails, type HarnessStepRecord } from '../console/InteractionTraceView'
+import { AI_VLM_MODEL_PRESETS } from '../console/EngineeringConsole'
+import { VLM_PROVIDER_CATALOG } from '../core/pipelineSummary'
 
 describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
   const activeState: ReactLoopHudState = {
@@ -89,5 +91,73 @@ describe('Phase P5 SystemLoopMiniHud & StepThoughtDetails', () => {
     expect(html).toContain('/api/runs/r1/top.jpg')
     expect(html).toContain('/api/runs/r1/wrist.jpg')
     expect(html).toContain('release=carry_to_mat_and_release')
+  })
+
+  it('never fakes 5.0 Hz when sentinel rate is 0 and renders operator unlock button on collision lock (B07/B08)', () => {
+    const htmlDisconnected = renderToStaticMarkup(
+      createElement(SystemLoopMiniHud, {
+        loopState: {
+          ...activeState,
+          active: false,
+          stage: 'idle',
+          workerState: 'disconnected',
+          rates: { s2VlmHz: 0, s2SentinelHz: 0, s1VlaHz: 0, s0EstopMs: 1.0 },
+        },
+        activePolicyLabel: 'SmolVLA V2',
+        activeVlmLabel: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        variant: 'naive-left-br',
+      }),
+    )
+    expect(htmlDisconnected).not.toContain('5.0 Hz')
+    expect(htmlDisconnected).toContain('2A IDLE')
+
+    const htmlZeroConnected = renderToStaticMarkup(
+      createElement(SystemLoopMiniHud, {
+        loopState: {
+          ...activeState,
+          workerState: 'ready_holding',
+          collisionHardLocked: true,
+          rates: { s2VlmHz: 0, s2SentinelHz: 0, s1VlaHz: 0, s0EstopMs: 1.0 },
+        },
+        activePolicyLabel: 'SmolVLA V2',
+        activeVlmLabel: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        variant: '3d-left-bl',
+        onClearCollisionLock: () => undefined,
+      }),
+    )
+    expect(htmlZeroConnected).not.toContain('5.0 Hz')
+    expect(htmlZeroConnected).toContain('2A 0 Hz')
+    expect(htmlZeroConnected).toContain('解除碰撞锁')
+  })
+
+  it('keeps System-2 presets strictly orthogonal to voice_tier and configures Ollama v2 defaults (B03/B21)', () => {
+    expect(AI_VLM_MODEL_PRESETS.length).toBeGreaterThanOrEqual(8)
+    for (const preset of AI_VLM_MODEL_PRESETS) {
+      expect(preset.patch).not.toHaveProperty('voice_tier')
+      expect(preset.patch.ai_provider).toBe(preset.provider)
+    }
+    const fineTuned = AI_VLM_MODEL_PRESETS.find((p) => p.id === 'ollama:alice-sys2-qwen3vl-4b-instruct:v1')
+    expect(fineTuned).toBeDefined()
+    expect(fineTuned?.patch.ollama).toMatchObject({
+      chat_model: 'alice-sys2-qwen3vl-4b-instruct:v1',
+      vlm_model: 'alice-sys2-qwen3vl-4b-instruct:v1',
+      num_gpu: 'auto',
+      keep_alive: '30m',
+      temperature: 0.0,
+    })
+    expect(fineTuned?.patch.vlm).toMatchObject({
+      backend: 'ollama',
+      max_image_dim: 448,
+      detail: 'low',
+    })
+    expect(fineTuned?.patch.system2).toMatchObject({
+      profile: 'local_first_hybrid',
+      fast_provider: 'ollama',
+      fast_model: 'alice-sys2-qwen3vl-4b-instruct:v1',
+    })
+
+    const ollamaCatalog = VLM_PROVIDER_CATALOG.find((v) => v.id === 'ollama')
+    expect(ollamaCatalog?.models[0]?.id).toBe('alice-sys2-qwen3vl-4b-instruct:v1')
+    expect(ollamaCatalog?.models.every((m) => m.id.includes('-instruct'))).toBe(true)
   })
 })

@@ -176,6 +176,7 @@ def create_app(
         world_state=world_state,
     )
 
+    system2_router = System2ProviderRouter()
     vlm_service = VlmInventoryService(
         settings_store,
         camera_hub,
@@ -183,6 +184,7 @@ def create_app(
         debug_tracer=debug_tracer,
         run_recorder=run_recorder,
         station_profile=station_profile,
+        system2_router=system2_router,
     )
     rollout_log_dir = (settings_path.parent / "rollout_logs") if settings_path is not None else None
     robot_worker = VlaSupervisorManager(
@@ -205,7 +207,6 @@ def create_app(
     robot_worker.set_vlm_service(vlm_service)
     speech_engine = LocalSpeechEngine(models_dir=resolved_models_dir)
     llm_provider = OpenAICompatLLMProvider(client_factory=http_client_factory)
-    system2_router = System2ProviderRouter()
     adaptive_supervisor = AdaptiveVisualRateController(
         active_hz=init_settings.system2.vlm_supervise_active_hz,
         watch_hz=init_settings.system2.vlm_supervise_watch_hz,
@@ -236,6 +237,7 @@ def create_app(
         adaptive_supervisor=adaptive_supervisor,
         camera_hub=camera_hub,
         event_bus=event_bus,
+        system2_router=system2_router,
     )
     station_bridge = StationAgentBridge(
         settings_store=settings_store,
@@ -257,6 +259,8 @@ def create_app(
             "world_state": world_state,
             "skill_supervisor": skill_supervisor,
             "adaptive_supervisor": adaptive_supervisor,
+            "system2_router": system2_router,
+            "conversation_hub": conversation_hub,
         },
     )
     robot_worker.set_conversation_hub(conversation_hub)

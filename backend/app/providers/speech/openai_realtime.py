@@ -1819,6 +1819,19 @@ async def run_realtime_relay_websocket(websocket: WebSocket) -> None:
                     with contextlib.suppress(Exception):
                         await session.narrate_verified_completion(send_upstream, send_client, ev)
                     continue
+                if ev_type == "human_help_required":
+                    alert_msg = str(
+                        ev.get("message")
+                        or "检测到机械碰撞或卡阻，已原地锁死且未松爪，请人工检查排除后再解除锁止。"
+                    )
+                    with contextlib.suppress(Exception):
+                        await send_client(build_expression_event("alert_warning", "scan_console"))
+                        await session.narrate_verified_completion(
+                            send_upstream,
+                            send_client,
+                            {"ok": False, "reply": f"紧急提醒：{alert_msg}"},
+                        )
+                    continue
                 if ev_type in (
                     "inventory_updated",
                     "item_completed",

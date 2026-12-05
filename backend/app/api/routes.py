@@ -61,6 +61,7 @@ from app.infra.settings import (
     active_ai_provider_and_model,
     active_vlm_provider_and_model,
     active_voice_provider_and_model,
+    effective_ollama_num_gpu,
     list_manifest_policies,
 )
 from app.providers.speech.gemini_live import run_gemini_live_relay_websocket
@@ -408,19 +409,16 @@ async def post_llm_probe(request: Request, payload: LlmProbeRequest | None = Non
     settings = request.app.state.settings_store.get()
     client_factory = getattr(request.app.state, "http_client_factory", httpx.AsyncClient)
 
+    default_provider, default_model = active_ai_provider_and_model(settings)
     if payload and payload.provider:
         provider = payload.provider
-    elif settings.voice_tier == "cloud_realtime":
-        provider = "openai"
-    elif settings.voice_tier == "hybrid_balanced":
-        provider = "deepseek"
-    elif settings.voice_tier == "gemini_live":
-        provider = "gemini"
     else:
-        provider = "ollama"
+        provider = default_provider
 
     if payload and payload.model:
         model = payload.model.strip()
+    elif provider == default_provider:
+        model = default_model
     elif provider == "openai":
         model = settings.openai_chat_model
     elif provider == "deepseek":
@@ -435,15 +433,25 @@ async def post_llm_probe(request: Request, payload: LlmProbeRequest | None = Non
     if provider == "ollama":
         url = f"{settings.ollama.base_url.rstrip('/')}/api/chat"
         try:
+            eff_num_gpu, _ = effective_ollama_num_gpu(settings)
+            ol_opts: dict[str, Any] = {"num_predict": 8, "temperature": 0.0}
+            if eff_num_gpu >= 0:
+                ol_opts["num_gpu"] = eff_num_gpu
             probe_payload: dict[str, Any] = {
                 "model": model,
                 "messages": [{"role": "user", "content": "Reply with OK."}],
                 "stream": False,
-                "options": {"num_predict": 8},
+                "keep_alive": settings.ollama.keep_alive,
+                "options": ol_opts,
             }
             if "instruct" not in model.lower():
                 probe_payload["think"] = False
-            async with client_factory(timeout=httpx.Timeout(connect=3.0, read=12.0, write=5.0, pool=5.0)) as client:
+            ol_timeout = httpx.Timeout(connect=3.0, read=max(45.0, float(settings.vlm.timeout_s)), write=5.0, pool=5.0)
+            try:
+                cm = client_factory(timeout=ol_timeout, trust_env=False)
+            except TypeError:
+                cm = client_factory(timeout=ol_timeout)
+            async with cm as client:
                 resp = await client.post(url, json=probe_payload)
             ms = round((time.monotonic() - t0) * 1000.0, 1)
             if resp.status_code != 200:
@@ -469,13 +477,16 @@ async def post_llm_probe(request: Request, payload: LlmProbeRequest | None = Non
                 "error": None,
             }
         except Exception as exc:
+            err_detail = str(exc).strip() or "请求超时，模型可能正在首次冷加载进显存，请稍候重试"
             return {
                 "ok": False,
                 "provider": "ollama",
                 "model": model,
                 "api_mode": "ollama_native",
                 "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
-                "error": sanitize_for_debug_trace(f"本机 Ollama 未启动或不可达：{exc}"),
+                "error": sanitize_for_debug_trace(
+                    f"本机 Ollama 探活失败（{type(exc).__name__}：{err_detail}）"
+                ),
             }
 
     try:
@@ -1899,6 +1910,21 @@ async def ws_voice_local(websocket: WebSocket) -> None:
                     return
                 await tts_queue.put(sentence)
 
+            async def _on_local_harness_step(step_obj: dict[str, Any]) -> None:
+                await send_turn_json({"type": "voice.harness_step", "turn_id": turn_id, "step_data": step_obj})
+                eb = getattr(websocket.app.state, "event_bus", None)
+                if eb is not None:
+                    await eb.publish(
+                        {
+                            "type": "station_agent_step",
+                            "session_id": session_id,
+                            "turn_id": turn_id,
+                            "source": "voice_local",
+                            "step": step_obj,
+                            "step_data": step_obj,
+                        }
+                    )
+
             try:
                 turn_res = await hub.stream_turn(
                     session_id,
@@ -1908,6 +1934,7 @@ async def ws_voice_local(websocket: WebSocket) -> None:
                     cancel_event=cancel_ev,
                     on_sentence=_on_stream_sentence,
                     on_tool_event=_on_tool_event,
+                    on_harness_step=_on_local_harness_step,
                     on_text_delta=_on_text_delta,
                     on_expression=_on_expression,
                     allow_offline_fallback=False,

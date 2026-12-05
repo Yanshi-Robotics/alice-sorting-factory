@@ -308,6 +308,7 @@ class UnifiedConversationHub:
         adaptive_supervisor: Any | None = None,
         camera_hub: Any | None = None,
         event_bus: Any | None = None,
+        system2_router: Any | None = None,
         max_sessions: int = 32,
     ) -> None:
         self._settings_store = settings_store
@@ -321,15 +322,21 @@ class UnifiedConversationHub:
         self._adaptive_supervisor = adaptive_supervisor
         self._camera_hub = camera_hub
         self._event_bus = event_bus
+        self._system2_router = system2_router
         self._max_sessions = max_sessions
         self._sessions: OrderedDict[str, list[TimelineEvent]] = OrderedDict()
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._busy_sessions: set[str] = set()
         self._active_cancels: dict[str, asyncio.Event] = {}
+        self._live_supervision_handlers: dict[str, Callable[[Any], Awaitable[None]]] = {}
         self._drift_sessions: set[str] = set()
         self._last_react_round_ms: float | None = None
         self._last_react_turn_ms: float | None = None
         self._tool_executor.set_event_recorder(self.record_event)
+
+    def get_live_supervision_handler(self, session_id: str) -> Callable[[Any], Awaitable[None]] | None:
+        sid = (session_id or "default").strip() or "default"
+        return self._live_supervision_handlers.get(sid)
 
     def _emit_react_loop_state(
         self,
@@ -857,6 +864,14 @@ class UnifiedConversationHub:
                 )
                 self._drift_sessions.discard(sid)
                 provider, configured_model, vlm_reasoning_effort = resolve_vlm_orchestrator_for_settings(settings)
+                if self._system2_router is not None:
+                    s2_profile = str(getattr(settings.system2, "profile", "local_first_hybrid") or "local_first_hybrid")
+                    if provider == "ollama" or s2_profile in ("remote_lan_vlm", "cloud_api_edge"):
+                        r_dec = self._system2_router.resolve_route("fast_react", settings, require_vision=True)
+                        if r_dec.degraded or s2_profile == "remote_lan_vlm":
+                            provider = r_dec.provider
+                            configured_model = r_dec.model
+                            vlm_reasoning_effort = r_dec.reasoning_effort
 
                 if on_meta is not None:
                     await on_meta(
@@ -1173,62 +1188,95 @@ class UnifiedConversationHub:
                                 allowed_scope="react",
                                 send_client=send_client,
                             )
-                            res = await self._tool_executor.execute(tname, raw_args, tc_ctx)
+                            live_emitted_tick_ids: set[str] = set()
+                            live_tick_counter = 0
+
+                            async def _emit_supervision_tick_step(tk: dict[str, Any]) -> None:
+                                nonlocal live_tick_counter
+                                tid_k = str(tk.get("tick_id") or "")
+                                if tid_k and tid_k in live_emitted_tick_ids:
+                                    return
+                                if tid_k:
+                                    live_emitted_tick_ids.add(tid_k)
+                                live_tick_counter += 1
+                                tk_va = {
+                                    "tick_id": tid_k or f"supv-{live_tick_counter}",
+                                    "observation_kind": "supervision_tick",
+                                    "provider": tk.get("provider"),
+                                    "model": tk.get("model"),
+                                    "tier": tk.get("tier") or "supervise",
+                                    "configured_hz": tk.get("configured_hz"),
+                                    "measured_rolling_hz": tk.get("measured_rolling_hz"),
+                                    "instant_hz": tk.get("instant_hz"),
+                                    "latency_ms": tk.get("latency_ms"),
+                                    "world_version": tk.get("world_version"),
+                                    "anomaly_class": tk.get("anomaly_class"),
+                                    "gripper_loaded": tk.get("gripper_loaded"),
+                                    "gripped_sku": tk.get("gripped_sku"),
+                                    "recommended_stop": tk.get("recommended_stop"),
+                                    "frame_urls": tk.get("frame_urls") or {},
+                                    "camera_views": ["TOP", "WRIST"],
+                                    "notes": str(tk.get("summary") or ""),
+                                }
+                                tk_hz = tk.get("measured_rolling_hz") or tk.get("instant_hz") or 0.0
+                                await _step(
+                                    "vlm_observe",
+                                    f"视觉监督 #{live_tick_counter} · {tk.get('model') or 'vlm'} ({tk_hz} Hz)",
+                                    f"[{tk.get('status')}/{tk.get('anomaly_class')}] {tk.get('summary') or '过程监督正常'}",
+                                    status="warning" if tk.get("status") == "anomaly" else "ok",
+                                    latency_ms=float(tk.get("latency_ms") or 0.0),
+                                    visual_analysis=tk_va,
+                                    telemetry={"world_version": tk.get("world_version"), "recommended_stop": tk.get("recommended_stop")},
+                                )
+                                if self._debug_tracer is not None:
+                                    self._debug_tracer.record(
+                                        kind="vlm_supervise",
+                                        title=f"Supervise #{live_tick_counter} · {tk.get('model') or 'vlm'} ({tk_hz} Hz)",
+                                        direction=f"SkillSupervisor → {str(tk.get('provider') or 'vlm').upper()}",
+                                        status="warning" if tk.get("status") == "anomaly" else "ok",
+                                        summary=str(tk.get("summary") or "")[:180],
+                                        latency_ms=float(tk.get("latency_ms") or 0.0),
+                                        provider=str(tk.get("provider") or ""),
+                                        model=str(tk.get("model") or ""),
+                                        reasoning=str(tk.get("summary") or ""),
+                                        session_id=sid,
+                                        turn_id=tid,
+                                        payload=tk,
+                                    )
+                                self._emit_react_loop_state(
+                                    stage="supervise",
+                                    active=True,
+                                    session_id=sid,
+                                    turn_id=tid,
+                                    round_idx=round_idx,
+                                    provider=str(tk.get("provider") or provider),
+                                    model=str(tk.get("model") or configured_model),
+                                    note=f"Supervise #{live_tick_counter} · {tk.get('anomaly_class') or 'none'}",
+                                )
+
+                            async def _on_live_tick_obj(tick_obj: Any) -> None:
+                                tk_dict = tick_obj.to_dict() if hasattr(tick_obj, "to_dict") else (dict(tick_obj) if isinstance(tick_obj, dict) else None)
+                                if tk_dict is not None:
+                                    await _emit_supervision_tick_step(tk_dict)
+
+                            if tname == "execute_vla_pick_and_place":
+                                self._live_supervision_handlers[sid] = _on_live_tick_obj
+                            try:
+                                res = await self._tool_executor.execute(tname, raw_args, tc_ctx)
+                            finally:
+                                if tname == "execute_vla_pick_and_place":
+                                    self._live_supervision_handlers.pop(sid, None)
                             tool_ms = round((time.monotonic() - t_t0) * 1000.0, 1)
                             action = tname
                             last_tool_result = res
                             tc_ev = {"call_id": tc_id, "name": tname, "arguments": parsed_args, "result": res, "duration_ms": tool_ms, "round": round_idx, "silent": False}
                             tool_events.append(tc_ev)
 
-                            # Emit EVERY in-motion 0.5-1.0 Hz VLM supervision tick into the chat thinking chain + trace ledger!
+                            # Catch-up emit any in-motion supervision ticks not already streamed live
                             if tname == "execute_vla_pick_and_place" and isinstance(res.get("supervision_ticks"), list):
-                                for idx_tk, tk in enumerate(res["supervision_ticks"], start=1):
-                                    if not isinstance(tk, dict):
-                                        continue
-                                    tk_va = {
-                                        "tick_id": tk.get("tick_id"),
-                                        "observation_kind": "supervision_tick",
-                                        "provider": tk.get("provider"),
-                                        "model": tk.get("model"),
-                                        "tier": tk.get("tier") or "supervise",
-                                        "configured_hz": tk.get("configured_hz"),
-                                        "measured_rolling_hz": tk.get("measured_rolling_hz"),
-                                        "instant_hz": tk.get("instant_hz"),
-                                        "latency_ms": tk.get("latency_ms"),
-                                        "world_version": tk.get("world_version"),
-                                        "anomaly_class": tk.get("anomaly_class"),
-                                        "gripper_loaded": tk.get("gripper_loaded"),
-                                        "gripped_sku": tk.get("gripped_sku"),
-                                        "recommended_stop": tk.get("recommended_stop"),
-                                        "frame_urls": tk.get("frame_urls") or {},
-                                        "camera_views": ["TOP", "WRIST"],
-                                        "notes": str(tk.get("summary") or ""),
-                                    }
-                                    tk_hz = tk.get("measured_rolling_hz") or tk.get("instant_hz") or 0.0
-                                    await _step(
-                                        "vlm_observe",
-                                        f"视觉监督 #{idx_tk} · {tk.get('model') or 'vlm'} ({tk_hz} Hz)",
-                                        f"[{tk.get('status')}/{tk.get('anomaly_class')}] {tk.get('summary') or '过程监督正常'}",
-                                        status="warning" if tk.get("status") == "anomaly" else "ok",
-                                        latency_ms=float(tk.get("latency_ms") or 0.0),
-                                        visual_analysis=tk_va,
-                                        telemetry={"world_version": tk.get("world_version"), "recommended_stop": tk.get("recommended_stop")},
-                                    )
-                                    if self._debug_tracer is not None:
-                                        self._debug_tracer.record(
-                                            kind="vlm_supervise",
-                                            title=f"Supervise #{idx_tk} · {tk.get('model') or 'vlm'} ({tk_hz} Hz)",
-                                            direction=f"SkillSupervisor → {str(tk.get('provider') or 'vlm').upper()}",
-                                            status="warning" if tk.get("status") == "anomaly" else "ok",
-                                            summary=str(tk.get("summary") or "")[:180],
-                                            latency_ms=float(tk.get("latency_ms") or 0.0),
-                                            provider=str(tk.get("provider") or ""),
-                                            model=str(tk.get("model") or ""),
-                                            reasoning=str(tk.get("summary") or ""),
-                                            session_id=sid,
-                                            turn_id=tid,
-                                            payload=tk,
-                                        )
+                                for tk in res["supervision_ticks"]:
+                                    if isinstance(tk, dict):
+                                        await _emit_supervision_tick_step(tk)
 
                             summary = _summarize_tool_result(tname, res)
                             rich_detail, visual_analysis, telemetry = _build_tool_step_enrichment(tname, parsed_args if isinstance(parsed_args, dict) else {}, res)

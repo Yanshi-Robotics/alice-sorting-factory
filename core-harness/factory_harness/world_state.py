@@ -17,6 +17,14 @@ WorkspaceZone = Literal[
 OcclusionState = Literal["clear", "arm_over_mat", "hand_intrusion", "camera_offline"]
 AnomalyClass = Literal[
     "none",
+    "COLLISION_OR_JAM",
+    "HAND_INTRUSION",
+    "WRONG_SKU_GRASPED",
+    "WRONG_BIN_HEADING",
+    "DROPPED_OBJECT",
+    "STALL_NO_PROGRESS",
+    "OPERATOR_CANCEL",
+    # Backward-compatible lowercase aliases
     "collision_or_jam",
     "hand_intrusion",
     "wrong_sku",
@@ -24,6 +32,25 @@ AnomalyClass = Literal[
     "stall_timeout",
     "operator_cancel",
 ]
+
+
+def normalize_anomaly_class(raw: str | None) -> str:
+    """Normalize anomaly_class strings to canonical UPPERCASE enum ('none' stays 'none')."""
+    clean = str(raw or "none").strip()
+    if not clean or clean.lower() == "none":
+        return "none"
+    mapping = {
+        "collision_or_jam": "COLLISION_OR_JAM",
+        "hand_intrusion": "HAND_INTRUSION",
+        "wrong_sku": "WRONG_SKU_GRASPED",
+        "wrong_sku_grasped": "WRONG_SKU_GRASPED",
+        "wrong_bin_heading": "WRONG_BIN_HEADING",
+        "dropped_object": "DROPPED_OBJECT",
+        "stall_timeout": "STALL_NO_PROGRESS",
+        "stall_no_progress": "STALL_NO_PROGRESS",
+        "operator_cancel": "OPERATOR_CANCEL",
+    }
+    return mapping.get(clean.lower(), clean.upper())
 PickVerdict = Literal["verified_success", "still_on_mat", "wrong_bin", "indeterminate"]
 
 DEFAULT_REST_POSE_DEG: dict[str, float] = {

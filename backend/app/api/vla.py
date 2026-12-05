@@ -234,3 +234,12 @@ async def post_estop(request: Request, payload: ReasonRequest | None = None) -> 
 async def post_estop_reset(request: Request) -> dict[str, Any]:
     mgr: VlaSupervisorManager = request.app.state.robot_worker
     return await mgr.reset_estop()
+
+
+@router.post("/api/vla/collision-lock/clear")
+@router.post("/api/collision-lock/clear")
+async def post_clear_collision_lock(request: Request, payload: ReasonRequest | None = None) -> dict[str, Any]:
+    """Explicit human-operator clearance of L1 COLLISION_HARD_LOCK after inspecting physical jam/obstacle."""
+    mgr: VlaSupervisorManager = request.app.state.robot_worker
+    reason = (payload.reason if payload and payload.reason else "operator_inspected_and_cleared").strip()
+    return await mgr.clear_collision_lock(reason=reason)

@@ -720,6 +720,32 @@ class VlaSupervisorManager:
 
     def set_world_state(self, world_state: Any | None) -> None:
         self._world_state = world_state
+        if world_state is not None and hasattr(world_state, "register_event_listener"):
+            world_state.register_event_listener(self._on_world_event)
+
+    def _on_world_event(self, evt: Any) -> None:
+        """Forward hand intrusion state transitions from WorldStateEngine to vla-runtime System-0 IPC."""
+        etype = str(getattr(evt, "event_type", "") or "")
+        if etype not in ("HUMAN_INTRUSION_DETECTED", "HUMAN_CLEARED"):
+            return
+        hand_present = etype == "HUMAN_INTRUSION_DETECTED"
+        if not self._proc or self._proc.returncode is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self.sync_hand_present_to_worker(hand_present))
+        except RuntimeError:
+            pass
+
+    async def sync_hand_present_to_worker(self, hand_present: bool) -> bool:
+        """Push workspace hand-intrusion flag to vla-runtime so System-0 Retract waits at clearance height."""
+        if not self._proc or self._proc.returncode is not None:
+            return False
+        try:
+            await self._send_ipc("set_hand_present", hand_present=bool(hand_present))
+            return True
+        except Exception:
+            return False
 
     def get_runtime_rates(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -762,6 +788,7 @@ class VlaSupervisorManager:
                 "retract_completed",
                 "estop_latched",
                 "estop_cleared",
+                "collision_lock_cleared",
                 "vla_worker_state",
             ):
                 is_ipc = etype in ("retract_started", "retract_completed", "vla_worker_state", "item_completed")
@@ -812,6 +839,9 @@ class VlaSupervisorManager:
             "warmup_stage": self.warmup_stage,
             "estop_latched": self.estop_latched,
             "estop_reason": self.estop_reason,
+            "collision_hard_locked": bool(self._world_state.collision_locked) if self._world_state is not None else False,
+            "collision_reason": str(self._world_state.collision_reason or "") if self._world_state is not None else "",
+            "world_state": self._world_state.snapshot_dict() if self._world_state is not None else None,
             "avatar_mood": self.avatar_mood,
             "arm_pose": arm_pose_out,
             "inventory": self.inventory.to_dict(),
@@ -1620,6 +1650,23 @@ class VlaSupervisorManager:
                     reached_rest = bool(msg.get("reached_rest") or msg.get("in_rest_envelope", in_r))
                     if reached_rest:
                         self.last_pick_failed_out_of_rest = False
+                        if self._world_state is not None:
+                            self._world_state.update_kinematics(
+                                j_end,
+                                in_rest=True,
+                                worker_state=self.worker_state,
+                            )
+                            self._world_state.emit_event(
+                                event_type="ARM_RETURNED_REST",
+                                detail="System-0 已安全归位至 Rest 停泊包络内",
+                                severity="info",
+                                payload={
+                                    "request_id": req_id,
+                                    "max_rest_delta_deg": float(msg.get("max_rest_delta_deg", d_deg)),
+                                    "release_mode_executed": msg.get("release_mode_executed"),
+                                    "trigger_reason": msg.get("trigger_reason"),
+                                },
+                            )
                     if is_current:
                         self.arm_pose = {
                             **self.arm_pose,
@@ -2063,11 +2110,13 @@ class VlaSupervisorManager:
         if self.worker_state in ("ready_holding", "running_sort"):
             await self._set_worker_state("returning_rest", None)
         try:
+            cur_hand_present = bool(self._world_state.human_intrusion) if self._world_state is not None else False
             await self._send_ipc(
                 "return_to_rest",
                 request_id=req_id,
                 reason=reason,
                 release_mode=eff_release_mode,
+                hand_present=cur_hand_present,
             )
             res = await asyncio.wait_for(fut, timeout=25.0)
         except Exception as exc:
@@ -2165,6 +2214,38 @@ class VlaSupervisorManager:
         snap = self.snapshot()
         await self.broadcast({"type": "estop_cleared", "reason": "operator_reset", "snapshot": snap})
         return {"ok": True, "estop_latched": False, "snapshot": snap}
+
+    async def clear_collision_lock(self, reason: str = "operator_inspected_and_cleared") -> dict[str, Any]:
+        """Explicitly clear L1 COLLISION_HARD_LOCK after human inspection of physical jam/obstacle."""
+        was_locked = bool(self._world_state.collision_locked) if self._world_state is not None else False
+        prev_reason = str(self._world_state.collision_reason or "") if self._world_state is not None else ""
+        ws_snap: dict[str, Any] = {}
+        if self._world_state is not None:
+            self._world_state.clear_collision_lock(reason)
+            ws_snap = self._world_state.snapshot_dict()
+        if not self.estop_latched:
+            await self.set_avatar_mood("idle")
+        snap = self.snapshot()
+        payload = {
+            "ok": True,
+            "was_locked": was_locked,
+            "previous_reason": prev_reason,
+            "reason": reason,
+            "collision_locked": False,
+            "collision_hard_locked": False,
+            "estop_latched": self.estop_latched,
+            "world_state": ws_snap,
+            "snapshot": snap,
+        }
+        await self.broadcast({"type": "collision_lock_cleared", **payload})
+        if self._run_recorder is not None:
+            self._run_recorder.record_event(
+                category="robot",
+                event_type="collision_lock_cleared",
+                summary=f"Operator cleared L1 collision hard-lock ({reason})",
+                payload={k: v for k, v in payload.items() if k != "snapshot"},
+            )
+        return payload
 
     def _append_rollout_log(
         self,

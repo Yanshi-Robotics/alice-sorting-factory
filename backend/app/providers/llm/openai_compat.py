@@ -99,9 +99,9 @@ def _resolve_cloud_model(
     if provider == "deepseek":
         clean = (configured_model or "").strip()
         if not clean or not clean.lower().startswith("deepseek"):
-            return "deepseek-v4-pro"
+            return "deepseek-flash"
         return clean
-    return (configured_model or "").strip() or "deepseek-v4-pro"
+    return (configured_model or "").strip() or "deepseek-flash"
 
 
 def _to_responses_tools(chat_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -123,10 +123,11 @@ def _to_responses_tools(chat_tools: list[dict[str, Any]]) -> list[dict[str, Any]
 
 
 def _messages_to_ollama_native(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert OpenAI multimodal chat messages (`image_url`) into Ollama native `/api/chat` (`images: [...]`)."""
+    """Convert OpenAI chat messages (multimodal `image_url`, string `tool_calls.arguments`, `None` content) to Ollama `/api/chat`."""
     out: list[dict[str, Any]] = []
     for m in messages:
-        content = m.get("content")
+        cloned = dict(m)
+        content = cloned.get("content")
         if isinstance(content, list):
             text_parts: list[str] = []
             images: list[str] = []
@@ -145,12 +146,50 @@ def _messages_to_ollama_native(messages: list[dict[str, Any]]) -> list[dict[str,
                         images.append(url_str.split(";base64,", 1)[1])
                     elif url_str:
                         images.append(url_str)
-            cloned = {**m, "content": "\n".join(text_parts)}
+            cloned["content"] = "\n".join(text_parts)
             if images:
                 cloned["images"] = images
-            out.append(cloned)
+        elif content is None:
+            cloned["content"] = ""
         else:
-            out.append(dict(m))
+            cloned["content"] = str(content)
+
+        # Ollama Go API requires assistant.tool_calls[].function.arguments to be a JSON object (dict), NEVER a JSON string!
+        raw_tcs = cloned.get("tool_calls")
+        if isinstance(raw_tcs, list):
+            norm_tcs: list[dict[str, Any]] = []
+            for tc in raw_tcs:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function")
+                if not isinstance(fn, dict):
+                    continue
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, dict):
+                    args_dict = dict(raw_args)
+                elif isinstance(raw_args, str):
+                    try:
+                        parsed = json.loads(raw_args) if raw_args.strip() else {}
+                        args_dict = parsed if isinstance(parsed, dict) else {}
+                    except Exception:
+                        args_dict = {}
+                else:
+                    args_dict = {}
+                norm_tcs.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": str(fn.get("name") or ""),
+                            "arguments": args_dict,
+                        },
+                    }
+                )
+            cloned["tool_calls"] = norm_tcs
+
+        # Ollama role="tool" expects string content and optional tool_name (drop OpenAI-only tool_call_id if empty)
+        if cloned.get("role") == "tool" and cloned.get("name") and "tool_name" not in cloned:
+            cloned["tool_name"] = str(cloned["name"])
+        out.append(cloned)
     return out
 
 
@@ -316,7 +355,11 @@ class OpenAICompatLLMProvider:
         eff_num_gpu, num_gpu_clamped = effective_ollama_num_gpu(settings)
         t0 = time.monotonic()
 
-        async with self._client_factory(timeout=60.0) as client:
+        try:
+            cm = self._client_factory(timeout=60.0, trust_env=False)
+        except TypeError:
+            cm = self._client_factory(timeout=60.0)
+        async with cm as client:
             can_stream = callable(getattr(client, "stream", None))
             eff_messages = _messages_to_ollama_native(
                 messages
@@ -933,7 +976,11 @@ class OllamaNativeLLMPlugin:
             user_text, settings, inventory_summary, history=history
         )
         t0 = time.monotonic()
-        async with self._client_factory(timeout=60.0) as client:
+        try:
+            cm = self._client_factory(timeout=60.0, trust_env=False)
+        except TypeError:
+            cm = self._client_factory(timeout=60.0)
+        async with cm as client:
             resp = await client.post(url, json=payload)
         if resp.status_code != 200:
             raise RuntimeError(

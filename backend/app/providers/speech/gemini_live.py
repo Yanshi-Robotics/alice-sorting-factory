@@ -938,6 +938,33 @@ async def run_gemini_live_relay_websocket(websocket: WebSocket) -> None:
                                     }
                                 )
                         continue
+                    if ev.get("type") == "human_help_required":
+                        alert_msg = str(
+                            ev.get("message")
+                            or "检测到机械碰撞或卡阻，已原地锁死且未松爪，请人工检查排除后再解除锁止。"
+                        )
+                        if not session.budget_exceeded:
+                            with contextlib.suppress(Exception):
+                                await send_upstream(
+                                    {
+                                        "clientContent": {
+                                            "turns": [
+                                                {
+                                                    "role": "user",
+                                                    "parts": [
+                                                        {
+                                                            "text": (
+                                                                f"【紧急安全告警，请立即用简短自然的语气提醒操作员人工介入】{alert_msg}"
+                                                            )
+                                                        }
+                                                    ],
+                                                }
+                                            ],
+                                            "turnComplete": True,
+                                        }
+                                    }
+                                )
+                        continue
                     if ev.get("type") == "harness.session_update":
                         session.reconnect_requested_reason = "harness_update"
                         await send_client(

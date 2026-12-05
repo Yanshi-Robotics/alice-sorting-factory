@@ -121,10 +121,12 @@ class VramGovernor:
         vlm_model: str,
         policy_family: str,
         vla_already_loaded: bool = False,
+        vlm_already_loaded: bool = False,
     ) -> tuple[bool, dict[str, Any]]:
         cap = lookup_model_capability("ollama", vlm_model)
+        vlm_need = 0.0 if vlm_already_loaded else cap.est_vram_gb
         vla_need = 0.0 if vla_already_loaded else POLICY_VRAM_GB.get(policy_family, 2.5)
-        needed_gb = round(cap.est_vram_gb + vla_need + self._safety_margin_gb, 2)
+        needed_gb = round(vlm_need + vla_need + self._safety_margin_gb, 2)
         free_gb, total_gb = self._vram_probe()
         if free_gb is None:
             return False, {
@@ -133,7 +135,7 @@ class VramGovernor:
                 "free_gb": None,
                 "total_gb": total_gb,
                 "needed_gb": needed_gb,
-                "vlm_est_gb": cap.est_vram_gb,
+                "vlm_est_gb": vlm_need,
                 "vla_est_gb": vla_need,
             }
         fits = free_gb >= needed_gb
@@ -143,7 +145,7 @@ class VramGovernor:
             "free_gb": free_gb,
             "total_gb": total_gb,
             "needed_gb": needed_gb,
-            "vlm_est_gb": cap.est_vram_gb,
+            "vlm_est_gb": vlm_need,
             "vla_est_gb": vla_need,
         }
 
@@ -258,7 +260,7 @@ class System2ProviderRouter:
         if provider == "deepseek":
             return "deepseek", "deepseek-flash", f"replaced_blind_model:{model}->deepseek-flash"
         if provider == "ollama":
-            return "ollama", "qwen3-vl:4b", f"replaced_blind_model:{model}->qwen3-vl:4b"
+            return "ollama", "qwen3-vl:4b-instruct", f"replaced_blind_model:{model}->qwen3-vl:4b-instruct"
         return provider, model, f"vision_warning:{model}"
 
     def resolve_route(
@@ -305,7 +307,7 @@ class System2ProviderRouter:
 
         # Remote LAN VLM profile (edge robot -> LAN GPU Ollama/vLLM)
         if profile == "remote_lan_vlm" and s2.lan_vlm_base_url.strip():
-            lan_mod = s2.lan_vlm_model or "qwen3-vl:4b"
+            lan_mod = s2.lan_vlm_model or "qwen3-vl:4b-instruct"
             if self.is_available("ollama_lan", lan_mod, now_mono=now_mono):
                 return RouteDecision(
                     role=role,

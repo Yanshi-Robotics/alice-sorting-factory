@@ -32,8 +32,8 @@ def resolve_vlm_orchestrator_for_settings(settings: Any) -> tuple[str, str, str]
     if backend == "gemini":
         return ("gemini", str(settings.vlm.gemini_model or "gemini-3.8-flash"), "default")
     if backend == "deepseek":
-        return ("deepseek", str(settings.vlm.deepseek_model or "deepseek-v4-pro"), "default")
-    return ("ollama", str(settings.ollama.vlm_model or "qwen3-vl:4b"), "off")
+        return ("deepseek", str(settings.vlm.deepseek_model or "deepseek-flash"), "default")
+    return ("ollama", str(settings.ollama.vlm_model or "qwen3-vl:4b-instruct"), "off")
 
 
 @dataclass
@@ -230,6 +230,20 @@ class StationAgentBridge:
                         }
                     )
 
+                async def _on_harness_step(step_obj: dict[str, Any]) -> None:
+                    await self._publish(
+                        {
+                            "type": "station_agent_step",
+                            "run_id": self._run_recorder.current_run_id if self._run_recorder else run_id,
+                            "session_id": sid,
+                            "task_id": task_id,
+                            "turn_id": tid,
+                            "orchestrator_vlm": orch_label,
+                            "step": step_obj,
+                            "step_data": step_obj,
+                        }
+                    )
+
                 result = await self._hub.stream_turn(
                     sid,
                     clean_goal,
@@ -239,6 +253,7 @@ class StationAgentBridge:
                     cancel_event=cancel_ev,
                     on_tool_call=_on_tool_call,
                     on_tool_event=_on_tool_event,
+                    on_harness_step=_on_harness_step,
                     allow_offline_fallback=True,
                 )
                 cancelled = bool(cancel_ev.is_set())

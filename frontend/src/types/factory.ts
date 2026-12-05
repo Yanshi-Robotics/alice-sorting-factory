@@ -262,6 +262,7 @@ export interface AppRuntimeSettings {
   }
   interaction_mode: InteractionMode
   voice_tier: VoiceTier
+  ai_provider?: 'openai' | 'deepseek' | 'gemini' | 'ollama' | null
   realtime_transport: RealtimeTransport
   realtime_model: string
   realtime_voice: string
@@ -786,6 +787,20 @@ export interface ConfigCheckResponse {
   }
   preflight: VlaPreflightResponse
   worker_state: VlaWorkerState
+  ai_probe?: {
+    ok: boolean
+    provider?: string
+    model?: string
+    latency_ms?: number | null
+    error?: string | null
+  }
+  vlm_probe?: {
+    ok: boolean
+    provider?: string
+    model?: string
+    latency_ms?: number | null
+    error?: string | null
+  }
   active_summary: ConfigCheckActiveSummary
 }
 
@@ -798,6 +813,9 @@ export interface StationSnapshot {
   warmup_stage?: WarmupStageInfo | null
   estop_latched: boolean
   estop_reason: string | null
+  collision_hard_locked?: boolean
+  collision_reason?: string
+  world_state?: Record<string, unknown> | null
   avatar_mood: string
   arm_pose: ArmPoseState
   inventory: StationInventory

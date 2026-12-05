@@ -65,7 +65,7 @@ class AdaptiveVisualRateController:
         self.active_hz = max(0.2, min(2.0, float(active_hz)))
         self.watch_hz = max(0.0, min(2.0, float(watch_hz)))
         self._last_tick_mono: float | None = None
-        self._tick_history: dict[str, deque[tuple[float, float]]] = {}
+        self._tick_history: dict[tuple[str, str, str], deque[tuple[float, float]]] = {}
 
     def target_hz_for_mode(self, mode: SupervisorActivityMode) -> float:
         if mode == "active_motion":
@@ -96,7 +96,7 @@ class AdaptiveVisualRateController:
         """Record a completed VLM observation and return `(measured_rolling_hz, instant_hz)` for this model."""
         now = time.monotonic() if now_mono is None else float(now_mono)
         self._last_tick_mono = now
-        key = f"{provider}:{model}:{tier}"
+        key = (str(provider), str(model), str(tier))
         hist = self._tick_history.setdefault(key, deque(maxlen=32))
         hist.append((now, float(latency_ms)))
         instant_hz = round(1000.0 / latency_ms, 3) if latency_ms > 0 else 0.0
@@ -109,7 +109,7 @@ class AdaptiveVisualRateController:
 
     def per_model_stats(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
-        for key, hist in self._tick_history.items():
+        for (prov, mod, tier), hist in self._tick_history.items():
             if not hist:
                 continue
             lats = sorted(x[1] for x in hist)
@@ -118,8 +118,8 @@ class AdaptiveVisualRateController:
             p95 = lats[min(n - 1, int(round((n - 1) * 0.95)))]
             span = hist[-1][0] - hist[0][0] if n >= 2 else 0.0
             eff_hz = round((n - 1) / span, 3) if span > 0.05 else round(1000.0 / max(1.0, p50), 3)
-            prov, mod, tier = key.split(":", 2)
-            out[key] = {
+            out_key = f"{prov}:{mod}:{tier}"
+            out[out_key] = {
                 "provider": prov,
                 "model": mod,
                 "tier": tier,

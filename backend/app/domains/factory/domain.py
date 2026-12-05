@@ -9,6 +9,7 @@ Dragon-Level Architecture Invariant (INC-20261130-ALICE-REALTIME-HIJACK-VLM-REAC
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -160,10 +161,12 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
     """Register strictly separated VLM ReAct tools (`react`) and Voice Front-End bridge tools (`voice_front`)."""
     supervisor = deps["robot_worker"]
     vlm_service = deps["vlm_service"]
+    settings_store = deps.get("settings_store")
     station_bridge = deps.get("station_bridge")
     world_state = deps.get("world_state")
     skill_supervisor = deps.get("skill_supervisor")
     adaptive_supervisor = deps.get("adaptive_supervisor")
+    conversation_hub = deps.get("conversation_hub")
     profile: StationProfileSpec = deps.get("station_profile") or DEFAULT_STATION_PROFILE
 
     async def handle_get_world_state(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
@@ -304,20 +307,32 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
         # Optimistic Concurrency Fence: abort if workspace changed since planner observed world_version
         expected_wv = args.get("expected_world_version")
         if not is_direct_human_ui and expected_wv is not None and world_state is not None:
-            ok_ver, cur_ver = world_state.check_world_version_fence(int(expected_wv))
+            ok_ver, fence_reason = world_state.check_world_version_fence(int(expected_wv))
             if not ok_ver:
+                cur_ver = int(world_state.world_version)
+                ws_snap_now = world_state.snapshot_dict()
+                if str(fence_reason).startswith("collision_locked"):
+                    fence_msg = "当前处于物理碰撞/卡阻原地锁止状态，禁止继续抓取或移动，请立即人工介入排查并复位。"
+                    req_act = "human_help_required"
+                elif str(fence_reason) == "human_intrusion_active":
+                    fence_msg = "检测到人手仍在绿垫工作区内，已拦截抓取，请等待人手离开（wait_for_workspace_event('hand_cleared')）后再执行。"
+                    req_act = "wait_for_workspace_event"
+                else:
+                    fence_msg = (
+                        f"工作台世界状态已变更（计划基于 v{expected_wv}，当前已推进至 v{cur_ver}：{fence_reason}），"
+                        "已拦截过期规划，请先重新观测确认当前工作台状态再决定下一步。"
+                    )
+                    req_act = "inspect_sorting_station"
                 return {
                     "ok": False,
                     "sku_id": sku_id,
                     "reason": "precondition_world_version_changed",
-                    "required_action": "inspect_sorting_station",
+                    "fence_reason": fence_reason,
+                    "required_action": req_act,
                     "expected_world_version": int(expected_wv),
                     "current_world_version": cur_ver,
-                    "world_snapshot": world_state.snapshot_dict(),
-                    "message": (
-                        f"工作台世界状态已变更（计划基于 v{expected_wv}，当前已推进至 v{cur_ver}），"
-                        "已拦截过期规划，请先重新观测确认当前工作台状态再决定下一步。"
-                    ),
+                    "world_snapshot": ws_snap_now,
+                    "message": fence_msg,
                     "_expression": ("curious", "scan_console"),
                 }
 
@@ -380,24 +395,31 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
             sku_meta = profile.sku_map[sku_id]
 
             async def _visual_supervise_tick(tick_ctx: dict[str, Any]) -> Any:
-                if not hasattr(vlm_inspector, "supervise_in_motion"):
+                if not hasattr(vlm_service, "supervise_in_motion"):
                     return None
                 if bool(getattr(supervisor, "is_dry_sim", False)):
                     return None
+                if settings_store is None:
+                    return None
                 settings_now = settings_store.get()
-                res_vis = await vlm_inspector.supervise_in_motion(
+                res_vis = await vlm_service.supervise_in_motion(
                     requested_sku=sku_id,
                     settings=settings_now,
-                    max_image_dim=min(512, int(getattr(settings_now.vlm, "max_image_dim", 512))),
+                    max_image_dim=min(512, int(getattr(settings_now.vlm, "max_image_dim", 448))),
+                    turn_id=ctx.turn_id,
+                    task_id=ctx.task_id,
+                    call_id=ctx.call_id,
                 )
                 if not res_vis.get("ok"):
-                    return None
+                    raise RuntimeError(str(res_vis.get("error") or "supervise_in_motion_failed"))
                 from app.providers.vision.adaptive_supervisor import SupervisionTickResult
 
                 lat_ms = float(res_vis.get("latency_ms") or 0.0)
                 anom = str(res_vis.get("anomaly_class") or "none")
+                ws_sub = tick_ctx.get("world_snapshot") if isinstance(tick_ctx.get("world_snapshot"), dict) else {}
+                wv_now = int(tick_ctx.get("world_version") or ws_sub.get("world_version") or 0)
                 return SupervisionTickResult(
-                    tick_id=f"supv-{int(time.monotonic() * 1000)}",
+                    tick_id=str(res_vis.get("inspection_id") or f"supv-{int(time.monotonic() * 1000)}"),
                     provider=str(res_vis.get("provider") or "ollama"),
                     model=str(res_vis.get("model") or ""),
                     tier="local_vlm" if str(res_vis.get("provider") or "") == "ollama" else "cloud_fast",
@@ -409,16 +431,23 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
                     anomaly_class=anom,  # type: ignore[arg-type]
                     gripper_loaded=bool(res_vis.get("gripper_loaded")),
                     gripped_sku=str(res_vis.get("gripped_sku") or "none"),
-                    world_version=int(tick_ctx.get("world_version") or 0),
+                    world_version=wv_now,
+                    frame_urls=dict(res_vis.get("frame_urls") or {}),
                     summary=str(res_vis.get("notes") or ""),
                 )
 
+            live_cb = (
+                conversation_hub.get_live_supervision_handler(ctx.session_id)
+                if conversation_hub is not None and hasattr(conversation_hub, "get_live_supervision_handler")
+                else None
+            )
             res = await skill_supervisor.execute_supervised_pick(
                 sku_id=sku_id,
                 target_bin=sku_meta.target_bin,
                 max_duration_s=float(max_dur) if max_dur is not None else None,
                 reason=reason,
                 visual_supervise_fn=_visual_supervise_tick,
+                on_supervision_tick=live_cb,
             )
         else:
             res = await supervisor.execute_single_vla_pick(
@@ -441,6 +470,33 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
     async def handle_return_to_rest(args: dict[str, Any], ctx: ToolExecutionContext) -> dict[str, Any]:
         reason = str(args.get("reason") or f"{ctx.source}_return_to_rest")
         release_mode = str(args.get("release_mode") or "auto").strip().lower()
+        is_direct_human_ui = ctx.source in ("ui_sort", "direct_api")
+        if world_state is not None:
+            ws_snap = world_state.snapshot_dict()
+            if bool(ws_snap.get("collision_hard_locked")):
+                return {
+                    "ok": False,
+                    "collision_hard_locked": True,
+                    "human_help_required": True,
+                    "reached_rest": False,
+                    "reason": "collision_hard_locked",
+                    "message": "当前处于物理碰撞/卡阻原地锁止状态，严禁自动松爪或回 Rest！请立即人工检查排除后再解除锁止。",
+                    "_expression": ("alert_warning", "scan_console"),
+                }
+            if (
+                not is_direct_human_ui
+                and bool(ws_snap.get("hand_present"))
+                and release_mode in ("auto", "open_and_lift", "carry_to_mat_and_release")
+            ):
+                return {
+                    "ok": False,
+                    "hand_present": True,
+                    "reached_rest": False,
+                    "reason": "precondition_hand_present_blocks_release",
+                    "required_action": "wait_for_workspace_event",
+                    "message": "检测到人手仍在绿垫工作区内，严禁向人手松爪或落臂；请先调用 wait_for_workspace_event(wait_for='hand_cleared') 等待手部离开后再回 Rest。",
+                    "_expression": ("alert_warning", "scan_console"),
+                }
         try:
             res = await supervisor.trigger_return_to_rest(reason=reason, release_mode=release_mode)
         except TypeError:
@@ -460,7 +516,7 @@ def register_factory_tools(executor: ToolExecutor, deps: dict[str, Any]) -> None
                 "_expression": ("curious", "scan_console"),
             }
         kind_map = {
-            "hand_cleared": ("HAND_CLEARED",),
+            "hand_cleared": ("HUMAN_CLEARED", "HAND_CLEARED"),
             "mat_changed_settled": ("MAT_CHANGED_SETTLED",),
             "arm_idle": ("SKILL_FINISHED", "ARM_RETURNED_REST"),
         }

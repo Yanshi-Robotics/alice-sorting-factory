@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ import numpy as np
 
 from factory_harness import OcclusionState, WorkspaceSentinelMetrics
 from app.core.world_state import WorldStateEngine
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -70,6 +73,9 @@ class VisualAndKinematicSentinel:
         self._mat_stable_since: float | None = None
         self._frame_times: deque[float] = deque(maxlen=25)
         self._last_latency_ms: float = 0.0
+        self._last_error: str | None = None
+        self._last_error_log_mono: float = 0.0
+        self._error_count: int = 0
 
     @property
     def is_running(self) -> bool:
@@ -289,16 +295,26 @@ class VisualAndKinematicSentinel:
             tick_t0 = time.monotonic()
             try:
                 if self._is_hardware_connected():
-                    raw_jpg = await asyncio.to_thread(self._camera_hub.get_latest_jpeg, "top")
-                    if raw_jpg:
-                        arr = np.frombuffer(raw_jpg, dtype=np.uint8)
-                        bgr = await asyncio.to_thread(cv2.imdecode, arr, cv2.IMREAD_COLOR)
-                        if bgr is not None:
-                            await asyncio.to_thread(
-                                self.process_bgr_frame,
-                                bgr,
-                                arm_in_rest=bool(self._is_arm_in_rest()),
-                            )
+                    bgr: np.ndarray | None = None
+                    if hasattr(self._camera_hub, "capture_frame_bgr"):
+                        bgr = await asyncio.to_thread(self._camera_hub.capture_frame_bgr, "top")
+                    elif hasattr(self._camera_hub, "capture_jpeg"):
+                        raw_jpg = await asyncio.to_thread(self._camera_hub.capture_jpeg, "top")
+                        if raw_jpg:
+                            arr = np.frombuffer(raw_jpg, dtype=np.uint8)
+                            bgr = await asyncio.to_thread(cv2.imdecode, arr, cv2.IMREAD_COLOR)
+                    elif hasattr(self._camera_hub, "get_latest_jpeg"):
+                        raw_jpg = await asyncio.to_thread(self._camera_hub.get_latest_jpeg, "top")
+                        if raw_jpg:
+                            arr = np.frombuffer(raw_jpg, dtype=np.uint8)
+                            bgr = await asyncio.to_thread(cv2.imdecode, arr, cv2.IMREAD_COLOR)
+                    if bgr is not None:
+                        await asyncio.to_thread(
+                            self.process_bgr_frame,
+                            bgr,
+                            arm_in_rest=bool(self._is_arm_in_rest()),
+                        )
+                        self._last_error = None
                 else:
                     # Reset transient frame memory while disconnected so zero stale diff triggers on reconnect
                     self._prev_roi_gray = None
@@ -307,8 +323,17 @@ class VisualAndKinematicSentinel:
                     self._hand_active = False
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                self._error_count += 1
+                self._last_error = f"{type(exc).__name__}: {exc}"
+                now_m = time.monotonic()
+                if (now_m - self._last_error_log_mono) >= 10.0:
+                    self._last_error_log_mono = now_m
+                    logger.warning(
+                        "[VisualSentinel] Frame tick failed (%d total): %s",
+                        self._error_count,
+                        self._last_error,
+                    )
             sleep_s = max(0.02, period_s - (time.monotonic() - tick_t0))
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=sleep_s)

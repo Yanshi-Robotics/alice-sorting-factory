@@ -5218,11 +5218,38 @@
 
 .sys-loop-alert-bar {
   margin-top: 6px;
-  padding: 5px 7px;
+  padding: 6px 8px;
   border-radius: 6px;
-  background: rgba(220, 38, 38, 0.9);
+  background: rgba(220, 38, 38, 0.92);
   color: #fff;
   font-weight: 700;
   font-size: 10.5px;
   text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.sys-loop-unlock-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background: rgba(15, 23, 42, 0.88);
+  color: #f8fafc;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.sys-loop-unlock-btn:hover:not(:disabled) {
+  background: #0f172a;
+  transform: translateY(-1px);
+}
+
+.sys-loop-unlock-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }

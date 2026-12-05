@@ -7,7 +7,7 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from factory_harness import (
     ActiveSkillState,
@@ -77,6 +77,13 @@ class WorldStateEngine:
 
         self._event_ring: deque[WorldEvent] = deque(maxlen=max(16, int(event_ring_size)))
         self._waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future[WorldEvent], set[str] | None]] = []
+        self._event_listeners: list[Callable[[WorldEvent], None]] = []
+
+    def register_event_listener(self, listener: Callable[[WorldEvent], None]) -> None:
+        """Register a lightweight synchronous listener invoked on every emitted WorldEvent."""
+        with self._lock:
+            if listener not in self._event_listeners:
+                self._event_listeners.append(listener)
 
     def set_run_recorder(self, recorder: Any | None) -> None:
         with self._lock:
@@ -154,6 +161,11 @@ class WorldStateEngine:
         if self._run_recorder is not None and hasattr(self._run_recorder, "record_world_event"):
             try:
                 self._run_recorder.record_world_event(evt.to_dict())
+            except Exception:
+                pass
+        for listener in list(self._event_listeners):
+            try:
+                listener(evt)
             except Exception:
                 pass
         if self._event_bus is not None:
@@ -305,7 +317,7 @@ class WorldStateEngine:
                         event_type="COLLISION_OR_JAM_DETECTED",
                         detail=f"检测到机械撞击/卡阻（{col_reason}），一律原地锁死持位，需要人工协助 (Human Help)！",
                         severity="critical",
-                        anomaly_class="collision_or_jam",
+                        anomaly_class="COLLISION_OR_JAM",
                         payload={
                             "reason": col_reason,
                             "workspace_zone": zone,
@@ -335,7 +347,7 @@ class WorldStateEngine:
                 event_type="COLLISION_OR_JAM_DETECTED",
                 detail=f"撞击/障碍物异常锁死（{reason}）：机械臂已原地定住且绝不松爪，请人工协助排查。",
                 severity="critical",
-                anomaly_class="collision_or_jam",
+                anomaly_class="COLLISION_OR_JAM",
                 payload={"reason": reason, "workspace_zone": self._workspace_zone, **(payload or {})},
             )
 
@@ -368,7 +380,7 @@ class WorldStateEngine:
                         event_type="HUMAN_INTRUSION_DETECTED",
                         detail=f"5 Hz 哨兵检测到人手进入绿垫工作区 (skin={metrics.hand_skin_ratio:.3f})",
                         severity="warning",
-                        anomaly_class="hand_intrusion",
+                        anomaly_class="HAND_INTRUSION",
                         payload=metrics.to_dict(),
                     )
                 )

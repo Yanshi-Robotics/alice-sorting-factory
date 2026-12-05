@@ -211,18 +211,37 @@ export function FactorySettingsModal({
   const updateDraftVlmBackend = (backend: VlmBackendKind, model?: string) => {
     setDraft((prev) => {
       const next = cloneSettings(prev)
+      next.ai_provider = backend
       next.vlm.backend = backend
       const targetModel = model ?? getVlmProviderMeta(backend).models[0]?.id
       if (model) {
-        if (backend === 'openai') next.vlm.openai_model = model
-        else if (backend === 'gemini') next.vlm.gemini_model = model
-        else if (backend === 'deepseek') next.vlm.deepseek_model = model
-        else next.ollama.vlm_model = model
+        if (backend === 'openai') {
+          next.vlm.openai_model = model
+          next.openai_chat_model = model
+        } else if (backend === 'gemini') {
+          next.vlm.gemini_model = model
+          next.gemini_chat_model = model
+        } else if (backend === 'deepseek') {
+          next.vlm.deepseek_model = model
+          next.hybrid_llm_provider = 'deepseek'
+          next.hybrid_llm_model = model
+        } else {
+          next.ollama.vlm_model = model
+          next.ollama.chat_model = model
+        }
       } else if (targetModel) {
         if (backend === 'openai' && !next.vlm.openai_model) next.vlm.openai_model = targetModel
         else if (backend === 'gemini' && !next.vlm.gemini_model) next.vlm.gemini_model = targetModel
         else if (backend === 'deepseek' && !next.vlm.deepseek_model) next.vlm.deepseek_model = targetModel
-        else if (backend === 'ollama' && !next.ollama.vlm_model) next.ollama.vlm_model = targetModel
+        else if (backend === 'ollama' && !next.ollama.vlm_model) {
+          next.ollama.vlm_model = targetModel
+          next.ollama.chat_model = targetModel
+        }
+      }
+      if (backend === 'ollama') {
+        next.ollama.num_gpu = 'auto'
+        next.ollama.keep_alive = '30m'
+        next.ollama.temperature = 0.0
       }
       return next
     })
@@ -445,8 +464,8 @@ export function FactorySettingsModal({
                         value={draft.hybrid_llm_model}
                         onChange={(e) => setDraft((p) => ({ ...p, hybrid_llm_model: e.target.value }))}
                       >
-                        <option value="deepseek-v4-pro">deepseek-v4-pro（推荐）</option>
-                        <option value="deepseek-flash">deepseek-flash（极速）</option>
+                        <option value="deepseek-flash">deepseek-flash（多模态推荐）</option>
+                        <option value="deepseek-chat">deepseek-chat（纯文本）</option>
                       </select>
                     </div>
                   )}
@@ -522,6 +541,7 @@ export function FactorySettingsModal({
                           }))
                         }
                       >
+                        <option value="448">448 px（本地 4B 极速推荐）</option>
                         <option value="640">640 px（最快）</option>
                         <option value="768">768 px（推荐平衡）</option>
                         <option value="1024">1024 px（最高细节）</option>

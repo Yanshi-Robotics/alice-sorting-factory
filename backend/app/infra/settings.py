@@ -299,7 +299,7 @@ class OllamaNativeConfig(BaseModel):
     num_ctx: int = Field(default=4096, ge=512, le=32768)
     disable_thinking: bool = Field(default=True)
     keep_alive: str | int = Field(default="30m")
-    temperature: float = Field(default=0.65, ge=0.0, le=2.0)
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
 
     @field_validator("num_gpu", mode="before")
     @classmethod
@@ -415,6 +415,7 @@ class AppRuntimeSettings(BaseModel):
     startup: StartupConfig = Field(default_factory=StartupConfig)
     interaction_mode: InteractionMode = Field(default="voice")
     voice_tier: VoiceTier = Field(default="cloud_realtime")
+    ai_provider: VlmBackendKind | None = Field(default=None)
     realtime_transport: RealtimeTransport = Field(default="auto")
     realtime_model: RealtimeModel = Field(default="gpt-realtime")
     realtime_voice: RealtimeVoice = Field(default="marin")
@@ -468,7 +469,22 @@ class AppRuntimeSettings(BaseModel):
 
 
 def active_ai_provider_and_model(settings: AppRuntimeSettings) -> tuple[VlmBackendKind, str]:
-    """Return the (provider, model) selected for System-2 text chat / ReAct planning."""
+    """Return the (provider, model) selected for System-2 text chat / ReAct planning.
+
+    Respects explicit `settings.ai_provider` independently from `settings.voice_tier` so Voice Front-End
+    and System-2 model selection stay completely orthogonal; falls back to legacy `voice_tier` mapping
+    only when `ai_provider` is unset (`None`).
+    """
+    explicit = settings.ai_provider
+    if explicit == "openai":
+        return "openai", settings.openai_chat_model
+    if explicit == "deepseek":
+        return "deepseek", settings.hybrid_llm_model
+    if explicit == "gemini":
+        return "gemini", settings.gemini_chat_model
+    if explicit == "ollama":
+        return "ollama", settings.ollama.chat_model
+
     if settings.voice_tier == "cloud_realtime":
         return "openai", settings.openai_chat_model
     if settings.voice_tier == "hybrid_balanced":
@@ -561,24 +577,54 @@ def render_commented_config_yaml(settings: AppRuntimeSettings) -> str:
         "  # 检查全部 PASS 后是否无需人工点击、自动上电接管串口并加载当前 VLA 策略进入主控台\n"
         f"  auto_enter_on_pass: {'true' if settings.startup.auto_enter_on_pass else 'false'}\n\n"
         "ai:\n"
-        "  # System 2 文字对话与 ReAct 规划大脑（纯文字模式与 Naive Mode 朴素模式使用）\n"
+        "  # System 2 文字对话与 ReAct 规划大脑（与下方 voice.voice_tier 语音前厅完全独立，可自由混搭）\n"
         "  # 可选值: openai | deepseek | gemini | ollama\n"
         f"  provider: {_yaml_quote(provider)}\n"
-        "  # 常用模型: gpt-6.2-sol | gpt-6.2-astra | gpt-5.4 | deepseek-v4-pro | deepseek-flash | gemini-3.8-flash | qwen3:4b\n"
+        "  # 常用模型: alice-sys2-qwen3vl-4b-instruct:v1 | qwen3-vl:4b-instruct | gpt-5.4-mini | gpt-5.4 | deepseek-flash | gemini-3.8-flash\n"
         f"  model: {_yaml_quote(model)}\n"
-        "  # OpenAI 推理思考深度: gpt-6.2 最低为 low；gpt-5.4 支持 none\n"
+        "  # OpenAI 推理思考深度: gpt-6.2 最低为 low；gpt-5.4 / gpt-5.4-mini 推荐 none\n"
         f"  reasoning_effort: {_yaml_quote(settings.openai_reasoning_effort)}\n"
         f"  vlm_timeout_s: {float(settings.vlm.timeout_s)}\n"
         f"  ollama_base_url: {_yaml_quote(settings.ollama.base_url)}\n\n"
+        "ollama:\n"
+        "  # 本机 Ollama 原生多模态 VLM 运行参数（v2.0.0：推荐 -instruct 非思考标签 + num_gpu: auto）\n"
+        f"  base_url: {_yaml_quote(settings.ollama.base_url)}\n"
+        f"  chat_model: {_yaml_quote(settings.ollama.chat_model)}\n"
+        f"  vlm_model: {_yaml_quote(settings.ollama.vlm_model)}\n"
+        f"  num_gpu: {_yaml_quote('auto') if settings.ollama.num_gpu == 'auto' else int(settings.ollama.num_gpu)}  # auto (SmolVLA同卡安全) | 0 (纯CPU) | 99\n"
+        f"  num_ctx: {int(settings.ollama.num_ctx)}\n"
+        f"  disable_thinking: {'true' if settings.ollama.disable_thinking else 'false'}\n"
+        f"  keep_alive: {_yaml_quote(str(settings.ollama.keep_alive)) if isinstance(settings.ollama.keep_alive, str) else int(settings.ollama.keep_alive)}\n"
+        f"  temperature: {float(settings.ollama.temperature)}\n\n"
+        "system2:\n"
+        "  # v2.0.0 四档部署画像路由与异步视觉监督参数（local_first_hybrid | local_offline | cloud_api_edge | remote_lan_vlm）\n"
+        f"  profile: {_yaml_quote(settings.system2.profile)}\n"
+        f"  local_runtime: {_yaml_quote(settings.system2.local_runtime)}\n"
+        f"  fast_provider: {_yaml_quote(settings.system2.fast_provider)}\n"
+        f"  fast_model: {_yaml_quote(settings.system2.fast_model)}\n"
+        f"  fast_reasoning_effort: {_yaml_quote(settings.system2.fast_reasoning_effort)}\n"
+        f"  cloud_fast_provider: {_yaml_quote(settings.system2.cloud_fast_provider)}\n"
+        f"  cloud_fast_model: {_yaml_quote(settings.system2.cloud_fast_model)}\n"
+        f"  cloud_fast_reasoning_effort: {_yaml_quote(settings.system2.cloud_fast_reasoning_effort)}\n"
+        f"  slow_provider: {_yaml_quote(settings.system2.slow_provider)}\n"
+        f"  slow_model: {_yaml_quote(settings.system2.slow_model)}\n"
+        f"  slow_reasoning_effort: {_yaml_quote(settings.system2.slow_reasoning_effort)}\n"
+        f"  lan_vlm_base_url: {_yaml_quote(settings.system2.lan_vlm_base_url)}\n"
+        f"  lan_vlm_model: {_yaml_quote(settings.system2.lan_vlm_model)}\n"
+        f"  multimodal_react_direct_vision: {'true' if settings.system2.multimodal_react_direct_vision else 'false'}\n"
+        f"  sentinel_hz: {float(settings.system2.sentinel_hz)}\n"
+        f"  vlm_supervise_active_hz: {float(settings.system2.vlm_supervise_active_hz)}\n"
+        f"  vlm_supervise_watch_hz: {float(settings.system2.vlm_supervise_watch_hz)}\n"
+        f"  human_intrusion_action: {_yaml_quote(settings.system2.human_intrusion_action)}\n\n"
         "vlm:\n"
-        "  # TOP+WRIST 双摄视觉理解模型（完全独立于语音模型，可自由混搭）\n"
+        "  # TOP+WRIST 双摄视觉理解模型（完全独立于语音前厅，可自由混搭）\n"
         "  # 可选值: openai | gemini | deepseek | ollama\n"
         f"  provider: {_yaml_quote(vlm_provider)}\n"
-        "  # 常用 VLM: gpt-6.2-astra | gpt-6.2-sol | gpt-5.4 | gemini-3.8-flash | deepseek-v4-pro | qwen3-vl:8b\n"
+        "  # 常用 VLM: alice-sys2-qwen3vl-4b-instruct:v1 | qwen3-vl:4b-instruct | gpt-5.4-mini | deepseek-flash | gemini-3.8-flash\n"
         f"  model: {_yaml_quote(vlm_model)}\n"
         f"  reasoning_effort: {_yaml_quote(settings.vlm.reasoning_effort)}  # none | low | medium | high\n"
-        f"  max_image_dim: {int(settings.vlm.max_image_dim)}  # 384-1280\n"
-        f"  detail: {_yaml_quote(settings.vlm.detail)}  # low | auto | high (TOP 俯视精度)\n"
+        f"  max_image_dim: {int(settings.vlm.max_image_dim)}  # 384-1280 (微调 4B 推荐 448)\n"
+        f"  detail: {_yaml_quote(settings.vlm.detail)}  # low | auto | high\n"
         f"  timeout_s: {float(settings.vlm.timeout_s)}\n\n"
         "voice:\n"
         "  # 3D 交互与实时语音链路配置（独立于上方 vlm 段）\n"
@@ -761,6 +807,8 @@ def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> Ap
         merged["startup"]["auto_enter_on_pass"] = startup_sec["auto_enter_on_pass"]
 
     ai_sec = parsed.get("ai") or {}
+    voice_sec_peek = parsed.get("voice") or {}
+    has_explicit_voice_tier = isinstance(voice_sec_peek, dict) and "voice_tier" in voice_sec_peek
     has_explicit_vlm = isinstance(parsed.get("vlm"), dict) and len(parsed.get("vlm") or {}) > 0
     cur_provider, cur_model = active_ai_provider_and_model(base)
     provider = str(ai_sec.get("provider", cur_provider)).strip().lower()
@@ -770,27 +818,34 @@ def apply_config_yaml_to_settings(raw_text: str, base: AppRuntimeSettings) -> Ap
     if not model:
         raise ValueError("字段 'ai.model' 不能为空。")
 
+    if "provider" in ai_sec:
+        merged["ai_provider"] = provider
+
     if provider == "openai":
-        merged["voice_tier"] = "cloud_realtime"
+        if not has_explicit_voice_tier:
+            merged["voice_tier"] = "cloud_realtime"
         merged["openai_chat_model"] = model
         if not has_explicit_vlm:
             merged["vlm"]["backend"] = "openai"
             merged["vlm"]["openai_model"] = model
     elif provider == "deepseek":
-        merged["voice_tier"] = "hybrid_balanced"
+        if not has_explicit_voice_tier:
+            merged["voice_tier"] = "hybrid_balanced"
         merged["hybrid_llm_provider"] = "deepseek"
         merged["hybrid_llm_model"] = model
         if not has_explicit_vlm:
             merged["vlm"]["backend"] = "deepseek"
             merged["vlm"]["deepseek_model"] = model
     elif provider == "gemini":
-        merged["voice_tier"] = "gemini_live"
+        if not has_explicit_voice_tier:
+            merged["voice_tier"] = "gemini_live"
         merged["gemini_chat_model"] = model
         if not has_explicit_vlm:
             merged["vlm"]["backend"] = "gemini"
             merged["vlm"]["gemini_model"] = model
     else:
-        merged["voice_tier"] = "local_offline"
+        if not has_explicit_voice_tier:
+            merged["voice_tier"] = "local_offline"
         merged["ollama"]["chat_model"] = model
         if not has_explicit_vlm:
             merged["ollama"]["vlm_model"] = model
@@ -1043,6 +1098,16 @@ class SettingsStore:
                             ov_dev = (overlay.get(role) or {}).get("index_or_path")
                             if ov_dev and cams.get(role) in (None, "", default_dev):
                                 cams[role] = ov_dev
+                    # Migrate legacy v1.4.1 settings.local.json defaults that forced Ollama CPU-only or blind DeepSeek VLM
+                    ol_legacy = data.get("ollama")
+                    if isinstance(ol_legacy, dict):
+                        if ol_legacy.get("num_gpu") == 0 and not (self._config_path.is_file() and "num_gpu:" in self._config_path.read_text(encoding="utf-8", errors="ignore")):
+                            ol_legacy["num_gpu"] = "auto"
+                        if ol_legacy.get("keep_alive") == "5m" and not (self._config_path.is_file() and "keep_alive:" in self._config_path.read_text(encoding="utf-8", errors="ignore")):
+                            ol_legacy["keep_alive"] = "30m"
+                    vlm_legacy = data.get("vlm")
+                    if isinstance(vlm_legacy, dict) and vlm_legacy.get("deepseek_model") == "deepseek-v4-pro":
+                        vlm_legacy["deepseek_model"] = "deepseek-flash"
                 return AppRuntimeSettings.model_validate(data)
             except Exception:
                 return base

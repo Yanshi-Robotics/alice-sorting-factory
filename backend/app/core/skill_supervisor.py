@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -23,6 +24,8 @@ from app.providers.vision.adaptive_supervisor import (
     AdaptiveVisualRateController,
     SupervisionTickResult,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -182,6 +185,7 @@ class SkillSupervisor:
         )
         t0 = time.monotonic()
         supervision_ticks: list[dict[str, Any]] = []
+        supervision_errors: list[str] = []
         triggered_anomaly: AnomalyClass = "none"
         supervision_action: str = "none"
         human_help_required: bool = False
@@ -199,6 +203,7 @@ class SkillSupervisor:
                 reason=reason,
             )
         )
+        vlm_task: asyncio.Task[SupervisionTickResult | None] | None = None
 
         try:
             while not pick_task.done():
@@ -253,63 +258,87 @@ class SkillSupervisor:
                             hold_result = await self._robot_worker.abort_active_vla_task(reason="sentinel_hand_intrusion")
                     break
 
-                # 3. Tier 2B Adaptive 0.5-1.0 Hz Visual Supervision tick
-                if visual_supervise_fn is not None:
+                # 3. Tier 2B Adaptive 0.5-1.0 Hz Visual Supervision tick — CONCURRENT non-blocking task
+                #    so 10 Hz L1 collision & Tier 2A hand checks NEVER stall behind VLM HTTP latency!
+                if vlm_task is not None and vlm_task.done():
+                    tick_res: SupervisionTickResult | None = None
+                    try:
+                        tick_res = vlm_task.result()
+                    except asyncio.CancelledError:
+                        tick_res = None
+                    except Exception as exc:
+                        err_msg = f"{type(exc).__name__}: {exc}"
+                        supervision_errors.append(err_msg)
+                        logger.warning("[SkillSupervisor] visual_supervise_fn failed: %s", err_msg)
+                    finally:
+                        vlm_task = None
+
+                    if tick_res is not None:
+                        self._adaptive.record_tick(
+                            provider=tick_res.provider,
+                            model=tick_res.model,
+                            tier=tick_res.tier,
+                            latency_ms=tick_res.latency_ms,
+                        )
+                        supervision_ticks.append(tick_res.to_dict())
+                        if tick_res.gripper_loaded is not None:
+                            last_vlm_grip = tick_res.gripper_loaded
+                        if on_supervision_tick is not None:
+                            try:
+                                await on_supervision_tick(tick_res)
+                            except Exception as cb_exc:
+                                logger.warning("[SkillSupervisor] on_supervision_tick failed: %s", cb_exc)
+
+                        anom_up = str(tick_res.anomaly_class or "none").strip()
+                        anom_norm = "none" if anom_up.lower() == "none" else anom_up.upper()
+                        if anom_norm == "COLLISION_OR_JAM":
+                            self._world_state.trigger_collision_lock(
+                                tick_res.summary or "vlm_confirmed_collision_or_jam",
+                                payload=tick_res.to_dict(),
+                            )
+                            continue  # Next 10 Hz iteration immediately enforces hard-lock!
+
+                        if anom_norm in (
+                            "WRONG_SKU_GRASPED",
+                            "WRONG_BIN_HEADING",
+                            "HAND_INTRUSION",
+                            "DROPPED_OBJECT",
+                            "STALL_NO_PROGRESS",
+                        ):
+                            triggered_anomaly = anom_norm  # type: ignore[assignment]
+                            supervision_action = f"pause_hold_{anom_norm.lower()}"
+                            if hasattr(self._robot_worker, "pause_arm_hold"):
+                                hold_result = await self._robot_worker.pause_arm_hold(
+                                    reason=f"vlm_anomaly:{anom_norm}"
+                                )
+                            elif hasattr(self._robot_worker, "abort_active_vla_task"):
+                                hold_result = await self._robot_worker.abort_active_vla_task(
+                                    reason=f"vlm_anomaly:{anom_norm}"
+                                )
+                            break
+
+                if visual_supervise_fn is not None and vlm_task is None:
                     should_run, _target_hz = self._adaptive.should_sample("active_motion")
                     if should_run:
-                        try:
-                            tick_res = await visual_supervise_fn(
-                                {
-                                    "skill_id": skill_id,
-                                    "sku_id": sku_id,
-                                    "target_bin": target_bin,
-                                    "elapsed_s": round(time.monotonic() - t0, 2),
-                                    "world_snapshot": snap,
-                                }
-                            )
-                        except Exception:
-                            tick_res = None
-                        if tick_res is not None:
-                            self._adaptive.record_tick(
-                                provider=tick_res.provider,
-                                model=tick_res.model,
-                                tier=tick_res.tier,
-                                latency_ms=tick_res.latency_ms,
-                            )
-                            supervision_ticks.append(tick_res.to_dict())
-                            if tick_res.gripper_loaded is not None:
-                                last_vlm_grip = tick_res.gripper_loaded
-                            if on_supervision_tick is not None:
-                                await on_supervision_tick(tick_res)
+                        tick_ctx = {
+                            "skill_id": skill_id,
+                            "sku_id": sku_id,
+                            "target_bin": target_bin,
+                            "elapsed_s": round(time.monotonic() - t0, 2),
+                            "world_version": int(snap.get("world_version") or 0),
+                            "world_snapshot": snap,
+                        }
+                        vlm_task = asyncio.create_task(visual_supervise_fn(tick_ctx))
 
-                            if tick_res.anomaly_class == "COLLISION_OR_JAM":
-                                self._world_state.trigger_collision_lock(
-                                    tick_res.summary or "vlm_confirmed_collision_or_jam",
-                                    payload=tick_res.to_dict(),
-                                )
-                                continue  # Next loop iteration immediately handles hard-lock!
-
-                            if tick_res.anomaly_class in (
-                                "WRONG_SKU_GRASPED",
-                                "WRONG_BIN_HEADING",
-                                "HAND_INTRUSION",
-                                "DROPPED_OBJECT",
-                                "STALL_NO_PROGRESS",
-                            ):
-                                triggered_anomaly = tick_res.anomaly_class
-                                supervision_action = f"pause_hold_{tick_res.anomaly_class.lower()}"
-                                if hasattr(self._robot_worker, "pause_arm_hold"):
-                                    hold_result = await self._robot_worker.pause_arm_hold(
-                                        reason=f"vlm_anomaly:{tick_res.anomaly_class}"
-                                    )
-                                elif hasattr(self._robot_worker, "abort_active_vla_task"):
-                                    hold_result = await self._robot_worker.abort_active_vla_task(
-                                        reason=f"vlm_anomaly:{tick_res.anomaly_class}"
-                                    )
-                                break
-
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(pick_task), timeout=self._monitor_period_s)
+                wait_targets: list[Any] = [asyncio.shield(pick_task)]
+                if vlm_task is not None and not vlm_task.done():
+                    wait_targets.append(asyncio.shield(vlm_task))
+                done_set, _ = await asyncio.wait(
+                    wait_targets,
+                    timeout=self._monitor_period_s,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                _ = done_set
 
             # Collect rollout result cleanly (bounded wait if preempted)
             try:
@@ -324,6 +353,10 @@ class SkillSupervisor:
                     "in_rest_envelope": False,
                 }
         finally:
+            if vlm_task is not None and not vlm_task.done():
+                vlm_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await vlm_task
             self._world_state.set_active_skill(
                 ActiveSkillState(
                     active=False,
@@ -332,6 +365,14 @@ class SkillSupervisor:
                     phase="completed" if triggered_anomaly == "none" else f"anomaly:{triggered_anomaly}",
                 )
             )
+            with contextlib.suppress(Exception):
+                self._world_state.emit_event(
+                    event_type="SKILL_FINISHED",
+                    detail=f"Skill {sku_id} finished ({supervision_action if triggered_anomaly != 'none' else 'completed'})",
+                    anomaly_class=triggered_anomaly,
+                    payload={"skill_id": skill_id, "sku_id": sku_id, "anomaly_class": triggered_anomaly},
+                    bump_version=False,
+                )
 
         snap_after = self._world_state.snapshot_dict()
         zone_after: WorkspaceZone = snap_after.get("workspace_zone") or "ZONE_TRANSIT"
@@ -378,6 +419,8 @@ class SkillSupervisor:
         enriched = dict(raw_res) if isinstance(raw_res, dict) else {"ok": False}
         enriched["supervision_ticks"] = supervision_ticks
         enriched["supervision_tick_count"] = len(supervision_ticks)
+        if supervision_errors:
+            enriched["supervision_errors"] = supervision_errors
         enriched["supervision_action"] = supervision_action
         enriched["anomaly_class"] = triggered_anomaly
         enriched["human_help_required"] = human_help_required

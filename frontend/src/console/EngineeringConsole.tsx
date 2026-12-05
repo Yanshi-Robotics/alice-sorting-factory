@@ -206,7 +206,7 @@ interface AiVlmModelPreset {
   patch: Record<string, unknown>
 }
 
-const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
+export const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
   {
     id: 'openai:gpt-6.2-sol',
     label: 'OpenAI · gpt-6.2-sol',
@@ -214,10 +214,16 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     model: 'gpt-6.2-sol',
     defaultEffort: 'low',
     patch: {
-      voice_tier: 'cloud_realtime',
+      ai_provider: 'openai',
       openai_chat_model: 'gpt-6.2-sol',
       openai_reasoning_effort: 'low',
       vlm: { backend: 'openai', openai_model: 'gpt-6.2-sol' },
+      system2: {
+        cloud_fast_provider: 'openai',
+        cloud_fast_model: 'gpt-6.2-sol',
+        slow_provider: 'openai',
+        slow_model: 'gpt-6.2-sol',
+      },
     },
   },
   {
@@ -227,10 +233,16 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     model: 'gpt-6.2-astra',
     defaultEffort: 'low',
     patch: {
-      voice_tier: 'cloud_realtime',
+      ai_provider: 'openai',
       openai_chat_model: 'gpt-6.2-astra',
       openai_reasoning_effort: 'low',
       vlm: { backend: 'openai', openai_model: 'gpt-6.2-astra' },
+      system2: {
+        cloud_fast_provider: 'openai',
+        cloud_fast_model: 'gpt-6.2-astra',
+        slow_provider: 'openai',
+        slow_model: 'gpt-6.2-astra',
+      },
     },
   },
   {
@@ -240,10 +252,14 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     model: 'gpt-5.4-mini',
     defaultEffort: 'none',
     patch: {
-      voice_tier: 'cloud_realtime',
+      ai_provider: 'openai',
       openai_chat_model: 'gpt-5.4-mini',
       openai_reasoning_effort: 'none',
       vlm: { backend: 'openai', openai_model: 'gpt-5.4-mini' },
+      system2: {
+        cloud_fast_provider: 'openai',
+        cloud_fast_model: 'gpt-5.4-mini',
+      },
     },
   },
   {
@@ -253,10 +269,16 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     model: 'gpt-5.4',
     defaultEffort: 'none',
     patch: {
-      voice_tier: 'cloud_realtime',
+      ai_provider: 'openai',
       openai_chat_model: 'gpt-5.4',
       openai_reasoning_effort: 'none',
       vlm: { backend: 'openai', openai_model: 'gpt-5.4' },
+      system2: {
+        cloud_fast_provider: 'openai',
+        cloud_fast_model: 'gpt-5.4',
+        slow_provider: 'openai',
+        slow_model: 'gpt-5.4',
+      },
     },
   },
   {
@@ -265,10 +287,14 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     provider: 'deepseek',
     model: 'deepseek-flash',
     patch: {
-      voice_tier: 'hybrid_balanced',
+      ai_provider: 'deepseek',
       hybrid_llm_provider: 'deepseek',
       hybrid_llm_model: 'deepseek-flash',
       vlm: { backend: 'deepseek', deepseek_model: 'deepseek-flash' },
+      system2: {
+        cloud_fast_provider: 'deepseek',
+        cloud_fast_model: 'deepseek-flash',
+      },
     },
   },
   {
@@ -277,9 +303,13 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     provider: 'gemini',
     model: 'gemini-3.8-flash',
     patch: {
-      voice_tier: 'gemini_live',
+      ai_provider: 'gemini',
       gemini_chat_model: 'gemini-3.8-flash',
       vlm: { backend: 'gemini', gemini_model: 'gemini-3.8-flash' },
+      system2: {
+        cloud_fast_provider: 'gemini',
+        cloud_fast_model: 'gemini-3.8-flash',
+      },
     },
   },
   {
@@ -288,9 +318,20 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     provider: 'ollama',
     model: 'alice-sys2-qwen3vl-4b-instruct:v1',
     patch: {
-      voice_tier: 'local_offline',
-      ollama: { chat_model: 'alice-sys2-qwen3vl-4b-instruct:v1', vlm_model: 'alice-sys2-qwen3vl-4b-instruct:v1' },
-      vlm: { backend: 'ollama' },
+      ai_provider: 'ollama',
+      ollama: {
+        chat_model: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        vlm_model: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        num_gpu: 'auto',
+        keep_alive: '30m',
+        temperature: 0.0,
+      },
+      vlm: { backend: 'ollama', max_image_dim: 448, detail: 'low' },
+      system2: {
+        profile: 'local_first_hybrid',
+        fast_provider: 'ollama',
+        fast_model: 'alice-sys2-qwen3vl-4b-instruct:v1',
+      },
     },
   },
   {
@@ -299,9 +340,20 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     provider: 'ollama',
     model: 'qwen3-vl:4b-instruct',
     patch: {
-      voice_tier: 'local_offline',
-      ollama: { chat_model: 'qwen3-vl:4b-instruct', vlm_model: 'qwen3-vl:4b-instruct' },
-      vlm: { backend: 'ollama' },
+      ai_provider: 'ollama',
+      ollama: {
+        chat_model: 'qwen3-vl:4b-instruct',
+        vlm_model: 'qwen3-vl:4b-instruct',
+        num_gpu: 'auto',
+        keep_alive: '30m',
+        temperature: 0.0,
+      },
+      vlm: { backend: 'ollama', max_image_dim: 448, detail: 'low' },
+      system2: {
+        profile: 'local_first_hybrid',
+        fast_provider: 'ollama',
+        fast_model: 'qwen3-vl:4b-instruct',
+      },
     },
   },
   {
@@ -310,9 +362,20 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     provider: 'ollama',
     model: 'qwen3-vl:2b-instruct',
     patch: {
-      voice_tier: 'local_offline',
-      ollama: { chat_model: 'qwen3-vl:2b-instruct', vlm_model: 'qwen3-vl:2b-instruct' },
-      vlm: { backend: 'ollama' },
+      ai_provider: 'ollama',
+      ollama: {
+        chat_model: 'qwen3-vl:2b-instruct',
+        vlm_model: 'qwen3-vl:2b-instruct',
+        num_gpu: 'auto',
+        keep_alive: '30m',
+        temperature: 0.0,
+      },
+      vlm: { backend: 'ollama', max_image_dim: 448, detail: 'low' },
+      system2: {
+        profile: 'local_first_hybrid',
+        fast_provider: 'ollama',
+        fast_model: 'qwen3-vl:2b-instruct',
+      },
     },
   },
   {
@@ -321,9 +384,20 @@ const AI_VLM_MODEL_PRESETS: AiVlmModelPreset[] = [
     provider: 'ollama',
     model: 'qwen3-vl:8b-instruct',
     patch: {
-      voice_tier: 'local_offline',
-      ollama: { chat_model: 'qwen3-vl:8b-instruct', vlm_model: 'qwen3-vl:8b-instruct' },
-      vlm: { backend: 'ollama' },
+      ai_provider: 'ollama',
+      ollama: {
+        chat_model: 'qwen3-vl:8b-instruct',
+        vlm_model: 'qwen3-vl:8b-instruct',
+        num_gpu: 'auto',
+        keep_alive: '30m',
+        temperature: 0.0,
+      },
+      vlm: { backend: 'ollama', max_image_dim: 448, detail: 'low' },
+      system2: {
+        profile: 'local_first_hybrid',
+        fast_provider: 'ollama',
+        fast_model: 'qwen3-vl:8b-instruct',
+      },
     },
   },
 ]
@@ -551,6 +625,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
   const [preflightOpen, setPreflightOpen] = useState<boolean>(false)
   const [logsOpen, setLogsOpen] = useState<boolean>(false)
   const [logs, setLogs] = useState<EventLogEntry[]>([])
+  const [clearingCollisionLock, setClearingCollisionLock] = useState<boolean>(false)
   const [reactLoopHud, setReactLoopHud] = useState<ReactLoopHudState>({
     active: false,
     stage: 'idle',
@@ -561,7 +636,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     collisionHardLocked: false,
     estopLatched: false,
     workerState: 'disconnected',
-    rates: { s2VlmHz: 0, s2SentinelHz: 5.0, s1VlaHz: 0, s0EstopMs: 1.0 },
+    rates: { s2VlmHz: 0, s2SentinelHz: 0, s1VlaHz: 0, s0EstopMs: 1.0 },
   })
 
   // Right-side Chatbot -> Harness -> ReAct state (per-session ID shared with 3D GUI via sessionStorage!)
@@ -828,6 +903,66 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             pushChatEvent('err', line)
             return
           }
+          if (msg.type === 'collision_lock_cleared') {
+            const ws = (msg.world_state && typeof msg.world_state === 'object' ? msg.world_state : null) as Record<
+              string,
+              unknown
+            > | null
+            setReactLoopHud((prev) => ({
+              ...prev,
+              collisionHardLocked: false,
+              worldVersion: typeof ws?.world_version === 'number' ? ws.world_version : prev.worldVersion,
+            }))
+            if (msg.snapshot) {
+              setSnapshot((prev) => ({ ...prev, ...msg.snapshot }))
+            }
+            pushLog('ok', `[SAFETY] 碰撞硬锁已由人工排查解除 (${msg.reason ?? 'operator'})`)
+            pushChatEvent('ok', '🔓 物理碰撞硬锁已解除，机械臂恢复可调度状态')
+            return
+          }
+          if (msg.type === 'world_event') {
+            const ws = (msg.world_state && typeof msg.world_state === 'object' ? msg.world_state : null) as Record<
+              string,
+              unknown
+            > | null
+            const sentinel = (ws?.sentinel && typeof ws.sentinel === 'object' ? ws.sentinel : null) as Record<
+              string,
+              unknown
+            > | null
+            setReactLoopHud((prev) => ({
+              ...prev,
+              worldVersion:
+                typeof msg.world_version === 'number'
+                  ? msg.world_version
+                  : typeof ws?.world_version === 'number'
+                    ? ws.world_version
+                    : prev.worldVersion,
+              workspaceZone: typeof ws?.workspace_zone === 'string' ? ws.workspace_zone : prev.workspaceZone,
+              handPresent: typeof ws?.hand_present === 'boolean' ? ws.hand_present : prev.handPresent,
+              collisionHardLocked:
+                typeof ws?.collision_hard_locked === 'boolean' ? ws.collision_hard_locked : prev.collisionHardLocked,
+              rates: {
+                ...prev.rates,
+                s2SentinelHz:
+                  typeof sentinel?.sentinel_hz === 'number' ? sentinel.sentinel_hz : prev.rates.s2SentinelHz,
+              },
+            }))
+            return
+          }
+          if (msg.type === 'station_agent_step' && msg.step && typeof msg.step === 'object') {
+            const stepObj = msg.step as Record<string, unknown>
+            const st = String(stepObj.stage ?? '')
+            const hudStage: ReactLoopStage =
+              st === 'vlm_observe' ? 'supervise' : st === 'tool_call' ? 'act' : st === 'llm_think' ? 'think' : 'observe'
+            setReactLoopHud((prev) => ({
+              ...prev,
+              active: true,
+              stage: hudStage,
+              note: typeof stepObj.detail === 'string' ? stepObj.detail : prev.note,
+            }))
+            pushLog('info', `[S2 Step] ${String(stepObj.label ?? st)} · ${String(stepObj.detail ?? '').slice(0, 120)}`)
+            return
+          }
           if (msg.type === 'trace_recorded' && msg.entry) {
             setTraces((prev) => {
               const next = [msg.entry as DebugTraceEntry, ...prev.filter((t) => t.id !== msg.entry.id)]
@@ -844,10 +979,38 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             if (msg.warmup_stage !== undefined) {
               setWarmupStage(msg.warmup_stage as WarmupStageInfo | null)
             }
+            if (msg.world_state && typeof msg.world_state === 'object') {
+              const ws = msg.world_state as Record<string, unknown>
+              const sent = (ws.sentinel && typeof ws.sentinel === 'object' ? ws.sentinel : null) as Record<
+                string,
+                unknown
+              > | null
+              setReactLoopHud((prev) => ({
+                ...prev,
+                worldVersion: typeof ws.world_version === 'number' ? ws.world_version : prev.worldVersion,
+                workspaceZone: typeof ws.workspace_zone === 'string' ? ws.workspace_zone : prev.workspaceZone,
+                handPresent: typeof ws.hand_present === 'boolean' ? ws.hand_present : prev.handPresent,
+                collisionHardLocked: Boolean(ws.collision_hard_locked ?? msg.collision_hard_locked),
+                rates: {
+                  ...prev.rates,
+                  s2SentinelHz: typeof sent?.sentinel_hz === 'number' ? sent.sentinel_hz : prev.rates.s2SentinelHz,
+                },
+              }))
+            }
           } else if (msg.snapshot) {
             setSnapshot((prev) => ({ ...prev, ...msg.snapshot }))
             if (msg.snapshot.warmup_stage !== undefined) {
               setWarmupStage(msg.snapshot.warmup_stage as WarmupStageInfo | null)
+            }
+            if (msg.snapshot.world_state && typeof msg.snapshot.world_state === 'object') {
+              const ws = msg.snapshot.world_state as Record<string, unknown>
+              setReactLoopHud((prev) => ({
+                ...prev,
+                worldVersion: typeof ws.world_version === 'number' ? ws.world_version : prev.worldVersion,
+                workspaceZone: typeof ws.workspace_zone === 'string' ? ws.workspace_zone : prev.workspaceZone,
+                handPresent: typeof ws.hand_present === 'boolean' ? ws.hand_present : prev.handPresent,
+                collisionHardLocked: Boolean(ws.collision_hard_locked ?? msg.snapshot.collision_hard_locked),
+              }))
             }
           } else if (msg.type === 'arm_pose' && msg.arm_pose) {
             setSnapshot((prev) => ({ ...prev, arm_pose: msg.arm_pose }))
@@ -1098,6 +1261,31 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     startupCheckRanRef.current = true
     void runStartupConfigCheck()
   }, [runStartupConfigCheck])
+
+  const handleClearCollisionLock = useCallback(async () => {
+    setClearingCollisionLock(true)
+    try {
+      const r = await fetch('/api/vla/collision-lock/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'operator_console_inspected_and_cleared' }),
+      })
+      const data = await r.json().catch(() => ({}))
+      if (r.ok && data?.ok !== false) {
+        setReactLoopHud((prev) => ({ ...prev, collisionHardLocked: false }))
+        if (data?.snapshot) {
+          setSnapshot((prev) => ({ ...prev, ...data.snapshot }))
+        }
+        pushLog('ok', '[SAFETY] 碰撞硬锁已解除 (POST /api/vla/collision-lock/clear)')
+      } else {
+        pushLog('err', `[SAFETY] 解除碰撞硬锁失败: ${String(data?.error ?? `HTTP ${r.status}`)}`)
+      }
+    } catch (err) {
+      pushLog('err', `[SAFETY] 解除碰撞硬锁请求异常: ${String(err)}`)
+    } finally {
+      setClearingCollisionLock(false)
+    }
+  }, [pushLog])
 
   const switchAiVlmModel = useCallback(
     async (presetId: string, opts?: { recheckGate?: boolean }) => {
@@ -1819,6 +2007,19 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
     ...(configCheck?.failed_items ?? []),
   ]
   const isGateFailed = gateState === 'shall_not_pass' || displayedFailedItems.length > 0
+  const hasModelProbeResult = Boolean(configCheck && (configCheck.ai_probe || configCheck.vlm_probe))
+  const isAiVlmProbeFailed = hasModelProbeResult
+    ? configCheck?.ai_probe?.ok === false || configCheck?.vlm_probe?.ok === false
+    : (configCheck?.failed_items ?? []).some(
+        (it) => it.key === 'ai_model_ready' || it.key === 'vlm_model_ready' || it.key === 'ai_llm_ready',
+      )
+  const isAiVlmProbePassed = hasModelProbeResult && !isAiVlmProbeFailed
+  const modelProbeErrShort =
+    configCheck?.ai_probe?.ok === false
+      ? configCheck.ai_probe.error || 'AI 探活失败'
+      : configCheck?.vlm_probe?.ok === false
+        ? configCheck.vlm_probe.error || 'VLM 探活失败'
+        : ''
 
   return (
     <div className="eng-root" data-theme={theme}>
@@ -2372,6 +2573,7 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
               ...reactLoopHud,
               active: reactLoopHud.active || isStreaming,
               estopLatched: snapshot.estop_latched || reactLoopHud.estopLatched,
+              collisionHardLocked: Boolean(snapshot.collision_hard_locked) || reactLoopHud.collisionHardLocked,
               workerState: snapshot.worker_state,
               rates: {
                 ...reactLoopHud.rates,
@@ -2388,6 +2590,8 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
             activeVlmLabel={health?.active_pipeline?.vision_vlm?.model || 'qwen3-vl:4b-instruct'}
             variant="naive-left-br"
             isEn={isEn}
+            onClearCollisionLock={handleClearCollisionLock}
+            clearingCollisionLock={clearingCollisionLock}
           />
         </section>
 
@@ -2947,13 +3151,18 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                     <div className="eng-gate-preset-grid">
                       {AI_VLM_MODEL_PRESETS.map((p) => {
                         const isCurrent = p.id === activeModelKey
+                        const cardProbeCls = !isCurrent
+                          ? ''
+                          : isAiVlmProbePassed
+                            ? 'probe-ok'
+                            : isAiVlmProbeFailed
+                              ? 'probe-err'
+                              : ''
                         return (
                           <button
                             key={p.id}
                             type="button"
-                            className={`eng-gate-preset-card ${isCurrent ? 'current' : ''} ${
-                              isCurrent ? (isGateFailed ? 'probe-err' : 'probe-ok') : ''
-                            }`}
+                            className={`eng-gate-preset-card ${isCurrent ? 'current' : ''} ${cardProbeCls}`}
                             disabled={switchingModel || isWarming}
                             onClick={() => void switchAiVlmModel(p.id, { recheckGate: true })}
                           >
@@ -2964,15 +3173,17 @@ export function EngineeringConsole({ onSwitchTo3dFactory }: EngineeringConsolePr
                               {isCurrent ? (
                                 switchingModel ? (
                                   <span>{isEn ? '⏳ Probing…' : '⏳ 切换探测中…'}</span>
-                                ) : !isGateFailed ? (
+                                ) : isAiVlmProbePassed ? (
                                   <span className="ok-txt">
-                                    {isEn ? '✓ Active' : '✓ 当前生效'}
+                                    {isEn ? '✓ Model Connected' : '✓ 模型已连通'}
                                     {activeSummary?.ai_latency_ms ? ` · ${activeSummary.ai_latency_ms} ms` : ''}
                                   </span>
-                                ) : (
-                                  <span className="err-txt">
-                                    {isEn ? '● Selected (Pending / Unreachable)' : '● 当前选中（待检查/未连通）'}
+                                ) : isAiVlmProbeFailed ? (
+                                  <span className="err-txt" title={modelProbeErrShort}>
+                                    {isEn ? '● Selected (Model Unreachable)' : '● 当前选中（模型未连通）'}
                                   </span>
+                                ) : (
+                                  <span>{isEn ? '● Selected (Pending Probe)' : '● 当前选中（待检查）'}</span>
                                 )
                               ) : (
                                 <span>{isEn ? 'Click to switch & probe' : '点击切换并探活'}</span>

@@ -114,10 +114,14 @@ export const VLM_PROVIDER_CATALOG: readonly VlmProviderMeta[] = [
     requiresKey: null,
     requiresOllama: true,
     models: [
-      { id: 'qwen3-vl:4b', label: 'qwen3-vl:4b（推荐本机 · 16GB 同驻）', recommended: true },
-      { id: 'qwen3-vl:2b', label: 'qwen3-vl:2b（极致轻量）' },
-      { id: 'qwen3-vl:8b', label: 'qwen3-vl:8b（大参数）' },
-      { id: 'qwen2.5vl:7b', label: 'qwen2.5vl:7b' },
+      {
+        id: 'alice-sys2-qwen3vl-4b-instruct:v1',
+        label: 'alice-sys2-qwen3vl-4b-instruct:v1（微调专用推荐 · 16GB 同驻）',
+        recommended: true,
+      },
+      { id: 'qwen3-vl:4b-instruct', label: 'qwen3-vl:4b-instruct（本机原版基座 · 16GB 同驻）' },
+      { id: 'qwen3-vl:2b-instruct', label: 'qwen3-vl:2b-instruct（极致轻量）' },
+      { id: 'qwen3-vl:8b-instruct', label: 'qwen3-vl:8b-instruct（大参数）' },
     ],
   },
 ]

@@ -29,6 +29,8 @@ export interface SystemLoopMiniHudProps {
   activeVlmLabel: string
   variant: 'naive-left-br' | '3d-left-bl'
   isEn?: boolean
+  onClearCollisionLock?: () => void | Promise<void>
+  clearingCollisionLock?: boolean
 }
 
 const STAGES: Array<{ id: ReactLoopStage; zh: string; en: string; icon: string }> = [
@@ -66,6 +68,8 @@ export function SystemLoopMiniHud({
   activeVlmLabel,
   variant,
   isEn = false,
+  onClearCollisionLock,
+  clearingCollisionLock = false,
 }: SystemLoopMiniHudProps) {
   const [collapsed, setCollapsed] = useState<boolean>(false)
 
@@ -86,7 +90,11 @@ export function SystemLoopMiniHud({
         ? '0.5–1.0 Hz'
         : '0 Hz'
   const s2SentHzText =
-    loopState.rates.s2SentinelHz > 0 ? `${loopState.rates.s2SentinelHz.toFixed(1)} Hz` : '5.0 Hz'
+    loopState.rates.s2SentinelHz > 0
+      ? `${loopState.rates.s2SentinelHz.toFixed(1)} Hz`
+      : loopState.workerState === 'disconnected' || loopState.workerState === 'fault'
+        ? 'IDLE'
+        : '0 Hz'
   const s1HzText =
     loopState.rates.s1VlaHz > 0
       ? `${loopState.rates.s1VlaHz.toFixed(1)} Hz`
@@ -213,7 +221,25 @@ export function SystemLoopMiniHud({
 
       {loopState.collisionHardLocked && (
         <div className="sys-loop-alert-bar">
-          🛑 {isEn ? 'COLLISION HARD-LOCK · HUMAN HELP REQUIRED' : '碰撞卡阻原地锁止 · 禁松爪 · 请人工介入'}
+          <span>
+            🛑 {isEn ? 'COLLISION HARD-LOCK · HUMAN HELP REQUIRED' : '碰撞卡阻原地锁止 · 禁松爪 · 请人工介入'}
+          </span>
+          {onClearCollisionLock && (
+            <button
+              type="button"
+              className="sys-loop-unlock-btn"
+              disabled={clearingCollisionLock}
+              onClick={() => void onClearCollisionLock()}
+            >
+              {clearingCollisionLock
+                ? isEn
+                  ? 'Clearing…'
+                  : '解除中…'
+                : isEn
+                  ? '🔓 Inspected · Clear Lock'
+                  : '🔓 排查完毕 · 解除碰撞锁'}
+            </button>
+          )}
         </div>
       )}
     </div>
